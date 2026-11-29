@@ -24,23 +24,23 @@ modules:
   function:
     # The pull request panel's resolver. It defines no probe that spends credits.
     - key: recon-resolver
-      handler: index.handler
+      handler: handlers/panelResolver.handler
     # The Jira admin page's resolver, and the only function that defines the
     # LLM probe. The page is shown to administrators only, and the panel's
     # resolver has no `llmProbe` to call.
     - key: recon-admin-resolver
-      handler: index.adminHandler
+      handler: handlers/adminResolver.adminHandler
     # 25 seconds is the most the `forge lint` bundled with CLI 15.1.0 allows a
     # merge check function to declare (read from its rule source).
     - key: recon-merge-check-fn
-      handler: index.mergeCheck
+      handler: handlers/mergeCheck.mergeCheck
       timeoutSeconds: 25
     - key: recon-pr-event-fn
-      handler: index.capturePrEvent
+      handler: handlers/prEvent.capturePrEvent
     - key: recon-action-ping-fn
-      handler: index.actionPing
+      handler: handlers/actions.actionPing
     - key: recon-action-twg-fn
-      handler: index.actionTwg
+      handler: handlers/actions.actionTwg
 
   # The only surface bound to the resolver that can spend credits.
   jira:adminPage:
