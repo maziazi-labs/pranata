@@ -96,7 +96,7 @@ probe.
 | Button | What to record |
 | --- | --- |
 | Read Jira, Bitbucket and Confluence as the app | Fill in the issue key, `workspace/repo-slug`, pull request id and page id. Record `status` for each product. This is the cross-product answer **under a Jira-only installation**. A `403` may mean the declared scope does not cover what was asked for (Confluence page bodies are the open question); record the start of `sample` too. |
-| Query Teamwork Graph as me | Fill in the issue key. Record `stage`, `siteIdSource`, `status`, `graphErrors` and the first lines of `sample`. A `200` that carries an `errors` array is a failure, and so is a `200` whose work item is `null`: the graph answers that way both when the item does not exist and when the user may not view it. Both are reported with a named `error`, never as `ok`. |
+| Query Teamwork Graph as me | Fill in the issue key. Record `stage`, `siteIdSource`, `status`, `graphErrors`, `error` and the first lines of `sample`. A `200` that carries an `errors` array is a failure, and so is a `200` whose work item is `null`: the graph answers that way both when the item does not exist and when the user may not view it. Each is reported under its own `error.name` (`HttpError`, `GraphQLErrors`, `UnexpectedBody`, `NotFoundOrNoPermission`), never as `ok`. |
 | LLM probe: one chat() call | Click once. Record `model`, `usage`, `pricing`, `credits`, `derivedUsd` and `elapsedMs`. Each click is one billable call. |
 
 The LLM probe calls `list()` first, which reads model metadata, and then makes
@@ -153,7 +153,8 @@ Then, on the pull request:
   check's own message still appears, and what is shown instead beyond it. The
   probe never sleeps past 24 seconds, because the `forge lint` bundled with CLI
   15.1.0 lets a merge check function declare at most 25; anything cut off
-  earlier than that is cut off on the Bitbucket side.
+  earlier than that is cut off on the Bitbucket side. The page refuses to send
+  a delay that is blank or not a whole number in that range.
 - Leave the check set to **pass at once** when finished.
 
 ### 5. Capture a pull request event
@@ -192,25 +193,40 @@ The LLM probe is defined on the Jira admin page's own resolver function and on
 nothing else. Jira shows that page to administrators only, and the pull request
 panel's resolver has no `llmProbe` to call, so nobody opening a pull request
 can spend credits from it. The page also hides the button there, for clarity.
+Each Forge function has its own entry file under `src/handlers/`, and
+`src/handlers/imports.test.ts` fails if the LLM SDK, the API client or the SQL
+client becomes reachable from a function that must not contain it.
 
 The pull request panel can do everything else, including changing the merge
 check configuration and reading the newest pull request event. That is
 acceptable for a throwaway on a development site and must not be carried into
 product code.
 
-CI type-checks `recon/src` against the repository's own `node_modules`, so
-`npm ci` in this directory is needed only for the Forge bundler.
+CI type-checks `recon/src` against the repository's own `node_modules`, which
+is why `recon/package.json` repeats the root dependencies: keep the two in
+step. `npm ci` in this directory is needed only for the Forge bundler.
 
 ## Layout
 
 ```
 recon/
-├── manifest.yml                 separate Forge app
-├── package.json                 @forge/* packages and react only
+├── manifest.yml                   separate Forge app
+├── package.json                   @forge/* packages and react only, same versions as the root
+├── package-lock.json
+├── tsconfig.json                  extends the root config
 ├── scripts/validate-manifest.mjs  offline manifest validation
 └── src/
-    ├── index.ts                 handler exports named in the manifest
-    ├── core/                    pure TypeScript, no @forge/* imports, unit-tested
-    ├── backend/                 resolver, adminResolver, llmProbe, twg, mergeCheck, prEvent, actions
-    └── frontend/index.tsx       UI Kit page shared by the Jira admin page and the pull request panel
+    ├── handlers/                  one entry file per Forge function, plus imports.test.ts
+    ├── core/                      pure TypeScript, no @forge/* imports, unit-tested
+    ├── backend/
+    │   ├── resolver.ts            probes shared by both pages
+    │   ├── adminResolver.ts       shared probes plus llmProbe
+    │   ├── llmProbe.ts            the one definition that spends credits
+    │   ├── twg.ts                 Teamwork Graph call as the current user
+    │   ├── mergeCheck.ts          the bitbucket:mergeCheck handler
+    │   ├── prEvent.ts             trigger handler
+    │   ├── actions.ts             Rovo action handlers
+    │   ├── keys.ts                the two KVS keys
+    │   └── probeInput.ts          what the page may send
+    └── frontend/index.tsx         UI Kit page shared by the Jira admin page and the pull request panel
 ```
