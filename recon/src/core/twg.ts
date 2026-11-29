@@ -1,6 +1,7 @@
-import { isRecord, parseCloudId } from './guards';
+import { isRecord, parseCloudId, parseJson, truncate } from './guards';
+import type { ProbeError, TwgResult } from './types';
 
-/** Operation names carry the `pranata_` prefix so the calls can be identified in graph logs. */
+/** Operation names carry the `pranata_` prefix, as the recon issue asks. */
 export const TWG_OPERATION_NAME = 'pranata_recon_jiraWorkItem';
 
 export type SiteIdSource = 'invocationContext' | 'pageContext' | 'missing';
@@ -54,4 +55,56 @@ export function workItemQuery(siteId: string, issueId: string): string {
     throw new Error('refusing to build a query from an unvalidated site or issue id');
   }
   return `query ${TWG_OPERATION_NAME} { jiraWorkItem(id: "ari:cloud:jira:${siteId}:issue/${issueId}") { id key summary } }`;
+}
+
+/** What the backend observed of the graph's HTTP answer, passed in as plain data. */
+export interface GraphResponseFacts {
+  status: number;
+  /** Whether the HTTP status was a success status. */
+  ok: boolean;
+  bodyText: string;
+  elapsedMs: number;
+}
+
+/**
+ * Reads the graph's answer into a result. A direct object query returns the
+ * object, or `null` "if the object is not found or you do not have permission
+ * to view it": that arrives as a successful status whose data holds a null
+ * object. It is reported as a failure with that name. A permission denial
+ * presented as a success is the one wrong answer this probe must never give,
+ * and Rovo relays whatever it is handed.
+ */
+export function readWorkItemResponse(
+  response: GraphResponseFacts,
+  siteIdSource: SiteIdSource,
+): TwgResult {
+  const body = parseJson(response.bodyText);
+  const graphErrors = isRecord(body) ? (body.errors ?? null) : null;
+  const hasGraphErrors = graphErrors !== null && (!Array.isArray(graphErrors) || graphErrors.length > 0);
+  const data = isRecord(body) ? (body.data ?? null) : null;
+  const found = isRecord(data) && isRecord(data.jiraWorkItem);
+  const error: ProbeError | undefined =
+    !response.ok
+      ? { name: 'HttpError', message: `HTTP ${response.status}.` }
+      : hasGraphErrors
+        ? { name: 'GraphQLErrors', message: 'The graph answered with an errors array.' }
+        : !found
+          ? {
+              name: 'NotFoundOrNoPermission',
+              message:
+                'The graph returned no work item: it does not exist, or the current user may not view it.',
+            }
+          : undefined;
+  return {
+    ok: error === undefined,
+    stage: 'query',
+    operationName: TWG_OPERATION_NAME,
+    siteIdSource,
+    status: response.status,
+    elapsedMs: response.elapsedMs,
+    graphErrors,
+    data,
+    sample: truncate(response.bodyText),
+    ...(error === undefined ? {} : { error }),
+  };
 }

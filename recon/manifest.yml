@@ -22,9 +22,16 @@ modules:
       engine: mysql
 
   function:
+    # The pull request panel's resolver. It defines no probe that spends credits.
     - key: recon-resolver
       handler: index.handler
-    # 25 seconds is the most `forge lint` allows a merge check function.
+    # The Jira admin page's resolver, and the only function that defines the
+    # LLM probe. The page is shown to administrators only, and the panel's
+    # resolver has no `llmProbe` to call.
+    - key: recon-admin-resolver
+      handler: index.adminHandler
+    # 25 seconds is the most the `forge lint` bundled with CLI 15.1.0 allows a
+    # merge check function to declare (read from its rule source).
     - key: recon-merge-check-fn
       handler: index.mergeCheck
       timeoutSeconds: 25
@@ -35,18 +42,18 @@ modules:
     - key: recon-action-twg-fn
       handler: index.actionTwg
 
-  # The admin page is restricted to administrators by Jira, so it is the only
-  # surface that offers the LLM probe, which spends credits.
+  # The only surface bound to the resolver that can spend credits.
   jira:adminPage:
     - key: recon-jira-admin-page
       resource: recon-ui
       render: native
       resolver:
-        function: recon-resolver
+        function: recon-admin-resolver
       title: Pranata Recon
 
   # The same page on a pull request, to show what context a Bitbucket panel
-  # receives and whether the graph is reachable from there. No LLM probe here.
+  # receives and whether the graph is reachable from there. Its resolver has no
+  # LLM probe, so nothing here can spend credits.
   bitbucket:repoPullRequestOverviewPanel:
     - key: recon-pr-panel
       resource: recon-ui

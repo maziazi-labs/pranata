@@ -1,7 +1,62 @@
 import { describe, expect, it } from 'vitest';
-import { isJiraIssueId, pickSiteId, readSiteId, TWG_OPERATION_NAME, workItemQuery } from './twg';
+import {
+  isJiraIssueId,
+  pickSiteId,
+  readSiteId,
+  readWorkItemResponse,
+  TWG_OPERATION_NAME,
+  workItemQuery,
+} from './twg';
 
 const SITE = '0123abcd-4567-89ef-abcd-ef0123456789';
+
+describe('readWorkItemResponse', () => {
+  const answer = (status: number, body: unknown) => {
+    // JSON.stringify returns undefined, not a string, for undefined input.
+    const text = JSON.stringify(body) ?? '';
+    return readWorkItemResponse({ status, ok: status >= 200 && status < 300, bodyText: text, elapsedMs: 12 }, 'pageContext');
+  };
+
+  it('is ok only when the graph returns the work item', () => {
+    const result = answer(200, { data: { jiraWorkItem: { id: 'ari:cloud:jira:x:issue/1', key: 'PROJ-1', summary: 's' } } });
+
+    expect(result).toMatchObject({
+      ok: true,
+      stage: 'query',
+      status: 200,
+      elapsedMs: 12,
+      siteIdSource: 'pageContext',
+      operationName: TWG_OPERATION_NAME,
+    });
+    expect(result.error).toBeUndefined();
+  });
+
+  it('reports a null object as the failure it is: not found, or no permission', () => {
+    const result = answer(200, { data: { jiraWorkItem: null } });
+
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(200);
+    expect(result.error?.name).toBe('NotFoundOrNoPermission');
+  });
+
+  it('reports an errors array even when the status is a success', () => {
+    const result = answer(200, { errors: [{ message: 'User is not permitted to query this organization' }], data: null });
+
+    expect(result.ok).toBe(false);
+    expect(result.error?.name).toBe('GraphQLErrors');
+    expect(result.graphErrors).toEqual([{ message: 'User is not permitted to query this organization' }]);
+  });
+
+  it('reports a refused request and a body that is not JSON', () => {
+    expect(answer(403, { message: 'forbidden' }).error?.name).toBe('HttpError');
+    expect(answer(200, undefined).ok).toBe(false);
+    expect(answer(200, { data: null }).error?.name).toBe('NotFoundOrNoPermission');
+  });
+
+  it('treats an empty errors array as no error', () => {
+    expect(answer(200, { errors: [], data: { jiraWorkItem: { id: 'a' } } }).ok).toBe(true);
+  });
+});
 
 describe('readSiteId', () => {
   it("reads the cloud id from the installation's contexts, where the documented context keeps it", () => {

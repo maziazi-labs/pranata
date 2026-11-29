@@ -1,15 +1,5 @@
 import api, { route } from '@forge/api';
-import {
-  isJiraIssueId,
-  isRecord,
-  parseIssueKey,
-  parseJson,
-  pickSiteId,
-  toErrorInfo,
-  truncate,
-  workItemQuery,
-  TWG_OPERATION_NAME,
-} from '../core';
+import { isJiraIssueId, isRecord, parseIssueKey, pickSiteId, readSiteId, readWorkItemResponse, toErrorInfo, workItemQuery, TWG_OPERATION_NAME } from '../core';
 import type { ProbeError, SiteIdSource, TwgResult } from '../core';
 
 /**
@@ -19,13 +9,15 @@ import type { ProbeError, SiteIdSource, TwgResult } from '../core';
  * returned as data so the exact text can be recorded. The site id is taken
  * from the invocation context or, failing that, from what the page saw, and the
  * result says which one it was.
+ *
+ * @param pageCloudId the `cloudId` the page saw, used when the invocation context carries none.
  */
 export async function queryWorkItem(
   issueKeyInput: unknown,
-  invocationCloudId: unknown,
+  invocationContext: unknown,
   pageCloudId: unknown,
 ): Promise<TwgResult> {
-  const { siteId, source } = pickSiteId(invocationCloudId, pageCloudId);
+  const { siteId, source } = pickSiteId(readSiteId(invocationContext), pageCloudId);
   const issueKey = parseIssueKey(issueKeyInput);
   if (issueKey === undefined || siteId === undefined) {
     return failure('input', source, null, {
@@ -42,23 +34,11 @@ export async function queryWorkItem(
     const response = await api
       .asUser()
       .requestTeamworkGraph(workItemQuery(siteId, resolved.issueId), undefined, TWG_OPERATION_NAME);
-    const text = await response.text();
-    const body = parseJson(text);
-    const graphErrors = isRecord(body) ? (body.errors ?? null) : null;
-    const data = isRecord(body) ? (body.data ?? null) : null;
-    // The graph can answer 200 with an `errors` array, so the body is checked as well as the status.
-    const hasGraphErrors = graphErrors !== null && (!Array.isArray(graphErrors) || graphErrors.length > 0);
-    return {
-      ok: response.ok && !hasGraphErrors && data !== null,
-      stage: 'query',
-      operationName: TWG_OPERATION_NAME,
-      siteIdSource: source,
-      status: response.status,
-      elapsedMs: Date.now() - startedAt,
-      graphErrors,
-      data,
-      sample: truncate(text),
-    };
+    const bodyText = await response.text();
+    return readWorkItemResponse(
+      { status: response.status, ok: response.ok, bodyText, elapsedMs: Date.now() - startedAt },
+      source,
+    );
   } catch (error) {
     return failure('query', source, null, toErrorInfo(error));
   }

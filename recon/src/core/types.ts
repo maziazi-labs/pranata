@@ -68,6 +68,8 @@ export interface LlmProbeResult {
   /** Absent when chat() was not attempted. */
   chat?: ChatOutcome;
   requested: ProbeRequest;
+  /** Why chat() was not attempted, when no model could be chosen. */
+  error?: ProbeError;
 }
 
 export interface RestProbeResult {

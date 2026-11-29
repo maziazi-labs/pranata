@@ -4,12 +4,15 @@ import { isRecord } from './guards';
 export const DEFAULT_MERGE_CHECK_CONFIG: MergeCheckConfig = { delayMs: 0, block: false };
 
 /**
- * The longest sleep the probe performs. A merge check function may not exceed
- * 25 seconds (the limit `forge lint` enforces for every module except consumer
- * and scheduledTrigger), so the probe always answers just before that deadline
- * and what times out, if anything, is observable on the Bitbucket side.
+ * The longest sleep the probe performs. `forge lint` lets a merge check
+ * function declare at most 25 seconds (read from its rule source; only
+ * consumer and scheduledTrigger functions may go higher, and webtrigger up to
+ * 55), so the probe always answers just before that deadline and whatever
+ * cuts it off earlier is observable on the Bitbucket side.
  */
 export const MAX_DELAY_MS = 24_000;
+
+const DIGITS = /^\d+$/;
 
 /** Reads stored or submitted configuration. Anything unreadable falls back to the inert default. */
 export function parseMergeCheckConfig(value: unknown): MergeCheckConfig {
@@ -20,7 +23,36 @@ export function parseMergeCheckConfig(value: unknown): MergeCheckConfig {
   };
 }
 
+/** The delay reaches the backend as typed text from the page, or as a number from storage; both are accepted. */
 function parseDelayMs(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  return Math.min(Math.max(Math.trunc(value), 0), MAX_DELAY_MS);
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && DIGITS.test(value.trim())
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.min(Math.max(Math.trunc(parsed), 0), MAX_DELAY_MS);
+}
+
+export type MergeCheckPreset = 'pass' | 'block' | 'delayed';
+
+/**
+ * The payload the page sends for one of its three merge check buttons. It is
+ * kept here, next to the parser that reads it, so tests can feed one to the
+ * other: a preset that the parser silently reads as "no delay" is how a delay
+ * sweep would measure nothing while appearing to work.
+ */
+export function mergeCheckConfigPayload(
+  preset: MergeCheckPreset,
+  delayMsInput: string,
+): Record<string, unknown> {
+  switch (preset) {
+    case 'pass':
+      return { block: false };
+    case 'block':
+      return { block: true };
+    case 'delayed':
+      return { delayMs: delayMsInput, block: false };
+  }
 }

@@ -12,7 +12,8 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
 import type { FullContext } from '@forge/bridge';
-import { safeStringify, toErrorInfo } from '../core';
+import { mergeCheckConfigPayload, safeStringify, toErrorInfo } from '../core';
+import type { MergeCheckPreset } from '../core';
 
 /** Must match the `key` of the Jira admin page in manifest.yml. */
 const JIRA_ADMIN_PAGE_MODULE_KEY = 'recon-jira-admin-page';
@@ -40,7 +41,11 @@ const EMPTY_INPUTS: Inputs = {
 interface Probe {
   key: string;
   label: string;
-  /** Probes that spend credits are offered only on the admin page, which Jira restricts to administrators. */
+  /**
+   * The LLM probe is defined only on the admin page's own resolver function in
+   * manifest.yml, so the pull request panel cannot call it at all. Hiding the
+   * button there as well is only for clarity.
+   */
   adminOnly?: boolean;
   run: (inputs: Inputs, context: FullContext | null) => Promise<unknown>;
 }
@@ -80,18 +85,10 @@ const PROBES: Probe[] = [
   },
 ];
 
-interface MergeCheckPreset {
-  label: string;
-  config: (inputs: Inputs) => { delayMs?: string; block: boolean };
-}
-
-const MERGE_CHECK_PRESETS: MergeCheckPreset[] = [
-  { label: 'Merge check: pass at once', config: () => ({ block: false }) },
-  { label: 'Merge check: block', config: () => ({ block: true }) },
-  {
-    label: 'Merge check: pass after the delay below',
-    config: (inputs) => ({ delayMs: inputs.delayMs, block: false }),
-  },
+const MERGE_CHECK_PRESETS: { preset: MergeCheckPreset; label: string }[] = [
+  { preset: 'pass', label: 'Merge check: pass at once' },
+  { preset: 'block', label: 'Merge check: block' },
+  { preset: 'delayed', label: 'Merge check: pass after the delay below' },
 ];
 
 const pretty = (value: unknown): string => safeStringify(value, 2);
@@ -137,10 +134,13 @@ const App = () => {
     }
   };
 
-  const applyPreset = async (preset: MergeCheckPreset): Promise<void> => {
-    setRunning(preset.label);
+  const applyPreset = async (choice: (typeof MERGE_CHECK_PRESETS)[number]): Promise<void> => {
+    setRunning(choice.label);
     try {
-      const result = await invoke<unknown>('setMergeCheckConfig', preset.config(inputs));
+      const result = await invoke<unknown>(
+        'setMergeCheckConfig',
+        mergeCheckConfigPayload(choice.preset, inputs.delayMs),
+      );
       report('setMergeCheckConfig', { result });
     } catch (error) {
       report('setMergeCheckConfig', { failed: toErrorInfo(error) });
@@ -181,9 +181,9 @@ const App = () => {
       {isAdminPage && <Text>Each click of the LLM probe makes exactly one billable chat() call.</Text>}
 
       <Inline space="space.100" shouldWrap>
-        {MERGE_CHECK_PRESETS.map((preset) => (
-          <Button key={preset.label} isDisabled={running !== null} onClick={() => void applyPreset(preset)}>
-            {preset.label}
+        {MERGE_CHECK_PRESETS.map((choice) => (
+          <Button key={choice.label} isDisabled={running !== null} onClick={() => void applyPreset(choice)}>
+            {choice.label}
           </Button>
         ))}
       </Inline>

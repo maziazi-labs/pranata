@@ -30,15 +30,24 @@ export const mergeCheck = async (event: unknown): Promise<{ success: boolean; me
   } catch (error) {
     configNote = `config unavailable (${toErrorInfo(error).message}); not blocking`;
   }
+  const configured = `configured: block=${config.block} delayMs=${config.delayMs}`;
 
   if (config.delayMs > 0) {
     await sleep(config.delayMs);
   }
 
+  const elapsedMs = Date.now() - startedAt;
   if (invocation === undefined) {
     return {
       success: true,
-      message: `Pranata recon: payload does not match the documented shape (keys=${safeStringify(topLevelKeys(event))}). Not blocking.`,
+      message: [
+        `Pranata recon: payload does not match the documented shape (keys=${safeStringify(topLevelKeys(event))}).`,
+        configured,
+        configNote,
+        'Not blocking.',
+      ]
+        .filter((part) => part !== '')
+        .join(' '),
     };
   }
 
@@ -46,8 +55,8 @@ export const mergeCheck = async (event: unknown): Promise<{ success: boolean; me
     `Pranata recon: trigger=${invocation.triggerType}`,
     `pr=${invocation.pullRequestId}`,
     `repositoryUuidWrapped=${isWrappedUuid(invocation.repositoryUuid)}`,
-    `delayMs=${config.delayMs}`,
-    `elapsedMs=${Date.now() - startedAt}`,
+    configured,
+    `elapsedMs=${elapsedMs}`,
     configNote,
   ]
     .filter((part) => part !== '')
