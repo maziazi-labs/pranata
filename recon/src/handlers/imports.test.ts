@@ -4,39 +4,81 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Each Forge function is bundled from its own entry file. These tests follow
- * relative imports from an entry and fail as soon as a package that function
- * must not contain becomes reachable, so that "the merge check reads KVS only"
- * and "the pull request panel cannot spend credits" hold of the bundles and
- * not only of the code that looks obvious today.
+ * Each Forge function is bundled from the entry file its manifest handler
+ * names. These tests start from the manifest, so rebinding a module to another
+ * function is covered as well, and fail as soon as the app's own source behind
+ * a module imports a package that module must not import. What the packages
+ * themselves pull in is not examined: `@forge/kvs` depends on `@forge/api`, so
+ * "reads KVS only" is a statement about the merge check's code, not its bundle.
  */
 
-const SRC = fileURLToPath(new URL('..', import.meta.url));
+const RECON = fileURLToPath(new URL('../..', import.meta.url));
+const SRC = path.join(RECON, 'src');
+const MANIFEST = readFileSync(path.join(RECON, 'manifest.yml'), 'utf8');
 
-function entry(name: string): string {
-  return path.join(SRC, 'handlers', name);
+/** The handler of every function, by function key. Reads the layout this manifest uses: `- key:` then `handler:` on the next line. */
+function handlersByKey(): Map<string, string> {
+  const handlers = new Map<string, string>();
+  for (const match of MANIFEST.matchAll(/^\s*- key: (\S+)\n\s+handler: (\S+)/gm)) {
+    handlers.set(match[1] ?? '', match[2] ?? '');
+  }
+  return handlers;
 }
 
-/** Every `@forge/*` package reachable from a file through its relative imports. */
+/** The entry file of the module with this key. Its block in the manifest names the function it is bound to. */
+function entryOfModule(moduleKey: string): string {
+  const lines = MANIFEST.split('\n');
+  // The whole line, so that `recon-merge-check` does not also match `recon-merge-check-fn`.
+  const keyLine = new RegExp(`^\\s*- key: ${moduleKey}\\s*$`);
+  const start = lines.findIndex((line) => keyLine.test(line));
+  if (start === -1) throw new Error(`module ${moduleKey} is not in the manifest`);
+
+  const indent = lines[start]?.match(/^\s*/)?.[0].length ?? 0;
+  const block: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    const lineIndent = line.match(/^\s*/)?.[0].length ?? 0;
+    if (line.trim() !== '' && lineIndent <= indent) break;
+    block.push(line);
+  }
+
+  const functionKey = block.join('\n').match(/\bfunction: (\S+)/)?.[1];
+  const handler = functionKey === undefined ? undefined : handlersByKey().get(functionKey);
+  if (functionKey === undefined || handler === undefined) {
+    throw new Error(`module ${moduleKey} is bound to no function`);
+  }
+  const [file, exported] = handler.split('.');
+  const entry = path.join(SRC, `${file}.ts`);
+  if (file === undefined || exported === undefined || !existsSync(entry)) {
+    throw new Error(`module ${moduleKey} resolves to no entry file`);
+  }
+  return entry;
+}
+
+/** Every `@forge/*` package a file imports, directly or through the relative imports it resolves to. */
 function reachableForgePackages(file: string): Set<string> {
   const visited = new Set<string>();
   const packages = new Set<string>();
+  // Static, bare, dynamic and CommonJS forms alike.
+  const IMPORT = /(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g;
 
   const visit = (current: string): void => {
     if (visited.has(current)) return;
     visited.add(current);
     const source = readFileSync(current, 'utf8');
-    for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+    for (const match of source.matchAll(IMPORT)) {
       const specifier = match[1];
       if (specifier === undefined) continue;
-      if (specifier.startsWith('@forge/')) {
-        packages.add(specifier);
-      } else if (specifier.startsWith('.')) {
+      if (specifier.startsWith('.')) {
         const target = path.resolve(path.dirname(current), specifier);
         const resolved = [`${target}.ts`, `${target}.tsx`, path.join(target, 'index.ts')].find((candidate) =>
           existsSync(candidate),
         );
-        if (resolved !== undefined) visit(resolved);
+        if (resolved === undefined) {
+          throw new Error(`${path.relative(RECON, current)} imports ${specifier}, which resolves to no file`);
+        }
+        visit(resolved);
+      } else if (specifier.startsWith('@forge/')) {
+        packages.add(specifier.split('/').slice(0, 2).join('/'));
       }
     }
   };
@@ -45,24 +87,30 @@ function reachableForgePackages(file: string): Set<string> {
   return packages;
 }
 
-describe('what each Forge function can reach', () => {
-  it('lets the merge check reach the key-value store and nothing else', () => {
-    expect(reachableForgePackages(entry('mergeCheck.ts'))).toEqual(new Set(['@forge/kvs']));
+describe('what each manifest module can import', () => {
+  it('lets the merge check import the key-value store and nothing else', () => {
+    expect(reachableForgePackages(entryOfModule('recon-merge-check'))).toEqual(new Set(['@forge/kvs']));
   });
 
-  it('lets the event capture reach the key-value store and nothing else', () => {
-    expect(reachableForgePackages(entry('prEvent.ts'))).toEqual(new Set(['@forge/kvs']));
+  it('lets the event capture import the key-value store and nothing else', () => {
+    expect(reachableForgePackages(entryOfModule('recon-pr-events'))).toEqual(new Set(['@forge/kvs']));
   });
 
   it('keeps the LLM SDK out of the pull request panel', () => {
-    expect(reachableForgePackages(entry('panelResolver.ts')).has('@forge/llm')).toBe(false);
+    expect(reachableForgePackages(entryOfModule('recon-pr-panel')).has('@forge/llm')).toBe(false);
   });
 
-  it('keeps the LLM SDK in the admin page resolver', () => {
-    expect(reachableForgePackages(entry('adminResolver.ts')).has('@forge/llm')).toBe(true);
+  it('keeps the LLM SDK in the admin page', () => {
+    expect(reachableForgePackages(entryOfModule('recon-jira-admin-page')).has('@forge/llm')).toBe(true);
   });
 
-  it('follows imports more than one level deep, so a helper cannot smuggle one in', () => {
-    expect([...reachableForgePackages(entry('actions.ts'))].sort()).toEqual(['@forge/api']);
+  it('follows imports more than one level deep, so a helper cannot bring one in unnoticed', () => {
+    expect(reachableForgePackages(entryOfModule('recon-twg'))).toEqual(new Set(['@forge/api']));
+  });
+
+  it('reads the manifest, so a module key that is not bound is an error rather than a pass', () => {
+    expect(() => entryOfModule('recon-not-a-module')).toThrow('is not in the manifest');
+    // A function key that merely starts like the module key is its own entry, and binds nothing.
+    expect(() => entryOfModule('recon-merge-check-fn')).toThrow('is bound to no function');
   });
 });

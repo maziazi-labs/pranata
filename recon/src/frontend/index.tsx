@@ -12,7 +12,13 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
 import type { FullContext } from '@forge/bridge';
-import { isUsableDelayInput, mergeCheckConfigPayload, safeStringify, toErrorInfo } from '../core';
+import {
+  isUsableDelayInput,
+  MAX_DELAY_MS,
+  mergeCheckConfigPayload,
+  safeStringify,
+  toErrorInfo,
+} from '../core';
 import type { MergeCheckPreset } from '../core';
 
 /** Must match the `key` of the Jira admin page in manifest.yml. */
@@ -139,7 +145,7 @@ const App = () => {
       report('setMergeCheckConfig', {
         failed: {
           name: 'InvalidInput',
-          message: 'Type the delay in milliseconds: a whole number from 1 to 24000. Nothing was changed.',
+          message: `Type the delay in milliseconds: a whole number from 1 to ${MAX_DELAY_MS}. Nothing was changed.`,
         },
       });
       return;
