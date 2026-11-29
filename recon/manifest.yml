@@ -1,0 +1,127 @@
+# Pranata Day-0 recon probe (issue #1).
+#
+# This is a separate throwaway Forge app. It exists to measure the platform on a
+# development site and is not part of the product: nothing in src/ imports it.
+# Never install it outside a development site. `forge register` replaces the
+# placeholder app id below with a real one.
+app:
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs22.x
+
+modules:
+  # Enable Forge LLMs and Forge SQL, so that `forge lint`, `forge deploy` and the
+  # install consent flow can be checked for both modules. SQL is declared but not
+  # exercised at runtime: that belongs to the schema PR.
+  llm:
+    - key: recon-llm
+      model:
+        - claude
+  sql:
+    - key: recon-sql
+      engine: mysql
+
+  function:
+    - key: recon-resolver
+      handler: index.handler
+    # 25 seconds is the most `forge lint` allows a merge check function.
+    - key: recon-merge-check-fn
+      handler: index.mergeCheck
+      timeoutSeconds: 25
+    - key: recon-pr-event-fn
+      handler: index.capturePrEvent
+    - key: recon-action-ping-fn
+      handler: index.actionPing
+    - key: recon-action-twg-fn
+      handler: index.actionTwg
+
+  # The admin page is restricted to administrators by Jira, so it is the only
+  # surface that offers the LLM probe, which spends credits.
+  jira:adminPage:
+    - key: recon-jira-admin-page
+      resource: recon-ui
+      render: native
+      resolver:
+        function: recon-resolver
+      title: Pranata Recon
+
+  # The same page on a pull request, to show what context a Bitbucket panel
+  # receives and whether the graph is reachable from there. No LLM probe here.
+  bitbucket:repoPullRequestOverviewPanel:
+    - key: recon-pr-panel
+      resource: recon-ui
+      render: native
+      resolver:
+        function: recon-resolver
+      title: Pranata Recon
+
+  # Blocks only while configured to, so that one check can show both outcomes.
+  bitbucket:mergeCheck:
+    - key: recon-merge-check
+      function: recon-merge-check-fn
+      name: Pranata Recon Probe
+      description: Day-0 probe. Blocks only while configured to, to verify that the check fires and how long it may run.
+      triggers:
+        - on-code-pushed
+        - on-merge
+
+  # Records the real shape of one pull request event.
+  trigger:
+    - key: recon-pr-events
+      function: recon-pr-event-fn
+      events:
+        - avi:bitbucket:created:pullrequest
+
+  # Actions for Rovo. Every action must be referenced by a Rovo module, so the
+  # agent below uses both. `recon-twg` repeats the graph probe from a Rovo
+  # action, where a permission error has been reported.
+  action:
+    - key: recon-ping
+      name: Recon ping
+      function: recon-action-ping-fn
+      actionVerb: GET
+      description: Returns a fixed acknowledgement. Exists only to show that Rovo can call a Pranata action.
+    - key: recon-twg
+      name: Recon Teamwork Graph lookup
+      function: recon-action-twg-fn
+      actionVerb: GET
+      description: Looks up one Jira work item through the Teamwork Graph API and returns the raw outcome.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to look up, for example PROJ-1.
+
+  rovo:agent:
+    - key: recon-agent
+      name: Pranata Recon
+      description: Day-0 probe that confirms a Rovo agent can call a Pranata action.
+      prompt: |
+        You are a verification probe. When asked to ping, call the recon-ping action. When asked to
+        look up an issue, call the recon-twg action with the issue key you were given. Report exactly
+        what the action returned.
+      conversationStarters:
+        - Call the recon ping action
+      actions:
+        - recon-ping
+        - recon-twg
+
+  rovo:mcp:
+    - key: recon-mcp
+      name: Pranata Recon
+      tools:
+        - recon-ping
+
+resources:
+  - key: recon-ui
+    path: src/frontend/index.tsx
+
+permissions:
+  scopes:
+    - read:pullrequest:bitbucket
+    - read:jira-work
+    - read:confluence-content.summary
+    - read:graph:issue:jira
+    - read:graph:team:atlassian
+    - storage:app
