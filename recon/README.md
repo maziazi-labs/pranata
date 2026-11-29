@@ -196,10 +196,11 @@ can spend credits from it. The page also hides the button there, for clarity.
 Each Forge function has its own entry file under `src/handlers/`, except the
 two Rovo actions, which share one. `src/handlers/imports.test.ts` reads the
 manifest, follows the probe's own imports from each module's entry file, and
-fails if the code behind the merge check, the event capture or the pull request
-panel starts importing the LLM SDK, the API client or the SQL client. That is a
-statement about the probe's own code: `@forge/kvs` itself depends on
-`@forge/api`, so the merge check's bundle does contain the API client.
+fails if the code behind the merge check or the event capture imports anything
+but `@forge/kvs`, or if the code behind the pull request panel imports anything
+but `@forge/api`, `@forge/kvs` and `@forge/resolver`. That is a statement about
+the probe's own code: `@forge/kvs` itself depends on `@forge/api`, so the merge
+check's bundle does contain the API client.
 
 The pull request panel can do everything else, including changing the merge
 check configuration and reading the newest pull request event. That is

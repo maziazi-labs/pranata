@@ -29,7 +29,8 @@ function handlersByKey(): Map<string, string> {
 function entryOfModule(moduleKey: string): string {
   const lines = MANIFEST.split('\n');
   // The whole line, so that `recon-merge-check` does not also match `recon-merge-check-fn`.
-  const keyLine = new RegExp(`^\\s*- key: ${moduleKey}\\s*$`);
+  const literalKey = moduleKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const keyLine = new RegExp(`^\\s*- key: ${literalKey}\\s*$`);
   const start = lines.findIndex((line) => keyLine.test(line));
   if (start === -1) throw new Error(`module ${moduleKey} is not in the manifest`);
 
@@ -41,7 +42,8 @@ function entryOfModule(moduleKey: string): string {
     block.push(line);
   }
 
-  const functionKey = block.join('\n').match(/\bfunction: (\S+)/)?.[1];
+  // A line of its own, so that prose in a description cannot be read as a binding.
+  const functionKey = block.join('\n').match(/^\s*function: (\S+)\s*$/m)?.[1];
   const handler = functionKey === undefined ? undefined : handlersByKey().get(functionKey);
   if (functionKey === undefined || handler === undefined) {
     throw new Error(`module ${moduleKey} is bound to no function`);
@@ -96,8 +98,10 @@ describe('what each manifest module can import', () => {
     expect(reachableForgePackages(entryOfModule('recon-pr-events'))).toEqual(new Set(['@forge/kvs']));
   });
 
-  it('keeps the LLM SDK out of the pull request panel', () => {
-    expect(reachableForgePackages(entryOfModule('recon-pr-panel')).has('@forge/llm')).toBe(false);
+  it('lets the pull request panel import the API client, the key-value store and the resolver, and nothing else', () => {
+    expect(reachableForgePackages(entryOfModule('recon-pr-panel'))).toEqual(
+      new Set(['@forge/api', '@forge/kvs', '@forge/resolver']),
+    );
   });
 
   it('keeps the LLM SDK in the admin page', () => {
