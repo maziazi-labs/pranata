@@ -1,0 +1,42 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Forge & local environment
+.forge/
+.env
+.env.*
+!.env.example
+*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Ignore all markdown docs inside docs/ (plans, specs, flows, constraints, etc.)
+docs/*.md
+docs/**/*.md
+
+# Ignore plan, roadmap, flow, and design markdown files anywhere in the repo
+**/*plan*.md
+**/*roadmap*.md
+**/*flow*.md
+**/*flows*.md
+**/*pipeline*.md
+**/*pipelines*.md
+**/*use-case*.md
+**/*use-cases*.md
+**/*spec*.md
+**/*prd*.md
+**/*constraints*.md
+**/*execution-rules*.md
+**/*risks*.md
+**/*naming*.md
+**/*submission*.md

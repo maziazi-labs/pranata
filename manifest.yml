@@ -1,0 +1,21 @@
+# Pranata — Atlassian Forge manifest skeleton (PR-01)
+# Run `forge register` to replace the placeholder app ID with your registered Forge app ID.
+app:
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs22.x
+
+modules:
+  function:
+    - key: pranata-resolver
+      handler: index.handler
+
+permissions:
+  scopes:
+    - read:pullrequest:bitbucket
+    - write:pullrequest:bitbucket
+    - read:repository:bitbucket
+    - read:jira-work
+    - write:jira-work
+    - read:confluence-content.summary
+    - storage:app
