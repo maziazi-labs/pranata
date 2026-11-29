@@ -193,9 +193,13 @@ The LLM probe is defined on the Jira admin page's own resolver function and on
 nothing else. Jira shows that page to administrators only, and the pull request
 panel's resolver has no `llmProbe` to call, so nobody opening a pull request
 can spend credits from it. The page also hides the button there, for clarity.
-Each Forge function has its own entry file under `src/handlers/`, and
-`src/handlers/imports.test.ts` fails if the LLM SDK, the API client or the SQL
-client becomes reachable from a function that must not contain it.
+Each Forge function has its own entry file under `src/handlers/`, except the
+two Rovo actions, which share one. `src/handlers/imports.test.ts` reads the
+manifest, follows the probe's own imports from each module's entry file, and
+fails if the code behind the merge check, the event capture or the pull request
+panel starts importing the LLM SDK, the API client or the SQL client. That is a
+statement about the probe's own code: `@forge/kvs` itself depends on
+`@forge/api`, so the merge check's bundle does contain the API client.
 
 The pull request panel can do everything else, including changing the merge
 check configuration and reading the newest pull request event. That is
@@ -216,7 +220,7 @@ recon/
 ├── tsconfig.json                  extends the root config
 ├── scripts/validate-manifest.mjs  offline manifest validation
 └── src/
-    ├── handlers/                  one entry file per Forge function, plus imports.test.ts
+    ├── handlers/                  an entry file per function (the two actions share one), plus imports.test.ts
     ├── core/                      pure TypeScript, no @forge/* imports, unit-tested
     ├── backend/
     │   ├── resolver.ts            probes shared by both pages
