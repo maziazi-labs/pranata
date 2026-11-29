@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MERGE_CHECK_CONFIG,
+  isUsableDelayInput,
   MAX_DELAY_MS,
   mergeCheckConfigPayload,
   parseMergeCheckConfig,
@@ -65,5 +66,21 @@ describe('mergeCheckConfigPayload', () => {
       delayMs: 0,
       block: false,
     });
+  });
+});
+
+describe('isUsableDelayInput', () => {
+  // The page refuses to send the delayed preset unless this holds.
+  it('accepts a whole number of milliseconds inside the range the probe will sleep', () => {
+    expect(isUsableDelayInput('5000')).toBe(true);
+    expect(isUsableDelayInput(' 24000 ')).toBe(true);
+  });
+
+  it('rejects a blank, mistyped, zero or oversized field', () => {
+    expect(isUsableDelayInput('')).toBe(false);
+    expect(isUsableDelayInput('5s')).toBe(false);
+    expect(isUsableDelayInput('-5')).toBe(false);
+    expect(isUsableDelayInput('0')).toBe(false);
+    expect(isUsableDelayInput('24001')).toBe(false);
   });
 });

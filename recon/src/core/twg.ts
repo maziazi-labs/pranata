@@ -82,19 +82,23 @@ export function readWorkItemResponse(
   const graphErrors = isRecord(body) ? (body.errors ?? null) : null;
   const hasGraphErrors = graphErrors !== null && (!Array.isArray(graphErrors) || graphErrors.length > 0);
   const data = isRecord(body) ? (body.data ?? null) : null;
-  const found = isRecord(data) && isRecord(data.jiraWorkItem);
+  const workItem = isRecord(data) ? data.jiraWorkItem : undefined;
   const error: ProbeError | undefined =
     !response.ok
       ? { name: 'HttpError', message: `HTTP ${response.status}.` }
       : hasGraphErrors
         ? { name: 'GraphQLErrors', message: 'The graph answered with an errors array.' }
-        : !found
-          ? {
-              name: 'NotFoundOrNoPermission',
-              message:
-                'The graph returned no work item: it does not exist, or the current user may not view it.',
-            }
-          : undefined;
+        : !isRecord(data)
+          ? { name: 'UnexpectedBody', message: 'The graph answer has no data object.' }
+          : workItem === null
+            ? {
+                name: 'NotFoundOrNoPermission',
+                message:
+                  'The graph returned no work item: it does not exist, or the current user may not view it.',
+              }
+            : !isRecord(workItem)
+              ? { name: 'UnexpectedBody', message: 'The work item in the graph answer is not an object.' }
+              : undefined;
   return {
     ok: error === undefined,
     stage: 'query',

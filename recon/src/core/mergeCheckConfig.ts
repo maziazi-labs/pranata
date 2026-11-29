@@ -5,10 +5,10 @@ export const DEFAULT_MERGE_CHECK_CONFIG: MergeCheckConfig = { delayMs: 0, block:
 
 /**
  * The longest sleep the probe performs. `forge lint` lets a merge check
- * function declare at most 25 seconds (read from its rule source; only
- * consumer and scheduledTrigger functions may go higher, and webtrigger up to
- * 55), so the probe always answers just before that deadline and whatever
- * cuts it off earlier is observable on the Bitbucket side.
+ * function declare at most 25 seconds (read from its rule source; consumer
+ * and scheduledTrigger functions may go higher, and webtrigger up to 55), so
+ * the probe always answers just before that deadline and whatever cuts it off
+ * earlier is observable on the Bitbucket side.
  */
 export const MAX_DELAY_MS = 24_000;
 
@@ -55,4 +55,14 @@ export function mergeCheckConfigPayload(
     case 'delayed':
       return { delayMs: delayMsInput, block: false };
   }
+}
+
+/**
+ * Whether the delayed preset may be sent at all. A blank or mistyped field
+ * would otherwise be stored as a delay of 0, and the sweep would record
+ * "returns immediately" for a step that never waited.
+ */
+export function isUsableDelayInput(value: string): boolean {
+  const trimmed = value.trim();
+  return DIGITS.test(trimmed) && Number(trimmed) > 0 && Number(trimmed) <= MAX_DELAY_MS;
 }

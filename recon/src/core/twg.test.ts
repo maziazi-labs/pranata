@@ -47,10 +47,18 @@ describe('readWorkItemResponse', () => {
     expect(result.graphErrors).toEqual([{ message: 'User is not permitted to query this organization' }]);
   });
 
-  it('reports a refused request and a body that is not JSON', () => {
+  it('reports a refused request, and a body that carries no data object, without naming a cause the body does not support', () => {
     expect(answer(403, { message: 'forbidden' }).error?.name).toBe('HttpError');
-    expect(answer(200, undefined).ok).toBe(false);
-    expect(answer(200, { data: null }).error?.name).toBe('NotFoundOrNoPermission');
+    expect(answer(200, undefined).error?.name).toBe('UnexpectedBody');
+    expect(answer(200, { data: null }).error?.name).toBe('UnexpectedBody');
+    expect(answer(200, { data: { jiraWorkItem: 'text' } }).error?.name).toBe('UnexpectedBody');
+  });
+
+  it('names not found or no permission only when the data object holds a null work item', () => {
+    const result = answer(200, { data: { jiraWorkItem: null } });
+
+    expect(result.ok).toBe(false);
+    expect(result.error?.name).toBe('NotFoundOrNoPermission');
   });
 
   it('treats an empty errors array as no error', () => {
