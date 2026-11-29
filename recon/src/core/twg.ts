@@ -1,9 +1,30 @@
-import { parseCloudId } from './guards';
+import { isRecord, parseCloudId } from './guards';
 
 /** Operation names carry the `pranata_` prefix so the calls can be identified in graph logs. */
 export const TWG_OPERATION_NAME = 'pranata_recon_jiraWorkItem';
 
 export type SiteIdSource = 'invocationContext' | 'pageContext' | 'missing';
+
+/**
+ * Reads the site id from a Forge function's invocation context. The documented
+ * context has no top-level cloud id: it lives in `installation.contexts`, one
+ * entry per product the app is installed into, and the Bitbucket entry carries
+ * a `workspaceId` rather than a `cloudId`. A top-level `cloudId` is also
+ * accepted, in case a surface supplies one.
+ */
+export function readSiteId(context: unknown): string | undefined {
+  if (!isRecord(context)) return undefined;
+  const topLevel = parseCloudId(context.cloudId);
+  if (topLevel !== undefined) return topLevel;
+  const installation = context.installation;
+  if (!isRecord(installation) || !Array.isArray(installation.contexts)) return undefined;
+  for (const entry of installation.contexts) {
+    if (!isRecord(entry)) continue;
+    const cloudId = parseCloudId(entry.cloudId);
+    if (cloudId !== undefined) return cloudId;
+  }
+  return undefined;
+}
 
 /** Prefers the backend invocation context and falls back to what the page saw. */
 export function pickSiteId(

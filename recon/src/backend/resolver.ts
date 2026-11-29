@@ -15,6 +15,7 @@ import {
   parsePositiveInt,
   parseRepoFullName,
   readChatOutcome,
+  readSiteId,
   selectModel,
   toErrorInfo,
   topLevelKeys,
@@ -121,7 +122,7 @@ resolver.define<ProbeInput, CrossProductResult>('crossProductProbe', async ({ pa
 });
 
 resolver.define<ProbeInput, TwgResult>('twgProbe', async ({ payload, context }) =>
-  queryWorkItem(payload?.issueKey, context.cloudId, payload?.cloudId),
+  queryWorkItem(payload?.issueKey, readSiteId(context), payload?.cloudId),
 );
 
 resolver.define<undefined, MergeCheckConfig>('getMergeCheckConfig', async () =>

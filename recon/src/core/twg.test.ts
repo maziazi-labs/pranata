@@ -1,7 +1,41 @@
 import { describe, expect, it } from 'vitest';
-import { isJiraIssueId, pickSiteId, TWG_OPERATION_NAME, workItemQuery } from './twg';
+import { isJiraIssueId, pickSiteId, readSiteId, TWG_OPERATION_NAME, workItemQuery } from './twg';
 
 const SITE = '0123abcd-4567-89ef-abcd-ef0123456789';
+
+describe('readSiteId', () => {
+  it("reads the cloud id from the installation's contexts, where the documented context keeps it", () => {
+    const context = {
+      installContext: 'ari:cloud:ecosystem::extension::site/1',
+      installation: { ari: { installationId: '1' }, contexts: [{ cloudId: SITE }] },
+    };
+
+    expect(readSiteId(context)).toBe(SITE);
+  });
+
+  it('skips the entries of products that carry a workspace id instead', () => {
+    const context = {
+      installation: {
+        contexts: [{ workspaceId: '{cc8e193d-7603-4dfd-8771-fcc8960aa0fb}' }, { cloudId: SITE }],
+      },
+    };
+
+    expect(readSiteId(context)).toBe(SITE);
+  });
+
+  it('accepts a top-level cloud id when a surface supplies one', () => {
+    expect(readSiteId({ cloudId: SITE })).toBe(SITE);
+  });
+
+  it('returns undefined, and never a guess, when no valid cloud id is present', () => {
+    expect(readSiteId(undefined)).toBeUndefined();
+    expect(readSiteId({})).toBeUndefined();
+    expect(readSiteId({ installContext: 'site', workspaceId: 'w' })).toBeUndefined();
+    expect(readSiteId({ installation: { contexts: [{ workspaceId: 'w' }] } })).toBeUndefined();
+    expect(readSiteId({ installation: { contexts: 'not-a-list' } })).toBeUndefined();
+    expect(readSiteId({ installation: { contexts: [{ cloudId: 'abc");} #' }] } })).toBeUndefined();
+  });
+});
 
 describe('pickSiteId', () => {
   it('prefers the invocation context over the page', () => {
