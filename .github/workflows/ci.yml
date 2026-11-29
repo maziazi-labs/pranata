@@ -8,7 +8,10 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # Self-hosted runners are not charged against the account's GitHub-hosted
+    # minutes. Change back to `ubuntu-latest` once hosted minutes are available.
+    runs-on: self-hosted
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
