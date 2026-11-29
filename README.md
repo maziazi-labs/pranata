@@ -1,77 +1,115 @@
 # Pranata — PR Context Engineering for Atlassian
 
-Context-aware pull request clearance and post-merge ownership attribution built on **Atlassian Forge** for [Codegeist 2026](https://codegeist2026.devpost.com/) (*Apps for Software Teams*).
+Context-aware pull request clearance and post-merge ownership attribution built natively on **Atlassian Forge** for [Codegeist 2026](https://codegeist2026.devpost.com/) (*Apps for Software Teams*; bonus categories: *Best Agents*, *Atlassian MCP*, *Teamwork Graph*, *Marketplace*).
 
 ## Why Pranata
 
-Context for a pull request lives in **Jira** (tickets and acceptance criteria) and **Confluence** (architecture decisions), while code review happens in **Bitbucket**. **Pranata** bridges that gap across a four-stage loop:
+Context for a pull request lives in **Jira** (tickets and acceptance criteria) and **Confluence** (architecture decisions), while code review happens in **Bitbucket**. **Pranata** bridges that gap across a four-stage closed loop (**Check → Decide → Watch → Trace**):
 
-1. **Preflight** — Checks acceptance criteria alignment, test evidence, and mixed intent before review, blocking merges via `bitbucket:mergeCheck` when holding.
-2. **Tower** — Orders diffs by risk, surfaces requirement changes after PR creation, and supports two-click Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
-3. **Drift** — Detects file overlaps when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
-4. **Blackbox** — Records compact merge ownership in Forge SQL and helps attribute incoming bugs to the probable PR/author while feeding historical risk back into Preflight.
+1. **Check** *(formerly Preflight)* — Evaluates test evidence, mixed intent, and Jira/Confluence alignment before review, blocking merges via `bitbucket:mergeCheck` only when deterministic checks hold.
+2. **Decide** *(formerly Tower)* — Orders diffs by risk, surfaces requirement-drift notices after PR creation, and supports two-click human-in-the-loop Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
+3. **Watch** *(formerly Drift)* — Detects file overlaps against open PRs when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
+4. **Trace** *(formerly Blackbox)* — Records compact merge ownership and `file_bug_history` in `@forge/sql`, traces incoming bugs to the probable PR/author with one-click assignment, and feeds time-decayed bug history back into **Check**.
 
 ```
-   Preflight ──► Tower ──► merge ──► Blackbox
-       ▲                                 │
-       │          Drift                  │ bug arrives,
-       └──────── (main moved) ◄──────────┘ attribution points
-                                           at a module
+   Check ──► Decide ──► merge ──► Trace
+     ▲                              │
+     │         Watch                │ bug arrives,
+     └────── (main moved) ◄─────────┘ attribution points
+                                      at a module
 ```
 
-Blackbox feeds back into Preflight: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop.
+**Trace** feeds back into **Check**: a file in `file_bug_history` raises the risk weight (`churn × past_bug_count × AC_relevance` with deterministic time decay) on the next PR that touches it, closing the loop.
 
-### The AI Boundary
+### Native Atlassian Forge Architecture
 
-Most of Pranata is deterministic TypeScript in `src/core/`. `@forge/llm` is only asked questions of *meaning*, and its outputs are schema-validated and cached by the hash of the filtered diff:
+Atlassian Forge is not a webhook bridge—it is the complete serverless foundation (**Runs on Atlassian**, zero external egress outside `*.atlassian.com` and `*.bitbucket.org`):
 
-- **Deterministic:** file filtering, test-file correspondence, set intersection, elapsed time, churn, risk ranking, SQL lookups.
-- **Model (`@forge/llm`):** acceptance-criteria coverage, mixed-intent detection, architecture-decision contradiction, probable-cause ranking.
-- **Degradation:** A check that cannot run reports `unknown` or `skipped` with the reason stated — never a silent pass.
+1. **Backend Runtime & Orchestration** — Node.js/TypeScript `function`, Bitbucket/Jira `trigger` handlers (single fan-out handler on `avi:bitbucket:fulfilled:pullrequest` for Trace + Watch), and `scheduledTrigger` for stale-PR checks.
+2. **Enforcement Gate** — `bitbucket:mergeCheck` directly blocks Bitbucket merges while deterministic checks hold, reading `@forge/kvs` only (0 LLM, 0 REST, 0 SQL).
+3. **Storage & Memory** — `@forge/kvs` (ephemeral PR state, open-PR index, and composite-keyed audit cache) + `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, and `file_bug_history`).
+4. **UI & AI Host** — Bitbucket PR overview panel, status card, and Lead decision modal; Jira bug-trace issue panel and project health dashboard; `@forge/llm`, `rovo:agent`, and `rovo:mcp`.
+5. **Cross-Product Context** — Bitbucket/Jira/Confluence REST APIs (`asApp()`) plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
 
-**Runs on Atlassian.** Zero external egress — no third-party API keys, no data leaving the Atlassian platform.
+### Hybrid AI Architecture (`@forge/llm` + Rovo) & Context Engineering
+
+Pranata separates AI responsibilities into three lanes to balance automation, cost control, and conversational/agent access:
+
+- **Programmatic Lane (`@forge/llm`, `llm` module):** Event- and button-driven reasoning (`Check`, `Decide`, `Watch`, `Trace`). Uses Claude Haiku (`claude-haiku-4-5-20251001` / `claude-haiku-5-5`) for classification and ranking, and Claude Sonnet (`claude-sonnet-4-6` / `claude-sonnet-5`) for **Decide** reading guides—without default `temperature`/`top_p` parameters. Structured JSON outputs are enforced via single-tool `tool_choice` and validated by a TypeScript grounding gate (discarding findings outside `changedFiles`), using static-first prompt ordering and composite cache keys (`audit:{diffHash}:{contextDigest}`).
+- **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata PR Auditor*) whose actions read cached KVS verdicts as a single source of truth (0 extra `@forge/llm` tokens on cache hit).
+- **Tool Lane (`rovo:mcp`):** Exposes 3 outcome-oriented MCP tools—`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`—with 6-component descriptions, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and `filePath`), and recoverable error objects. (The UI *"Copy fix instructions"* button is a clipboard helper and is not claimed as MCP.)
+
+### The Deterministic Core & Degradation Contract
+
+- **Deterministic (`src/core/`, zero `@forge/*` imports):** File filtering, test-file correspondence, deterministic mixed-intent heuristics, section-aware Jira/Confluence slicing (`contextSlice.ts`), 3-tier auto-compaction (`contextPacker.ts`, ~2,000-token risk-weighted budget with `[ELIDED: N lines]` / `[COMPACTED: N other files summarized in diffstat]`), time-decayed risk ranking (`riskRank.ts`), set intersection, and SQL lookups.
+- **Advisory vs. Blocking:** Only deterministic failures block `bitbucket:mergeCheck`; `@forge/llm` findings are strictly advisory.
+- **Degradation:** If Rovo/`@forge/llm` is disabled, TWG permissions are missing, Confluence is unavailable, or SQL history is empty, checks report `unknown` or `skipped` with an explicit reason — never a silent pass and never a crash.
 
 ## Tech Stack
 
-- **Platform & Language:** Atlassian Forge, Node.js, TypeScript (`strict: true`)
-- **Atlassian Integrations:** Bitbucket (PR panels, card, action modal, `bitbucket:mergeCheck`, PR events), Jira (issue panel, project page, issue creation/assignment, issue trigger), Confluence (architecture context), Teamwork Graph API (*as user* with Jira REST fallback), Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`)
-- **Storage:** `@forge/kvs` (ephemeral state & diff-hash-keyed caches) and `@forge/sql` (ownership index & delivery events)
-- **Testing & Tooling:** Vitest, ESLint, Forge CLI (`>= 13.3.0`)
+- **Platform & Language:** Atlassian Forge (`nodejs22.x`), TypeScript (`strict: true`)
+- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events), Jira (`issuePanel`, `projectPage`, issue trigger, issue creation/assignment), Confluence (architecture context), Teamwork Graph (`asUser()` curated queries with granular scopes & Jira REST fallback), Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`)
+- **Storage:** `@forge/kvs` (transition-only state, open-PR index, `audit:{diffHash}:{contextDigest}` caches) and `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, `file_bug_history`)
+- **Testing & Tooling:** Vitest, ESLint, Forge CLI (`>= 13.3.0` for `rovo:mcp`)
 
 ## Repository Structure
+
+Current repository skeleton and planned module layout:
 
 ```
 src/
 ├── core/                  # Pure deterministic TypeScript (zero @forge/* imports)
+│                          # contextPacker.ts, contextSlice.ts, filterCleanDiff.ts,
+│                          # diffHash.ts, testEvidence.ts, mixedIntentHeuristic.ts, riskRank.ts, uuid.ts
+├── llm/                   # @forge/llm prompts (static-first), forced tool schemas, grounding validator
+├── data/                  # kvsStore.ts, sqlSchema.ts, ownershipRepo.ts, twgClient.ts
 ├── modules/
-│   ├── preflight/         # Pre-flight check pipeline, PR panel/card, mergeCheck gate
-│   ├── tower/             # Risk-ordered reading guide, drift notice, two-click Lead modal
-│   ├── drift/             # Overlap rebase radar + stale-PR watchdog
-│   └── blackbox/          # Post-merge ownership index + bug attribution card
+│   ├── check/             # Check pipeline, PR panel/card, KVS-only mergeCheck gate
+│   ├── decide/            # Risk-ordered reading guide, drift notice, two-click Lead modal
+│   ├── watch/             # Overlap rebase radar + stale-PR watchdog
+│   └── trace/             # Post-merge ownership + file_bug_history + bug attribution card
+├── rovo/                  # rovo:agent actions & 3 compact rovo:mcp tools
 └── index.ts               # Forge function entrypoints
-manifest.yml               # Atlassian Forge manifest
+manifest.yml               # Atlassian Forge manifest (no permissions.external)
 ```
 
 ## Setup & Local Development (Judges & Contributors)
 
-1. Create an Atlassian developer site with **Jira**, **Confluence**, and **Bitbucket**, and activate **Rovo** (without Rovo, AI checks report `unknown` while deterministic checks and the merge gate continue to run).
-2. Install dependencies and log in to Forge CLI:
+> **Rovo must be active on your Atlassian developer site for AI features to run (if Rovo is disabled, deterministic checks and the merge gate continue to operate and AI checks report `unknown`).**
+
+1. Provision an Atlassian developer site with **Jira**, **Confluence**, and **Bitbucket**, and verify **Rovo** is enabled.
+2. Prepare seed data for end-to-end testing:
+   - A **Jira** ticket with explicit acceptance criteria (and a Bug ticket for Trace attribution)
+   - A **Confluence** architecture page matching module keywords
+   - A **Bitbucket** repository containing source files and a `tests/` directory
+3. Install dependencies, verify Forge CLI (`>= 13.3.0`), and log in:
    ```bash
    npm install
    forge login
+   forge lint
    ```
-3. Run typecheck, linter, and unit tests for `src/core/`:
+4. Run typecheck, linter, and unit tests for `src/core/`:
    ```bash
    npm run typecheck
    npm run lint
    npm test
    ```
-4. Deploy and install into **Jira** (installing into Jira ensures Teamwork Graph and cross-product Jira/Bitbucket flows work properly), then optionally tunnel for local development:
+5. Deploy and install into **Jira** (installing into Jira is required so the Teamwork Graph API and cross-product Jira/Bitbucket flows are available; an **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:team:atlassian`), then optionally tunnel for local development:
    ```bash
    forge deploy
    forge install --product jira
    forge tunnel
    ```
+
+### Permission Scopes (`manifest.yml`)
+
+Pranata declares minimum scopes with **no `permissions.external`** block (`Runs on Atlassian`):
+
+- **Bitbucket (`read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`):** Read PR diffs/metadata, register `bitbucket:mergeCheck`, post Check/Watch comments, and execute two-click Lead approvals.
+- **Jira (`read:jira-work`, `write:jira-work`):** Read issue acceptance criteria/comments, create split tickets in **Decide**, and assign bug owners in **Trace**.
+- **Confluence (`read:confluence-content.summary`):** Read relevant architecture decision snippets via section-aware slicing.
+- **Forge Storage (`storage:app`):** Persist ephemeral state/caches in `@forge/kvs` and ownership/event history in `@forge/sql`.
+- **Teamwork Graph (`read:graph:issue:jira`, `read:graph:team:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 
 ## License
 
