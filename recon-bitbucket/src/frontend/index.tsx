@@ -212,6 +212,36 @@ const App = () => {
         >
           Read this pull request as the app
         </Button>
+        <Text>
+          The diff and the diffstat are recorded as the shape they arrive in. The endpoint is documented to redirect
+          to a repository-level endpoint, so what comes back may be a list, a paginated object or a raw diff; the
+          result says which it was, how many entries the list carries, which keys each entry carries, and — when the
+          body is one page of a larger list — the numbers the envelope holds. The patch itself is not kept.
+        </Text>
+        <Button
+          isDisabled={!isIdle}
+          onClick={() =>
+            void call('readPullRequestDiff', {
+              workspace: inputs.workspace,
+              repoSlug: inputs.repoSlug,
+              prId: inputs.prId,
+            })
+          }
+        >
+          Read the pull request diff as the app
+        </Button>
+        <Button
+          isDisabled={!isIdle}
+          onClick={() =>
+            void call('readPullRequestDiffstat', {
+              workspace: inputs.workspace,
+              repoSlug: inputs.repoSlug,
+              prId: inputs.prId,
+            })
+          }
+        >
+          Read the pull request diffstat as the app
+        </Button>
       </Stack>
 
       <Stack space="space.100">

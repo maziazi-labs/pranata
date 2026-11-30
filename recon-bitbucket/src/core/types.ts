@@ -15,6 +15,63 @@ export interface ProbeError {
   responseText?: string;
 }
 
+/**
+ * What a response body turned out to be: a list of entries, an object, text
+ * that is not JSON, a bare JSON scalar, or nothing at all. Null when no body
+ * was read.
+ *
+ * The kind is measured, never assumed: the pull request diff and diffstat
+ * endpoints are documented to redirect to repository-level endpoints whose
+ * answers are a paginated object and a raw diff respectively.
+ */
+export type PayloadKind = 'array' | 'object' | 'text' | 'scalar' | 'empty';
+
+/** Where the entries of a body came from: the body itself, or the list it carries. */
+export type PayloadEntriesFrom = 'body' | 'values';
+
+/** What one response body looks like, recorded without keeping its content. */
+export interface PayloadSummary {
+  /** What the body was. */
+  kind: PayloadKind;
+  /**
+   * The keys of the body: for a plain object, the top-level keys; for a
+   * list, the union of the keys of the entries that were inspected — the
+   * first five, not every one.
+   */
+  keys: string[];
+  /** A short sample of the body's structure. */
+  sample: string;
+  /**
+   * The top-level keys of the object that carried the list, when the body was
+   * a paginated object. They tell a client that the list is one page of a
+   * larger one.
+   */
+  envelopeKeys?: string[];
+  /**
+   * The numbers the envelope of a paginated body carries. They are kept
+   * because the key names alone do not say how large the whole list is: the
+   * body may carry one page of a larger list, and only the number that holds
+   * the total says so.
+   */
+  envelopeNumbers?: Record<string, number>;
+  /** Whether the envelope carries a link to the next page. */
+  envelopeHasNext?: boolean;
+  /**
+   * How many entries the list holds; absent when the body held no list. For
+   * a paginated body this is the number of entries the body carries, which
+   * may be one page of a larger list.
+   */
+  entries?: number;
+  /** Which list the entry count came from. */
+  entriesFrom?: PayloadEntriesFrom;
+  /**
+   * The key set of each entry that was inspected, one list per entry. A union
+   * of keys cannot show that one entry — a binary file, say — carries fewer
+   * fields than the others; this can.
+   */
+  entryKeys?: string[][];
+}
+
 export interface RestProbeResult {
   ok: boolean;
   /** Null when no HTTP response was received. */
@@ -22,8 +79,36 @@ export interface RestProbeResult {
   elapsedMs: number;
   /** Length of the response body in characters; null when no body arrived. */
   chars: number | null;
+  /** The content type the response carried, when it carried one. */
+  contentType?: string;
+  /** What the body was; null when no body was read. */
+  kind: PayloadKind | null;
+  /**
+   * The keys of the body: for a plain object, the top-level keys; for a
+   * list, the union of the keys of the entries that were inspected.
+   */
   keys: string[];
   sample: string;
+  /**
+   * The top-level keys of the object that carried the list, when the body was
+   * a paginated object. They tell a client that the list is one page of a
+   * larger one.
+   */
+  envelopeKeys?: string[];
+  /** The numbers the envelope of a paginated body carries, including the total when it has one. */
+  envelopeNumbers?: Record<string, number>;
+  /** Whether the envelope carries a link to the next page. */
+  envelopeHasNext?: boolean;
+  /**
+   * How many entries the list held; absent when the body held no list. For a
+   * paginated body this is the number of entries the body carries, which may
+   * be one page of a larger list.
+   */
+  entries?: number;
+  /** Which list the entry count came from. */
+  entriesFrom?: PayloadEntriesFrom;
+  /** The key set of each inspected entry. */
+  entryKeys?: string[][];
   error?: ProbeError;
 }
 

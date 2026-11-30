@@ -115,8 +115,15 @@ raw answer of what it called, or the error as text.
 | Button | What to record |
 | --- | --- |
 | Show panel context | The whole context. The documented context of this module carries `pullRequest.id`, `repository.uuid` (wrapped in `{}`) and `location`, and the documented `FullContext` carries a `workspaceId`. Record which of these are really there, whether the workspace, repository slug and pull request id fields were prefilled, and whether the context carries a site id (it is expected to carry a workspace id instead) or an account id. |
-| Read this pull request as the app | Record `status`, `elapsedMs`, `chars`, `keys` and the start of `sample`. A `403` may mean the declared scope does not cover the read. This is the first REST answer of this half **under a Bitbucket-only installation**. |
+| Read this pull request as the app | Record `status`, `elapsedMs`, `chars`, `contentType`, `kind`, `keys` and the start of `sample`. A `403` may mean the declared scope does not cover the read. This is the first REST answer of this half **under a Bitbucket-only installation**. |
+| Read the pull request diff as the app · Read the pull request diffstat as the app | The published OpenAPI spec documents both endpoints as a **302 redirect** to a repository-level endpoint, whose answers are a paginated object for the diffstat and a raw `text/plain` diff for the diff. The probe therefore records the shape that actually arrives rather than a shape it expected: `status`, `elapsedMs`, `chars`, `contentType`, `kind` (`array`, `object`, `text`, `scalar` or `empty`), `keys` (for a list, the union of the keys of the first five entries inspected), `entries` and `entriesFrom` (which list the count came from), `envelopeKeys` (the top-level keys of the object that carried the list), `envelopeNumbers` (the numbers that envelope carries — the total, the page size and the page number, when it has them), `envelopeHasNext` (whether it links to a next page), `entryKeys` (the key set of each entry inspected, one list per entry) and a `sample` of the structure. Record `kind` and `contentType` first: they say what the endpoint really answered. Then record the field names in `keys` exactly — the plan needs to know which fields a client reads — and compare the `entryKeys` lists to see which fields one entry lacks, which is how a binary file shows up. `entries` counts the entries the body carries: for a paginated body that is one page, so read the total from `envelopeNumbers` as well. The patch itself is not kept: a long value is counted, and a raw diff keeps its header lines only, with the count of the content lines it dropped. |
 | Query Teamwork Graph as me | Type the numeric id of a Jira issue to run the direct query, and a site id if the context carries none. The probe runs two queries and reports each one: `direct` is the documented object fetch, and `assignedWorkItems` is the relationship query over the signed-in user's work items. For each, record `stage`, `siteIdSource`, `status`, `graphErrors`, `error` and the first lines of `sample`. A `200` that carries an `errors` array is a failure, and so is a `200` whose object is `null`; each is reported under its own `error.name`, never as `ok`. |
+
+A `403` on the two diff buttons may mean the scope does not cover the read
+after the redirect: the spec lists the pull request level endpoints under
+`read:pullrequest:bitbucket` and the repository level endpoints they redirect
+to under `read:repository:bitbucket`, and this app declares only the first.
+A `302` that is reported as the status means the redirect was not followed.
 
 This app declares no Jira scope, so it cannot turn an issue key into the
 numeric issue id the direct query needs. That is why the panel asks for the
@@ -226,7 +233,7 @@ recon-bitbucket/
     ├── core/                      pure TypeScript, no @forge/* imports, unit-tested
     ├── backend/
     │   ├── resolver.ts            the panel's definitions
-    │   ├── bitbucket.ts           one pull request read as the app
+    │   ├── bitbucket.ts           the pull request, diff and diffstat reads as the app
     │   ├── twg.ts                 Teamwork Graph calls as the current user
     │   ├── mergeCheck.ts          the bitbucket:mergeCheck handler
     │   ├── prEvent.ts             trigger handler
