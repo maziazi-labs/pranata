@@ -1,3 +1,3 @@
 import type { ModuleName } from '../../core/types';
 
-export const MODULE_NAME: ModuleName = 'drift';
+export const MODULE_NAME: ModuleName = 'check';
