@@ -41,7 +41,7 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 
 ### The Deterministic Core & Degradation Contract
 
-- **Deterministic (`src/core/`, zero `@forge/*` imports):** File filtering, test-file correspondence, deterministic mixed-intent heuristics, section-aware Jira/Confluence slicing (`contextSlice.ts`), 3-tier auto-compaction (`contextPacker.ts`, ~2,000-token risk-weighted budget with `[ELIDED: N lines]` / `[COMPACTED: N other files summarized in diffstat]`), time-decayed risk ranking (`riskRank.ts`), set intersection, and SQL lookups.
+- **Deterministic (`src/core/`, zero `@forge/*` imports):** File filtering, test-file correspondence, deterministic mixed-intent heuristics, section-aware Jira/Confluence slicing (`contextSlice.ts`), 3-tier auto-compaction (`contextPacker.ts`, ~2,000-token risk-weighted budget with `[ELIDED: N lines]` / `[COMPACTED: N other files summarized in diffstat]` / `[COMPACTED: N other files not listed]`), time-decayed risk ranking (`riskRank.ts`), set intersection, and SQL lookups.
 - **Advisory vs. Blocking:** Only deterministic failures block `bitbucket:mergeCheck`; `@forge/llm` findings are strictly advisory.
 - **Degradation:** If Rovo/`@forge/llm` is disabled, TWG permissions are missing, Confluence is unavailable, or SQL history is empty, checks report `unknown` or `skipped` with an explicit reason — never a silent pass and never a crash.
 
