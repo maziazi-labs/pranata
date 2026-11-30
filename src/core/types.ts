@@ -1,11 +1,21 @@
 export type ModuleName = 'check' | 'decide' | 'watch' | 'trace';
 
-export type PullRequestStatus =
-  | 'READY_FOR_LEAD'
-  | 'NEEDS_FIX'
-  | 'RETURNED_FOR_FIX'
-  | 'OUTDATED_WITH_MAIN'
-  | 'MERGED';
+/**
+ * The states a pull request can be in.
+ *
+ * The list is written down once and the type is taken from it, so a state
+ * that is added here cannot be a state the rest of the app does not know.
+ */
+export const PULL_REQUEST_STATUSES = [
+  'READY_FOR_LEAD',
+  'NEEDS_FIX',
+  'RETURNED_FOR_FIX',
+  'OUTDATED_WITH_MAIN',
+  'MERGED',
+] as const;
+
+/** Where a pull request stands in the Check → Decide loop. */
+export type PullRequestStatus = (typeof PULL_REQUEST_STATUSES)[number];
 
 export type CheckOutcome = 'pass' | 'fail' | 'unknown' | 'skipped';
 

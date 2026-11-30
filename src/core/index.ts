@@ -30,6 +30,7 @@ export type {
   SlicedContext,
   SlicedSection,
 } from './contextSlice';
+export { PULL_REQUEST_STATUSES } from './types';
 export type { CheckOutcome, CoreFinding, ModuleName, PullRequestStatus } from './types';
 export {
   classifyChangedFile,
