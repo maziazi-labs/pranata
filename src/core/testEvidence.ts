@@ -23,8 +23,10 @@
  * - the end-to-end marker of the browser-test frameworks — `login.cy.ts`
  *
  * Support code covers nothing: a helper, a mock, a fixture, and any file
- * that lives in a `support/` or `utils/` directory are the code the tests
- * run on, not the test of a source file.
+ * that lives in a support directory (`support`, `helpers`, `fixtures`,
+ * `mocks`, `testdata`, `plugins`, `utils`) are the code the tests run on,
+ * not the test of a source file. A file in such a directory that carries a
+ * test marker of its own is still a test.
  *
  * The directory is deliberately not part of the rule: a test may live next
  * to its source, under `tests/`, or under `spec/`, and all three are the
@@ -51,12 +53,13 @@
  * `packages/` and `services/` would call all of that "no source file" and
  * quietly pass a pull request that carries no test at all. The directories
  * that are excluded are the ones that hold tooling rather than product code
- * — `scripts/`, `tools/`, `bin/`, `fixtures/`, `benchmarks/`, `migrations/`,
- * `mocks/`, `stories/` at any depth, and `demo/`, `demos/`, `docs/`, `doc/`,
- * `config/`, `configs/`, `public/`, `static/`, `wwwroot/` at the top level —
- * together with a handful of file names that are build machinery whatever
- * their extension says (`Dockerfile`, `Makefile`, `setup.py`,
- * `jest.setup.ts`).
+ * — `script/`, `scripts/`, `tool/`, `tools/`, `bin/`, `fixture/`,
+ * `fixtures/`, `benchmark/`, `benchmarks/`, `migration/`, `migrations/`,
+ * `mocks/`, `__mocks__/`, `stories/`, `__stories__/`, `testdata/`
+ * at any depth, and `demo/`, `demos/`, `docs/`, `doc/`, `config/`,
+ * `configs/`, `public/`, `static/`, `wwwroot/` at the top level — together
+ * with a handful of file names that are build machinery whatever their
+ * extension says (`Dockerfile`, `Makefile`, `setup.py`, `jest.setup.ts`).
  *
  * The directories whose names are ordinary words are read at the top level
  * only, because a Java package path `com/example/` is not an examples
@@ -167,6 +170,8 @@ const NON_PRODUCT_DIRECTORIES = new Set([
   '__mocks__',
   'stories',
   '__stories__',
+  'testdata',
+  'test-data',
 ]);
 
 /**
@@ -554,14 +559,23 @@ const SUPPORT_DIRECTORIES = new Set([
 
 /**
  * Whether a file name says the file is a test.
+ *
+ * The markers are the same ones `isTestFile` reads, so that the two never
+ * disagree: a file that is called a test is never called support code.
  */
 function carriesTestMarker(fileName: string): boolean {
   const stem = stripExtension(fileName).toLowerCase();
 
   if (TEST_NAME_SUFFIXES.some((suffix) => stem.endsWith(suffix))) return true;
   if (TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))) return true;
+  if (hasEndToEndMarker(stem)) return true;
 
-  return hasEndToEndMarker(stem);
+  if (!JVM_EXTENSIONS.has(extensionOf(fileName))) return false;
+
+  const originalStem = stripExtension(fileName);
+  return JVM_TEST_INFIXES.some(
+    (infix) => originalStem.endsWith(infix) && originalStem.length > infix.length,
+  );
 }
 
 /**
@@ -581,15 +595,12 @@ function baseNameOfTest(path: string): string {
   let stem = stripExtension(fileName);
 
   // The end-to-end marker is part of the test marker, not part of the name:
-  // `login.cy.ts` tests `login.ts`.
-  const segments = stem.split('.');
-  const lastSegment = segments[segments.length - 1];
-  if (
-    segments.length > 1 &&
-    lastSegment !== undefined &&
-    END_TO_END_NAME_SEGMENTS.has(lastSegment.toLowerCase())
-  ) {
-    stem = segments.slice(0, -1).join('.');
+  // `login.cy.ts` tests `login.ts`, and so does `login.cy.spec.ts`.
+  const withoutEndToEnd = stem
+    .split('.')
+    .filter((segment) => !END_TO_END_NAME_SEGMENTS.has(segment.toLowerCase()));
+  if (withoutEndToEnd.length > 0 && withoutEndToEnd.length < stem.split('.').length) {
+    stem = withoutEndToEnd.join('.');
   }
 
   for (const suffix of ['Tests', 'Specs', 'Test', 'Spec']) {
@@ -683,7 +694,10 @@ function isTestFile(directories: string[], fileName: string): boolean {
 
   // The end-to-end marker is read only in code: `docs/guide.e2e.md` is
   // documentation, not a test.
-  if (SOURCE_EXTENSIONS.has(extensionOf(fileName)) && hasEndToEndMarker(stem)) return true;
+  const extension = extensionOf(fileName);
+  const isCode = SOURCE_EXTENSIONS.has(extension);
+
+  if (isCode && hasEndToEndMarker(stem)) return true;
 
   const holdsSampleData = lowerDirectories.some((directory) => SAMPLE_DATA_DIRECTORIES.has(directory));
   if (!holdsSampleData && lowerDirectories.some((directory) => END_TO_END_DIRECTORIES.has(directory))) {
@@ -696,16 +710,21 @@ function isTestFile(directories: string[], fileName: string): boolean {
 
   const lower = fileName.toLowerCase();
 
-  if (
-    TEST_NAME_SUFFIXES.some(
-      (suffix) => lower.endsWith(`${suffix}.${extensionOf(fileName)}`) || stem.endsWith(suffix),
-    ) ||
-    TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))
-  ) {
-    return true;
+  // The name markers are read only in code: `docs/api.spec.md` is
+  // documentation, and a documentation file is not the evidence of a
+  // source file.
+  if (isCode) {
+    if (
+      TEST_NAME_SUFFIXES.some(
+        (suffix) => lower.endsWith(`${suffix}.${extension}`) || stem.endsWith(suffix),
+      ) ||
+      TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))
+    ) {
+      return true;
+    }
   }
 
-  if (!JVM_EXTENSIONS.has(extensionOf(fileName))) return false;
+  if (!JVM_EXTENSIONS.has(extension)) return false;
 
   const originalStem = stripExtension(fileName);
   return JVM_TEST_INFIXES.some(

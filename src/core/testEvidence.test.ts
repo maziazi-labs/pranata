@@ -111,6 +111,17 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('docs/guide.e2e.md')).toBe('documentation');
   });
 
+  it('calls a document that carries a test marker documentation', () => {
+    // A Markdown document is not the evidence of a source file.
+    expect(classifyChangedFile('docs/api.spec.md')).toBe('documentation');
+    expect(classifyChangedFile('docs/summary.test.md')).toBe('documentation');
+    expect(classifyChangedFile('docs/test_summary.md')).toBe('documentation');
+  });
+
+  it('calls a configuration file that carries a test marker configuration', () => {
+    expect(classifyChangedFile('api.spec.json')).toBe('configuration');
+  });
+
   it('calls the code an end-to-end test runs on sample data', () => {
     expect(classifyChangedFile('cypress/fixtures/users.ts')).toBe('ignored');
     expect(classifyChangedFile('e2e/fixtures/users.ts')).toBe('ignored');
@@ -179,6 +190,15 @@ describe('corresponds', () => {
     expect(corresponds('cypress/e2e/login.cy.ts', 'src/login.ts')).toBe(true);
     expect(corresponds('e2e/checkout.cy.ts', 'src/checkout.ts')).toBe(true);
     expect(corresponds('src/login.e2e.ts', 'src/login.ts')).toBe(true);
+    expect(corresponds('e2e/login.cy.spec.ts', 'src/login.ts')).toBe(true);
+    expect(corresponds('e2e/summary.test.cy.ts', 'src/summary.ts')).toBe(true);
+  });
+
+  it('counts a JVM test in a support directory as the test it is', () => {
+    // The support-directory rule must not disqualify a real test.
+    expect(corresponds('src/test/java/com/example/utils/DateUtilsTest.java', 'src/main/java/com/example/utils/DateUtils.java')).toBe(true);
+    expect(corresponds('src/test/kotlin/com/example/helpers/FormatTest.kt', 'src/main/kotlin/com/example/helpers/Format.kt')).toBe(true);
+    expect(corresponds('tests/utils/format.test.ts', 'src/utils/format.ts')).toBe(true);
   });
 });
 
