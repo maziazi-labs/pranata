@@ -97,16 +97,17 @@
  *   is the failure mode this project cares about most.
  */
 
-import type { CheckOutcome, CoreFinding } from './types';
+import type { ChangedFileKind, CheckOutcome, CoreFinding } from './types';
 
-/** What a changed path is, as far as this check is concerned. */
-export type ChangedFileKind =
-  | 'source'
-  | 'test'
-  | 'documentation'
-  | 'configuration'
-  | 'asset'
-  | 'ignored';
+/**
+ * What a changed path is, as far as this check is concerned.
+ *
+ * The vocabulary itself lives in `types.ts`, next to the other outcome words,
+ * because a file that the checks classify is a domain fact and not a detail
+ * of this one check. It is re-exported here so that the callers of this
+ * module keep their import path.
+ */
+export type { ChangedFileKind } from './types';
 
 /** The kinds of finding this check produces. */
 export type TestEvidenceFindingKind =

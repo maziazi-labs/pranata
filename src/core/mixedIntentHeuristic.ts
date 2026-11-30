@@ -53,7 +53,7 @@
  */
 
 import { classifyChangedFile } from './testEvidence';
-import type { CoreFinding } from './types';
+import type { CoreFinding, HeuristicOutcome } from './types';
 
 /** The kinds of finding this module produces. */
 export type MixedIntentFindingKind =
@@ -69,9 +69,13 @@ export type MixedIntentFinding = CoreFinding<MixedIntentFindingKind>;
  *
  * The wording differs from the deterministic checks on purpose: a heuristic
  * has no business saying `fail`, because `fail` elsewhere means "this may
- * stop a merge".
+ * stop a merge". The vocabulary itself lives in `types.ts`, next to the
+ * other outcome words, and is re-exported here so that the callers of this
+ * module keep their import path.
  */
-export type MixedIntentOutcome = 'clean' | 'flagged' | 'unknown';
+export type MixedIntentOutcome = HeuristicOutcome;
+
+export type { HeuristicOutcome } from './types';
 
 /** What this module needs to know about a pull request. */
 export interface MixedIntentInput {
