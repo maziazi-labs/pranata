@@ -91,6 +91,43 @@ describe('rankByRisk — what the score is made of', () => {
     expect(ranked[0]?.score).toBe(10);
   });
 
+  it('does not count a criterion that names a different file with the same stem', () => {
+    const ranked = rankByRisk({
+      diffstat: [entry('src/billing/invoice.ts', 10)],
+      bugHistory: [],
+      criteria: [
+        '`src/billing/invoice.tsx` is a different component.',
+        '`src/billing/invoice.ts.bak` is the backup.',
+      ],
+      now: NOW,
+    });
+
+    expect(ranked[0]?.criterionHits).toBe(0);
+  });
+
+  it('counts a criterion that names the file at the end of a sentence', () => {
+    const ranked = rankByRisk({
+      diffstat: [entry('src/billing/invoice.ts', 10)],
+      bugHistory: [],
+      criteria: ['The total comes from src/billing/invoice.ts.'],
+      now: NOW,
+    });
+
+    expect(ranked[0]?.criterionHits).toBe(1);
+  });
+
+  it('ignores a criterion that is not text', () => {
+    const ranked = rankByRisk({
+      diffstat: [entry('src/a.ts', 10)],
+      bugHistory: [],
+      criteria: [null as unknown as string, undefined as unknown as string],
+      now: NOW,
+    });
+
+    expect(ranked[0]?.criterionHits).toBe(0);
+    expect(ranked[0]?.score).toBe(10);
+  });
+
   it('ignores a bug history of a file the pull request does not touch', () => {
     const ranked = rankByRisk({
       diffstat: [entry('src/plain.ts', 10)],
@@ -233,6 +270,16 @@ describe('rankByRisk — the order it produces', () => {
     const second = rankByRisk(input);
 
     expect(second).toEqual(first);
+  });
+
+  it('breaks a tie on the path by code point, not by the rules of the machine', () => {
+    const ranked = rankByRisk({
+      diffstat: [entry('src/a.ts', 10), entry('src/B.ts', 10)],
+      bugHistory: [],
+      now: NOW,
+    });
+
+    expect(ranked.map((file) => file.path)).toEqual(['src/B.ts', 'src/a.ts']);
   });
 
   it('puts the file a criterion names ahead of one of the same size', () => {

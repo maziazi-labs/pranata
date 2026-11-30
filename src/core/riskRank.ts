@@ -171,10 +171,11 @@ export function decayOf(
 /**
  * Whether an acceptance criterion names a file.
  *
- * The match is on the whole path or on the file name without its extension,
- * and it must stand on a word boundary: a criterion that mentions
- * `summary.js` says something about `src/summary.js`, but a criterion that
- * mentions `summary` in passing says nothing about `src/summary.js`.
+ * The match is on the whole path or on the file name with its extension, and
+ * it must stand on a word boundary: a criterion that names `src/summary.js`
+ * says something about that file, but a criterion that mentions `summary`
+ * in passing says nothing about it. The extension is part of the name, so
+ * `invoice.ts` is named and `invoice.tsx` and `invoice.ts.bak` are not.
  *
  * @param path the path of the changed file
  * @param criteria the acceptance criteria of the work item
@@ -184,13 +185,12 @@ function countCriterionHits(path: string, criteria: string[]): number {
   if (criteria.length === 0) return 0;
 
   const name = path.slice(path.lastIndexOf('/') + 1);
-  const stem = name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : name;
   const candidates = new Set([path]);
-  if (stem !== name && stem !== '') candidates.add(stem);
+  if (name !== '') candidates.add(name);
 
   let hits = 0;
   for (const criterion of criteria) {
-    if (criterion === undefined) continue;
+    if (typeof criterion !== 'string') continue;
     const text = criterion.toLowerCase();
     const named = [...candidates].some((candidate) =>
       mentions(text, candidate.toLowerCase()),
@@ -211,20 +211,39 @@ function mentions(text: string, name: string): boolean {
   if (name === '') return false;
   let from = text.indexOf(name);
   while (from !== -1) {
-    const before = from === 0 ? '' : text.charAt(from - 1);
-    const after = text.charAt(from + name.length);
-    if (!isWordCharacter(before) && !isWordCharacter(after)) return true;
+    if (standsOnBoundary(text, from, from + name.length)) return true;
     from = text.indexOf(name, from + 1);
   }
   return false;
 }
 
 /**
- * Whether a character is part of a word.
+ * Whether a name stands on a word boundary in a text.
  *
  * A full stop is not part of a word here: a criterion that names
  * `invoice.ts` names the file, and the full stop of the extension must not
- * hide it.
+ * hide it. A full stop that is followed by more of a name is part of that
+ * name: `invoice.ts.bak` is a different file, and `invoice.tsx` is a
+ * different file too.
+ *
+ * @param text the text to read
+ * @param start where the name starts
+ * @param end where the name ends
+ * @returns whether the name stands on a boundary
+ */
+function standsOnBoundary(text: string, start: number, end: number): boolean {
+  const before = start === 0 ? '' : text.charAt(start - 1);
+  const after = end >= text.length ? '' : text.charAt(end);
+
+  if (isWordCharacter(before) || isWordCharacter(after)) return false;
+  if (after === '.' && isNameCharacter(text.charAt(end + 1))) return false;
+  if (before === '.' && isNameCharacter(text.charAt(start - 2))) return false;
+
+  return true;
+}
+
+/**
+ * Whether a character is part of a word.
  *
  * @param character the character to read
  * @returns whether the character is a letter, a digit or an underscore
@@ -232,6 +251,17 @@ function mentions(text: string, name: string): boolean {
 function isWordCharacter(character: string): boolean {
   if (character === '') return false;
   return /[a-z0-9_]/.test(character);
+}
+
+/**
+ * Whether a character can be part of a longer name.
+ *
+ * @param character the character to read
+ * @returns whether the character is a letter or a digit
+ */
+function isNameCharacter(character: string): boolean {
+  if (character === '') return false;
+  return /[a-z0-9]/.test(character);
 }
 
 /**
@@ -243,6 +273,22 @@ function isWordCharacter(character: string): boolean {
  */
 function round(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+/**
+ * Compares two paths by their code points.
+ *
+ * `localeCompare` sorts by the rules of the machine it runs on, so two
+ * installations of the app could order the same files differently. Code
+ * points do not move.
+ *
+ * @param left the first path
+ * @param right the second path
+ * @returns the order of the two paths
+ */
+function comparePaths(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
 }
 
 /**
@@ -288,6 +334,6 @@ export function rankByRisk(input: RiskRankInput): RankedFile[] {
   return ranked.sort((left, right) => {
     if (right.score !== left.score) return right.score - left.score;
     if (right.churn !== left.churn) return right.churn - left.churn;
-    return left.path.localeCompare(right.path);
+    return comparePaths(left.path, right.path);
   });
 }

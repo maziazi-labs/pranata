@@ -7,21 +7,26 @@
  *
  * - **Tier 1 — every file, weighted.** Every changed file stays in the text.
  *   The budget is shared out between them in proportion to how risky they
- *   are, so the file that most deserves a reader's attention is the last one
- *   to lose lines.
+ *   are, and no file is ever cut short while a file that ranks below it is
+ *   kept whole.
  * - **Tier 2 — the diffstat and the riskiest files.** The whole diffstat is
  *   kept, so every changed file is still accounted for, and the content of
- *   the riskiest files is kept. The rest is summarised by the diffstat.
+ *   the riskiest files is kept. The rest is named by a marker.
  * - **Tier 3 — the fallback.** Not even the diffstat and the riskiest files
  *   fit. The packer keeps what it can and says plainly that the rest is
  *   missing, rather than pretending the text is the whole change.
  *
- * Two markers say where content is missing, and they say it where the
- * content would have been:
+ * Three markers say where content went:
  *
  * - `[ELIDED: N lines]` — the file above it is shorter than it was,
  * - `[COMPACTED: N other files summarized in diffstat]` — those files are
- *   listed in the diffstat and their content is not here.
+ *   listed in the diffstat and their content is not here,
+ * - `[COMPACTED: N other files not listed]` — those files are not even in
+ *   the diffstat, so nothing in the text stands for them.
+ *
+ * The budget is a hard ceiling: the packed text never exceeds it, at any
+ * size, and when it cannot fit the text says what is missing rather than
+ * dropping something quietly.
  *
  * Nothing here is a user-facing verdict, so nothing here blocks or passes
  * anything: the packer only decides what the model gets to read.
@@ -126,7 +131,8 @@ export function elidedMarker(lines: number): string {
 }
 
 /**
- * The marker that stands where whole files were left out.
+ * The marker that stands where whole files were left out but are listed in
+ * the diffstat.
  *
  * @param files how many files are summarised in the diffstat instead
  * @returns the marker
@@ -209,6 +215,22 @@ function diffstatLine(entry: DiffstatEntry): string {
 }
 
 /**
+ * Compares two paths by their code points.
+ *
+ * `localeCompare` sorts by the rules of the machine it runs on, so two
+ * installations of the app could order the same files differently. Code
+ * points do not move.
+ *
+ * @param left the first path
+ * @param right the second path
+ * @returns the order of the two paths
+ */
+function comparePaths(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+/**
  * Shortens a marker until it fits the room it has.
  *
  * @param marker the marker to place
@@ -228,129 +250,123 @@ function fitMarker(marker: string, room: number): string {
  * The order is the risk order: the riskiest file comes first. The order is
  * worked out here rather than taken from the caller, so that a ranking
  * handed over in the wrong order still reads in the right one. A file that
- * the ranking does not know is read still — it is weighted by its churn and
- * sorted with the rest, so the order never depends on how the input was
- * written.
+ * the ranking does not know is read still — it is weighted by the size of
+ * its change and sorted with the rest, so the order never depends on how
+ * the input was written.
+ *
+ * A path that appears twice is one file, not two: its lines are joined, so
+ * no content is lost and the file is counted once.
  *
  * @param input the data the packer reads
  * @returns the files, in reading order
  */
 function orderedEntries(input: ContextPackerInput): Entry[] {
-  const files = new Map(input.files.map((file) => [file.path, file]));
+  const merged = new Map<string, string[]>();
+  for (const file of input.files) {
+    const known = merged.get(file.path);
+    if (known === undefined) {
+      merged.set(file.path, [...file.lines]);
+    } else {
+      known.push(...file.lines);
+    }
+  }
+
   const ranked = new Map(input.ranked.map((file) => [file.path, file]));
 
   const entries: Entry[] = [];
-  for (const file of files.values()) {
-    const known = ranked.get(file.path);
+  for (const [path, lines] of merged) {
+    const known = ranked.get(path);
     const score = known?.score ?? 0;
-    const churn = known?.churn ?? contentChars(file.lines);
-    const header = sectionHeader(file.path);
+    const churn = known?.churn ?? 0;
+    const size = contentChars(lines);
+    const header = sectionHeader(path);
     entries.push({
-      path: file.path,
-      lines: file.lines,
+      path,
+      lines,
       header,
-      need: contentChars(file.lines),
+      need: size,
       // The header, the line break under it, the longest elision marker the
       // file can need, and the line break under that.
-      fixed: header.length + 1 + elidedMarker(file.lines.length).length + 1 + 1,
-      // A file with no recorded risk signal is weighted by its churn, so the
-      // allocation still follows the size of the change.
-      weight: score > 0 ? score : churn,
+      fixed: header.length + 1 + elidedMarker(lines.length).length + 1 + 1,
+      // A file with no recorded risk signal is weighted by the size of its
+      // change, so the allocation still follows the size of the change.
+      weight: score > 0 ? score : Math.max(churn, size),
     });
   }
 
+  // The ranking decides the reading order: the score first, then the churn,
+  // then the path. The order is worked out here rather than taken from the
+  // array the ranking came in, so a ranking handed over in the wrong order
+  // still reads in the right one. A file the ranking does not know is read
+  // with the files that carry no score, by the size of its change.
   return entries.sort((left, right) => {
-    if (right.weight !== left.weight) return right.weight - left.weight;
-    if (right.need !== left.need) return right.need - left.need;
-    return left.path.localeCompare(right.path);
+    const leftRanked = ranked.get(left.path);
+    const rightRanked = ranked.get(right.path);
+
+    const leftScore = leftRanked?.score ?? 0;
+    const rightScore = rightRanked?.score ?? 0;
+    if (leftScore !== rightScore) return rightScore - leftScore;
+
+    const leftChurn = leftRanked?.churn ?? left.need;
+    const rightChurn = rightRanked?.churn ?? right.need;
+    if (leftChurn !== rightChurn) return rightChurn - leftChurn;
+
+    return comparePaths(left.path, right.path);
   });
 }
 
 /**
- * Puts the diffstat in reading order.
+ * Puts the diffstat in reading order, one row per file.
  *
  * The files that carry the diff content come first, in risk order, so that
  * the diffstat reads in the same order as the diff above it. The files that
- * are only listed — the ones the diff filter removed — follow, by path.
+ * are only listed — the ones the diff filter removed — follow, by path. A
+ * path that appears twice in the diffstat is one file, and its rows are
+ * added together.
  *
  * @param diffstat the diffstat of the pull request
  * @param entries the files, in reading order
  * @returns the diffstat, in reading order
  */
 function orderedDiffstat(diffstat: DiffstatEntry[], entries: Entry[]): DiffstatEntry[] {
-  const byPath = new Map(diffstat.map((entry) => [entry.path, entry]));
+  const merged = new Map<string, DiffstatEntry>();
+  for (const entry of diffstat) {
+    const known = merged.get(entry.path);
+    if (known === undefined) {
+      merged.set(entry.path, { ...entry });
+    } else {
+      known.linesAdded += entry.linesAdded;
+      known.linesRemoved += entry.linesRemoved;
+    }
+  }
+
   const ordered: DiffstatEntry[] = [];
   for (const entry of entries) {
-    const known = byPath.get(entry.path);
+    const known = merged.get(entry.path);
     if (known !== undefined) ordered.push(known);
   }
-  const rest = diffstat
+  const rest = [...merged.values()]
     .filter((entry) => !entries.some((known) => known.path === entry.path))
-    .sort((left, right) => left.path.localeCompare(right.path));
+    .sort((left, right) => comparePaths(left.path, right.path));
   return [...ordered, ...rest];
-}
-
-/**
- * Shares a budget between files in proportion to their weight.
- *
- * The share is handed out in rounds: every file that can take its whole
- * content takes it, and the rest share what is left. A file that needs less
- * than its share gives the remainder back rather than wasting it.
- *
- * @param entries the files to share the budget between
- * @param budget how many characters to share
- * @returns how many characters each file may use
- */
-function allocate(entries: Entry[], budget: number): Map<string, number> {
-  const granted = new Map<string, number>();
-  let remaining = budget;
-  let active = entries.filter((entry) => entry.need > 0);
-
-  while (active.length > 0) {
-    const totalWeight = active.reduce((total, entry) => total + entry.weight, 0);
-
-    if (totalWeight <= 0) {
-      const share = Math.floor(remaining / active.length);
-      for (const entry of active) {
-        granted.set(entry.path, Math.min(entry.need, share));
-      }
-      return granted;
-    }
-
-    const next: Entry[] = [];
-    let spent = 0;
-    for (const entry of active) {
-      const share = (remaining * entry.weight) / totalWeight;
-      if (share >= entry.need) {
-        granted.set(entry.path, entry.need);
-        spent += entry.need;
-      } else {
-        next.push(entry);
-      }
-    }
-
-    if (next.length === active.length) {
-      for (const entry of next) {
-        granted.set(entry.path, Math.floor((remaining * entry.weight) / totalWeight));
-      }
-      return granted;
-    }
-
-    remaining -= spent;
-    active = next;
-  }
-
-  return granted;
 }
 
 /**
  * Keeps as many of a file's lines as its share of the budget allows.
  *
+ * The lines kept are the first ones: a diff is read in order, and a reader
+ * who sees the middle of a hunk without the beginning cannot tell what it
+ * is looking at.
+ *
  * @param entry the file
  * @param allowance how many characters the file may use
- * @returns the lines that fit, and how many were left out
+ * @returns the lines that fit, how many were left out, and how many
+ *   characters they take
  */
-function keepLines(entry: Entry, allowance: number): { kept: string[]; elided: number } {
+function fitLines(
+  entry: Entry,
+  allowance: number,
+): { kept: string[]; elided: number; chars: number } {
   const kept: string[] = [];
   let used = 0;
   for (const line of entry.lines) {
@@ -359,7 +375,134 @@ function keepLines(entry: Entry, allowance: number): { kept: string[]; elided: n
     kept.push(line);
     used += cost;
   }
-  return { kept, elided: entry.lines.length - kept.length };
+  return { kept, elided: entry.lines.length - kept.length, chars: used };
+}
+
+/**
+ * Shares a budget between the files in proportion to how risky they are.
+ *
+ * Two passes:
+ *
+ * 1. **The share.** The files are served in risk order, and each one takes
+ *    the share of what is left that its risk gives it. What a file does not
+ *    use stays in the pool for the files after it, so the budget is not left
+ *    half empty while files are still being cut short.
+ * 2. **The correction.** No file holds more than a file that ranks above
+ *    it. When a risky file is cut short while a file below it is kept
+ *    whole, the content moves up, to the file the reader should look at
+ *    first.
+ *
+ * @param entries the files, in reading order
+ * @param budget how many characters to share
+ * @returns how many characters each file may use
+ */
+function allocate(entries: Entry[], budget: number): Map<string, number> {
+  const granted = new Map<string, number>();
+  let remaining = budget;
+  let remainingWeight = entries.reduce((total, entry) => total + entry.weight, 0);
+
+  for (const entry of entries) {
+    const share =
+      remainingWeight > 0 ? (remaining * entry.weight) / remainingWeight : remaining;
+    const allowance = Math.min(entry.need, share, remaining);
+    granted.set(entry.path, allowance);
+    remaining -= fitLines(entry, allowance).chars;
+    remainingWeight -= entry.weight;
+  }
+
+  correctOrder(entries, granted, budget);
+  return granted;
+}
+
+/**
+ * Moves content up the risk order until no file holds more than the file
+ * above it.
+ *
+ * A risky file whose lines are long can end up with less in the prompt than
+ * a trivial file whose lines are short. That is the wrong way round: the
+ * file the reader should look at first must not be the one that is cut
+ * short.
+ *
+ * The content only moves to a file that was cut short itself. A file that
+ * is whole keeps what it has: there is nothing it could do with the
+ * characters, and taking them from the file below would only lose them.
+ *
+ * @param entries the files, in reading order
+ * @param granted how many characters each file may use, changed in place
+ * @param budget how many characters the whole text may use
+ */
+function correctOrder(
+  entries: Entry[],
+  granted: Map<string, number>,
+  budget: number,
+): void {
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+
+    for (let index = 1; index < entries.length; index += 1) {
+      const above = entries[index - 1];
+      const below = entries[index];
+      if (above === undefined || below === undefined) continue;
+
+      const aboveAllowance = granted.get(above.path) ?? 0;
+      const aboveChars = fitLines(above, aboveAllowance).chars;
+      const belowChars = fitLines(below, granted.get(below.path) ?? 0).chars;
+
+      // The file above is whole, so it cannot take any more.
+      if (aboveChars >= above.need) continue;
+      // The file below holds no more than the file above: the order holds.
+      if (belowChars <= aboveChars) continue;
+
+      // The file below gives up what it holds above the file above it.
+      const belowAllowance = granted.get(below.path) ?? 0;
+      granted.set(below.path, Math.min(belowAllowance, aboveChars));
+      const freed = belowChars - fitLines(below, granted.get(below.path) ?? 0).chars;
+
+      // What it gave up goes to the file above, which wanted it more.
+      granted.set(above.path, aboveAllowance + freed);
+      changed = true;
+    }
+
+    if (!changed) break;
+  }
+
+  shrinkToBudget(entries, granted, budget);
+}
+
+/**
+ * Takes characters back from the files that rank lowest until the text fits
+ * the budget again.
+ *
+ * The correction can hand a file more characters than the pool had left.
+ * The characters come back from the bottom of the ranking, which keeps the
+ * order between the files intact.
+ *
+ * @param entries the files, in reading order
+ * @param granted how many characters each file may use, changed in place
+ * @param budget how many characters the whole text may use
+ */
+function shrinkToBudget(
+  entries: Entry[],
+  granted: Map<string, number>,
+  budget: number,
+): void {
+  let total = 0;
+  for (const entry of entries) {
+    total += fitLines(entry, granted.get(entry.path) ?? 0).chars;
+  }
+
+  for (let index = entries.length - 1; index >= 0 && total > budget; index -= 1) {
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    const used = fitLines(entry, granted.get(entry.path) ?? 0).chars;
+    if (used === 0) continue;
+    const target = Math.max(0, used - (total - budget));
+    granted.set(entry.path, target);
+    total = 0;
+    for (const known of entries) {
+      total += fitLines(known, granted.get(known.path) ?? 0).chars;
+    }
+  }
 }
 
 /**
@@ -369,7 +512,7 @@ function keepLines(entry: Entry, allowance: number): { kept: string[]; elided: n
  * @returns the packed text and what it does not hold
  */
 export function packContext(input: ContextPackerInput): PackedContext {
-  const budget = input.budget ?? DEFAULT_TOKEN_BUDGET;
+  const budget = Math.max(0, Math.floor(input.budget ?? DEFAULT_TOKEN_BUDGET));
   const charBudget = budget * CHAR_PER_TOKEN;
   const entries = orderedEntries(input);
   const diffstat = orderedDiffstat(input.diffstat, entries);
@@ -421,14 +564,11 @@ function packTierOne(
   const includedFiles: string[] = [];
 
   for (const entry of entries) {
-    const allowance = granted.get(entry.path) ?? 0;
-    const { kept, elided } = keepLines(entry, allowance);
+    const { kept, elided } = fitLines(entry, granted.get(entry.path) ?? 0);
     if (kept.length === 0 && entry.lines.length > 0) return null;
     includedFiles.push(entry.path);
     const body =
-      elided > 0
-        ? `${kept.join('\n')}\n${elidedMarker(elided)}`
-        : kept.join('\n');
+      elided > 0 ? `${kept.join('\n')}\n${elidedMarker(elided)}` : kept.join('\n');
     sections.push(`${entry.header}\n${body}\n`);
     if (elided > 0) elidedFiles.push({ path: entry.path, elidedLines: elided });
   }
@@ -438,7 +578,7 @@ function packTierOne(
   const note =
     elidedFiles.length === 0
       ? null
-      : `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; the riskiest files were kept longest.`;
+      : `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; the riskiest files were kept at least as long as the files below them.`;
 
   return {
     tier: 1,
@@ -471,11 +611,15 @@ function packTierTwoOrThree(
 ): PackedContext {
   const diffstatLines = diffstat.map((entry) => diffstatLine(entry));
   const diffstatCost =
-    DIFFSTAT_HEADER.length + 1 + diffstatLines.reduce((total, line) => total + line.length + 1, 0);
+    DIFFSTAT_HEADER.length +
+    1 +
+    diffstatLines.reduce((total, line) => total + line.length + 1, 0);
 
   const candidates = entries.slice(0, MAX_TIER_2_FILES);
   const candidateCost = candidates.reduce((total, entry) => total + entry.fixed, 0);
-  const markerRoom = compactedMarker(diffstat.length).length + 1;
+  // The room for both markers, so the text that leaves the file still fits.
+  const markerRoom =
+    compactedMarker(entries.length).length + unlistedFilesMarker(entries.length).length + 2;
 
   if (diffstatCost + candidateCost + markerRoom <= charBudget) {
     const contentBudget = charBudget - diffstatCost - candidateCost - markerRoom;
@@ -484,15 +628,19 @@ function packTierTwoOrThree(
     const elidedFiles: ElidedFile[] = [];
 
     for (const entry of candidates) {
-      const allowance = granted.get(entry.path) ?? 0;
-      const { kept, elided } = keepLines(entry, allowance);
+      const { kept, elided } = fitLines(entry, granted.get(entry.path) ?? 0);
       if (kept.length === 0) continue;
       keptFiles.push({ entry, kept, elided });
       if (elided > 0) elidedFiles.push({ path: entry.path, elidedLines: elided });
     }
 
     if (keptFiles.length > 0) {
-      const compacted = diffstat.length - keptFiles.length;
+      const keptPaths = new Set(keptFiles.map((kept) => kept.entry.path));
+      const dropped = entries.filter((entry) => !keptPaths.has(entry.path));
+      const listed = new Set(diffstat.map((entry) => entry.path));
+      const summarised = dropped.filter((entry) => listed.has(entry.path));
+      const unlisted = dropped.filter((entry) => !listed.has(entry.path));
+
       const sections = [`${DIFFSTAT_HEADER}\n`, ...diffstatLines.map((line) => `${line}\n`)];
       for (const kept of keptFiles) {
         const body =
@@ -501,15 +649,20 @@ function packTierTwoOrThree(
             : kept.kept.join('\n');
         sections.push(`${kept.entry.header}\n${body}\n`);
       }
-      if (compacted > 0) {
-        const marker = fitMarker(compactedMarker(compacted), markerRoom);
+      if (summarised.length > 0) {
+        const marker = fitMarker(compactedMarker(summarised.length), markerRoom);
         if (marker !== '') sections.push(`${marker}\n`);
       }
+      if (unlisted.length > 0) {
+        const marker = fitMarker(unlistedFilesMarker(unlisted.length), markerRoom);
+        if (marker !== '') sections.push(`${marker}\n`);
+      }
+
       const text = sections.join('');
       const note =
-        compacted > 0
-          ? `The diff of ${compacted} of the ${diffstat.length} changed files is not in the text; the diffstat lists every one of them.`
-          : null;
+        dropped.length === 0
+          ? null
+          : `The diff of ${dropped.length} of the ${entries.length} changed files is not in the text; ${summarised.length} of them are listed in the diffstat and ${unlisted.length} are not listed at all.`;
 
       return {
         tier: 2,
@@ -518,9 +671,7 @@ function packTierTwoOrThree(
         tokens: estimateTokens(text),
         budget,
         includedFiles: keptFiles.map((kept) => kept.entry.path),
-        compactedFiles: diffstat
-          .map((entry) => entry.path)
-          .filter((path) => !keptFiles.some((kept) => kept.entry.path === path)),
+        compactedFiles: dropped.map((entry) => entry.path),
         elidedFiles,
         note,
       };
@@ -531,9 +682,13 @@ function packTierTwoOrThree(
   // order, and say plainly that the rest is missing. The marker here says
   // the files are not listed, because they are not: the diffstat in Tier 2
   // is what summarises them, and there is no room for it here.
-  const unlistedRoom = unlistedFilesMarker(diffstat.length).length + 1;
+  const markerMax = unlistedFilesMarker(diffstat.length);
+  const tierThreeMarkerRoom = Math.min(markerMax.length + 1, charBudget);
+  const headerCost = DIFFSTAT_HEADER.length + 1;
+  const headerFits = headerCost <= charBudget - tierThreeMarkerRoom;
+
   const keptLines: string[] = [];
-  let used = unlistedRoom + DIFFSTAT_HEADER.length + 1;
+  let used = tierThreeMarkerRoom + (headerFits ? headerCost : 0);
   let notListed = 0;
 
   for (const line of diffstatLines) {
@@ -546,9 +701,11 @@ function packTierTwoOrThree(
     used += cost;
   }
 
-  const sections = [`${DIFFSTAT_HEADER}\n`, ...keptLines.map((line) => `${line}\n`)];
+  const sections: string[] = [];
+  if (headerFits) sections.push(`${DIFFSTAT_HEADER}\n`);
+  for (const line of keptLines) sections.push(`${line}\n`);
   if (notListed > 0) {
-    const marker = fitMarker(unlistedFilesMarker(notListed), unlistedRoom);
+    const marker = fitMarker(unlistedFilesMarker(notListed), tierThreeMarkerRoom);
     if (marker !== '') sections.push(`${marker}\n`);
   }
   const text = sections.join('');
@@ -560,8 +717,8 @@ function packTierTwoOrThree(
     tokens: estimateTokens(text),
     budget,
     includedFiles: [],
-    compactedFiles: diffstat.map((entry) => entry.path),
+    compactedFiles: entries.map((entry) => entry.path),
     elidedFiles: [],
-    note: `Only the ${keptLines.length} riskiest changed files fit in the ${budget}-token budget; the diff content of every changed file is missing.`,
+    note: `The ${budget}-token budget is too small for the diff of any changed file, so the diff content of every one of them is missing. ${keptLines.length} changed files are listed by name and ${notListed} are not listed at all.`,
   };
 }

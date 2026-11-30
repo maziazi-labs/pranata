@@ -66,6 +66,15 @@ function linesHeld(text: string, path: string): number {
     .filter((line) => line.startsWith('+')).length;
 }
 
+/** How many characters of a file the packed text holds. */
+function charsHeld(text: string, path: string): number {
+  let total = 0;
+  for (const line of sectionOf(text, path).split('\n')) {
+    if (line.startsWith('+')) total += line.length + 1;
+  }
+  return total;
+}
+
 describe('packContext — a pull request that fits', () => {
   it('keeps every file whole and says nothing is missing', () => {
     const files = [
@@ -163,6 +172,89 @@ describe('packContext — a pull request that does not fit', () => {
 
     expect(linesHeld(packed.text, 'src/risky.ts')).toBeGreaterThan(0);
   });
+
+  it('does not cut a risky file short while a trivial one keeps more', () => {
+    const risky = {
+      path: 'src/risky.ts',
+      lines: Array.from({ length: 100 }, () => `+${'x'.repeat(300)}`),
+    };
+    const trivial = {
+      path: 'src/trivial.ts',
+      lines: Array.from({ length: 90 }, () => `+${'y'.repeat(5)}`),
+    };
+    const files = [risky, trivial];
+    const ranked = rankedFor(files, (path) => (path === 'src/risky.ts' ? 100 : 90));
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked,
+      budget: 400,
+    });
+
+    expect(charsHeld(packed.text, 'src/risky.ts')).toBeGreaterThanOrEqual(
+      charsHeld(packed.text, 'src/trivial.ts'),
+    );
+  });
+
+  it('keeps the budget busy while it shortens the files', () => {
+    const files = Array.from({ length: 3 }, (_unused, index) => ({
+      path: `src/file-${index}.ts`,
+      lines: Array.from({ length: 10 }, () => `+${'z'.repeat(1000)}`),
+    }));
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked: rankedFor(files),
+    });
+
+    expect(packed.tier).toBe(1);
+    expect(packed.tokens).toBeGreaterThan(DEFAULT_TOKEN_BUDGET * 0.7);
+  });
+
+  it('gives a file with no churn in the diffstat its content', () => {
+    const files = [
+      { path: 'src/huge.ts', lines: Array.from({ length: 100 }, () => `+${'h'.repeat(100)}`) },
+      { path: 'src/zero.ts', lines: ['+tiny'] },
+    ];
+    const diffstat = [
+      { path: 'src/huge.ts', linesAdded: 100, linesRemoved: 0 },
+      { path: 'src/zero.ts', linesAdded: 0, linesRemoved: 0 },
+    ];
+    const ranked = rankedFor(files);
+
+    const packed = packContext({ files, diffstat, ranked });
+
+    expect(packed.tier).toBe(1);
+    expect(packed.includedFiles).toContain('src/zero.ts');
+  });
+
+  it('counts a file that appears twice once, and keeps its content', () => {
+    const files = [
+      { path: 'src/a.ts', lines: ['+one'] },
+      { path: 'src/a.ts', lines: ['+two'] },
+    ];
+    const diffstat = [
+      { path: 'src/a.ts', linesAdded: 1, linesRemoved: 0 },
+      { path: 'src/a.ts', linesAdded: 1, linesRemoved: 0 },
+    ];
+
+    const packed = packContext({ files, diffstat, ranked: rankedFor(files) });
+
+    expect(packed.includedFiles).toEqual(['src/a.ts']);
+    expect(packed.text).toContain('+one');
+    expect(packed.text).toContain('+two');
+  });
+
+  it('reads the files in the order the ranking gives, not in the order they arrive', () => {
+    const files = [makeFile('src/first.ts', 5), makeFile('src/second.ts', 5)];
+    const ranked = rankedFor(files, (path) => (path === 'src/second.ts' ? 100 : 1));
+
+    const packed = packContext({ files, diffstat: diffstatFor(files), ranked });
+
+    expect(packed.includedFiles).toEqual(['src/second.ts', 'src/first.ts']);
+  });
 });
 
 describe('packContext — a pull request with more files than a prompt can hold', () => {
@@ -249,6 +341,40 @@ describe('packContext — a pull request with more files than a prompt can hold'
     expect(packed.text).not.toContain('summarized in diffstat');
     expect(packed.text).toContain('not listed');
   });
+
+  it('says that the files are not listed when the diffstat does not list them', () => {
+    const files = Array.from({ length: 120 }, (_unused, index) =>
+      makeFile(`src/file-${String(index).padStart(3, '0')}.ts`, 5),
+    );
+
+    const packed = packContext({
+      files,
+      diffstat: [],
+      ranked: rankedFor(files),
+    });
+
+    expect(packed.tier).toBe(2);
+    expect(packed.compactedFiles).toHaveLength(120 - packed.includedFiles.length);
+    expect(packed.text).toContain('not listed');
+    expect(packed.text).not.toContain('summarized in diffstat');
+  });
+
+  it('does not claim that the riskiest files fit when no file content fits', () => {
+    const files = Array.from({ length: 2_000 }, (_unused, index) =>
+      makeFile(`src/deeply/nested/file-${String(index).padStart(4, '0')}.ts`, 5),
+    );
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked: rankedFor(files),
+    });
+
+    expect(packed.tier).toBe(3);
+    expect(packed.includedFiles).toEqual([]);
+    expect(packed.note).not.toContain('riskiest changed files fit');
+    expect(packed.note).toContain('missing');
+  });
 });
 
 describe('packContext — the budget it promises', () => {
@@ -281,6 +407,21 @@ describe('packContext — the budget it promises', () => {
     });
 
     expect(packed.tokens).toBeLessThanOrEqual(300);
+  });
+
+  it('keeps the text inside a budget that is almost nothing', () => {
+    const files = [makeFile('src/a.ts', 10)];
+
+    for (let budget = 1; budget <= 30; budget += 1) {
+      const packed = packContext({
+        files,
+        diffstat: diffstatFor(files),
+        ranked: rankedFor(files),
+        budget,
+      });
+
+      expect(packed.tokens).toBeLessThanOrEqual(budget);
+    }
   });
 
   it('packs the same text every time', () => {
