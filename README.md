@@ -6,20 +6,20 @@ Context-aware pull request clearance and post-merge ownership attribution built 
 
 Context for a pull request lives in **Jira** (tickets and acceptance criteria) and **Confluence** (architecture decisions), while code review happens in **Bitbucket**. **Pranata** bridges that gap across a four-stage closed loop (**Check → Decide → Watch → Trace**):
 
-1. **Check** *(formerly Preflight)* — Evaluates test evidence, mixed intent, and Jira/Confluence alignment before review, blocking merges via `bitbucket:mergeCheck` only when deterministic checks hold.
-2. **Decide** *(formerly Tower)* — Orders diffs by risk, surfaces requirement-drift notices after PR creation, and supports two-click human-in-the-loop Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
-3. **Watch** *(formerly Drift)* — Detects file overlaps against open PRs when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
-4. **Trace** *(formerly Blackbox)* — Records compact merge ownership and `file_bug_history` in `@forge/sql`, traces incoming bugs to the probable PR/author with one-click assignment, and feeds time-decayed bug history back into **Check**.
+1. **Check** — Checks acceptance criteria alignment, test evidence, and mixed intent before review, blocking merges via `bitbucket:mergeCheck` when holding.
+2. **Decide** — Orders diffs by risk, surfaces requirement changes after PR creation, and supports two-click Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
+3. **Watch** — Detects file overlaps when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
+4. **Trace** — Records compact merge ownership in Forge SQL and helps attribute incoming bugs to the probable PR/author while feeding historical risk back into Check.
 
 ```
-   Check ──► Decide ──► merge ──► Trace
-     ▲                              │
-     │         Watch                │ bug arrives,
-     └────── (main moved) ◄─────────┘ attribution points
-                                      at a module
+     Check ──► Decide ──► merge ──► Trace
+       ▲                                 │
+       │          Watch                  │ bug arrives,
+       └──────── (main moved) ◄──────────┘ attribution points
+                                           at a module
 ```
 
-**Trace** feeds back into **Check**: a file in `file_bug_history` raises the risk weight (`churn × past_bug_count × AC_relevance` with deterministic time decay) on the next PR that touches it, closing the loop.
+Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop.
 
 ### Native Atlassian Forge Architecture
 
@@ -64,11 +64,10 @@ src/
 ├── llm/                   # @forge/llm prompts (static-first), forced tool schemas, grounding validator
 ├── data/                  # kvsStore.ts, sqlSchema.ts, ownershipRepo.ts, twgClient.ts
 ├── modules/
-│   ├── check/             # Check pipeline, PR panel/card, KVS-only mergeCheck gate
+│   ├── check/             # Developer self-check pipeline, PR panel/card, mergeCheck gate
 │   ├── decide/            # Risk-ordered reading guide, drift notice, two-click Lead modal
 │   ├── watch/             # Overlap rebase radar + stale-PR watchdog
-│   └── trace/             # Post-merge ownership + file_bug_history + bug attribution card
-├── rovo/                  # rovo:agent actions & 3 compact rovo:mcp tools
+│   └── trace/             # Post-merge ownership index + bug attribution card
 └── index.ts               # Forge function entrypoints
 manifest.yml               # Atlassian Forge manifest (no permissions.external)
 ```

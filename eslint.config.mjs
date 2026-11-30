@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', '.forge/**'],
+    ignores: ['dist/**', 'node_modules/**', 'coverage/**', '**/.forge/**'],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
@@ -17,7 +17,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/core/**/*.ts'],
+    files: ['src/core/**/*.ts', 'recon/src/core/**/*.ts', 'recon-bitbucket/src/core/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

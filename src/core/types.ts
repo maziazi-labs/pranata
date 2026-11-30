@@ -1,4 +1,4 @@
-export type ModuleName = 'preflight' | 'tower' | 'drift' | 'blackbox';
+export type ModuleName = 'check' | 'decide' | 'watch' | 'trace';
 
 export type PullRequestStatus =
   | 'READY_FOR_LEAD'
