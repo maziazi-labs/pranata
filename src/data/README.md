@@ -149,6 +149,17 @@ metrics source: `id`, `pr_key`, `event_type`, `actor_id`, `occurred_at`,
 `detail`. `file_bug_history` is the closed loop with the Check module:
 `file_path`, `bug_count`, `last_bug_at`, `last_pr_key`.
 
+The path of a file is stored the way every module spells it — normalised,
+the way `normalizePath` in `src/core/pathOrder.ts` spells it — so one file
+is one row and one lookup finds it. The module of a file is the first two
+**directories** of its path: `src/core/invoice.ts` belongs to `src/core`,
+`tests/invoice.test.ts` belongs to `tests`, and a file at the root belongs
+to no module.
+
+The delivery log has a key of its own over the pull request, the decision,
+the instant and the actor, and the insert updates the row that is already
+there. A trigger that is retried writes one decision, not two.
+
 There are **no foreign keys** — the engine does not support them — so a
 delete removes the rows of `pr_ownership_file` first and the row of
 `pr_ownership` after. The reverse order would leave files behind that
@@ -179,16 +190,23 @@ statement is a query that fails.
 | `deleteOwnershipFiles` | one `DELETE` of the files of the pull request, run before the new ones go in, so a pull request that changed fewer files the second time does not keep the files it no longer has |
 | `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE` so a file that is already there is updated rather than refused |
 | `deleteOwnership` | one `DELETE` of the pull request, after its files |
-| `recordDeliveryEvent` | one `INSERT` |
+| `recordDeliveryEvent` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a trigger that is retried writes one decision |
 | `insertFileBugHistory` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date **and** the pull request, so the two always belong to the same bug |
 | `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
-| `topBugAttribution` | one `SELECT` with a `JOIN` and `LIMIT 10` |
+| `topBugAttribution` | one `SELECT` with a `JOIN`, `WHERE file_path IN (…) OR module_prefix IN (…)` and `LIMIT 10` — a bug report names files *and* modules |
 | `readDeliveryEvents` | one `SELECT` with `LIMIT ? OFFSET ?` |
 | `countDeliveryEvents` | one `SELECT COUNT(*)` |
 | `countDeliveryEventsByType` | one `SELECT … GROUP BY event_type` |
 
 Every read that can grow is limited and paged: a `SELECT` has to finish
 inside five seconds, and one that asks for the whole table does not.
+
+The two counts are the exception, and they are counted as one: the
+dashboard's numbers are totals, and a total is a scan of the log. The log
+holds one row per decision a person took, so it grows with the decisions
+the app makes and not with the traffic it sees. A `COUNT(*)` that answers
+without a row is refused rather than read as zero: zero decisions is a
+number the dashboard would draw.
 
 ### What is bounded
 
@@ -230,6 +248,13 @@ row that is repaired into an empty string. The message of an `unavailable`
 names what the statement was about and keeps the text of the engine in the
 `cause`, for the log and not for the reader.
 
+A decision this version of the app does not know — one a later release
+added — is **skipped and counted**, not refused: the log outlives the
+deployments that wrote it, and one decision of a kind this version cannot
+name must not cost the dashboard the whole page. `readDeliveryEvents()`
+answers `{ rows, unknownTypeCount }` and `countDeliveryEventsByType()`
+answers `{ counts, unknownTypeCount }` for exactly that reason.
+
 ### The dashboard reads, it does not store
 
 Every number on the dashboard is an aggregate over `delivery_event`
@@ -237,3 +262,22 @@ computed **at read time** — `countDeliveryEvents()` and
 `countDeliveryEventsByType()`. No metric is written as a number, because a
 stored metric is a metric nobody can audit. The decisions themselves are
 the vocabulary in `src/core/types.ts`: `DELIVERY_EVENT_TYPES`.
+
+### The statements, against a real engine
+
+The unit tests check the statements by reading them. `src/data/sqlEngine.test.ts`
+runs them: it applies the schema to a real MySQL and executes every
+statement with real values, so a statement that does not parse is caught
+before the first install. The engine is not part of the ordinary test run —
+there is no database in CI — so the file is skipped unless
+`PRANATA_SQL_URL` points at one:
+
+```
+docker run -d --name pranata-mysql -p 3307:3306 \
+  -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=pranata mysql:8
+PRANATA_SQL_URL=mysql://root@127.0.0.1:3307/pranata npm test
+```
+
+The platform's engine is TiDB, which speaks the MySQL protocol and
+understands the same statements; MySQL 8 is the closest thing to it that
+runs on a laptop.

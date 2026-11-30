@@ -11,6 +11,13 @@ import type { OwnershipRecord } from './ownershipRepo';
  * That is enough to check the things that can actually go wrong — a
  * statement that carries two statements, a read that has no limit, a value
  * that does not fit, and a store that cannot answer.
+ *
+ * The stand-in is strict on purpose:
+ *
+ * - a `SELECT` it has no answer for is an error, not an empty list, so a
+ *   statement that is not the one the test meant is caught;
+ * - the number of `?` in a statement has to be the number of values bound
+ *   to it, so an off-by-one is caught here and not on the first install.
  */
 const fake = vi.hoisted(() => {
   interface RecordedCall {
@@ -22,7 +29,7 @@ const fake = vi.hoisted(() => {
   const answers = new Map<string, unknown[]>();
   const applied = new Set<string>();
   const enqueued = new Map<string, string>();
-  const switches = { fail: false };
+  const switches = { fail: false, failSchema: false };
 
   /** The rows a statement is answered with, by a word of its text. */
   function answerFor(query: string): unknown[] {
@@ -31,7 +38,7 @@ const fake = vi.hoisted(() => {
         return rows;
       }
     }
-    return [];
+    throw new Error(`the stand-in has no answer for: ${query}`);
   }
 
   function statement(query: string, params: unknown[]) {
@@ -45,7 +52,16 @@ const fake = vi.hoisted(() => {
         if (switches.fail) {
           throw new Error('the store cannot be reached');
         }
-        return { rows: answerFor(query) };
+        const placeholders = query.split('?').length - 1;
+        if (placeholders !== params.length) {
+          throw new Error(
+            `the statement has ${placeholders} placeholders and ${params.length} values`,
+          );
+        }
+        if (query.trimStart().startsWith('SELECT')) {
+          return { rows: answerFor(query) };
+        }
+        return { rows: [] };
       },
     };
   }
@@ -66,6 +82,9 @@ const fake = vi.hoisted(() => {
       return migrationRunner;
     },
     async run(): Promise<string[]> {
+      if (switches.failSchema) {
+        throw new Error('the schema cannot be applied');
+      }
       const appliedNow: string[] = [];
       for (const [name, statementText] of enqueued) {
         if (applied.has(name)) {
@@ -110,6 +129,11 @@ function calls() {
   return fake.calls;
 }
 
+/** The rows the stand-in answers a read with. */
+function answer(fragment: string, rows: unknown[]) {
+  fake.answers.set(fragment, rows);
+}
+
 beforeEach(() => {
   // Every test gets a fresh module, so that the module's memory of having
   // applied the schema does not leak from one test into the next.
@@ -119,6 +143,7 @@ beforeEach(() => {
   fake.applied.clear();
   fake.enqueued.clear();
   fake.switches.fail = false;
+  fake.switches.failSchema = false;
 });
 
 describe('the statements of the repository', () => {
@@ -189,7 +214,7 @@ describe('saveOwnership', () => {
       'src/core',
       PR_KEY,
       'tests/invoice.test.ts',
-      'tests/invoice.test.ts',
+      'tests',
     ]);
   });
 
@@ -238,6 +263,15 @@ describe('saveOwnership', () => {
     );
     expect(deleteCall).toBeGreaterThanOrEqual(0);
     expect(deleteCall).toBeLessThan(insertCall);
+  });
+
+  it('writes the path of a file the way every module spells it', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership({ files: ['./src/core/invoice.ts'] }));
+
+    const fileRows = calls().find((call) => call.query.includes('INSERT INTO pr_ownership_file'));
+    expect(fileRows?.params[1]).toBe('src/core/invoice.ts');
   });
 
   it('refuses a row that would be larger than a kilobyte', async () => {
@@ -328,6 +362,22 @@ describe('recordDeliveryEvent', () => {
     ]);
   });
 
+  it('writes the same decision twice as one decision', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.recordDeliveryEvent({
+      prKey: PR_KEY,
+      eventType: 'SENT_TO_LEAD',
+      actorId: 'author-1',
+      occurredAt: MERGED_AT,
+      detail: '{}',
+    });
+
+    // A trigger that is retried must not count the same decision twice.
+    const row = calls().find((call) => call.query.includes('INSERT INTO delivery_event'));
+    expect(row?.query).toContain('ON DUPLICATE KEY UPDATE');
+  });
+
   it('refuses a decision the app never records', async () => {
     const repo = await import('./ownershipRepo');
 
@@ -369,6 +419,20 @@ describe('recordDeliveryEvent', () => {
       }),
     ).rejects.toMatchObject({ code: 'refused' });
     expect(calls().some((call) => call.query.includes('INSERT INTO delivery_event'))).toBe(false);
+  });
+
+  it('refuses an instant that is not an instant', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.recordDeliveryEvent({
+        prKey: PR_KEY,
+        eventType: 'CHECK_PASS',
+        actorId: 'author-1',
+        occurredAt: new Date('not a day'),
+        detail: '{}',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid' });
   });
 });
 
@@ -417,6 +481,24 @@ describe('upsertFileBugHistory', () => {
     );
   });
 
+  it('writes the path of the file the way every module spells it', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.upsertFileBugHistory([
+      {
+        filePath: './src/core/invoice.ts',
+        bugCountDelta: 1,
+        lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+        lastPrKey: PR_KEY,
+      },
+    ]);
+
+    // One file is one row: the same file under two spellings would be two
+    // rows, and the ranking would add their counts.
+    const row = calls().find((call) => call.query.includes('INSERT INTO file_bug_history'));
+    expect(row?.params[0]).toBe('src/core/invoice.ts');
+  });
+
   it('writes one statement for many files', async () => {
     const repo = await import('./ownershipRepo');
 
@@ -460,7 +542,7 @@ describe('upsertFileBugHistory', () => {
 
 describe('readBugHistory', () => {
   it('reads the history of the files it is given', async () => {
-    fake.answers.set('FROM file_bug_history', [
+    answer('FROM file_bug_history', [
       {
         file_path: 'src/core/invoice.ts',
         bug_count: 3,
@@ -483,7 +565,36 @@ describe('readBugHistory', () => {
     expect(statement?.params).toEqual(['src/core/invoice.ts']);
   });
 
+  it('reads the path the way every module spells it', async () => {
+    answer('FROM file_bug_history', []);
+    const repo = await import('./ownershipRepo');
+
+    await repo.readBugHistory(['./src/core/invoice.ts']);
+
+    const statement = calls().find((call) => call.query.includes('FROM file_bug_history'));
+    expect(statement?.params).toEqual(['src/core/invoice.ts']);
+  });
+
+  it('reads a count that came as a string', async () => {
+    // A `BIGINT` may come back as a number or as a string, depending on
+    // the driver. The count is a count either way.
+    answer('FROM file_bug_history', [
+      {
+        file_path: 'src/core/invoice.ts',
+        bug_count: '3',
+        last_bug_at: null,
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const history = await repo.readBugHistory(['src/core/invoice.ts']);
+
+    expect(history[0]?.bugCount).toBe(3);
+    expect(history[0]?.lastBugAt).toBeNull();
+  });
+
   it('is empty when nothing has been blamed', async () => {
+    answer('FROM file_bug_history', []);
     const repo = await import('./ownershipRepo');
 
     expect(await repo.readBugHistory(['src/core/invoice.ts'])).toEqual([]);
@@ -497,13 +608,27 @@ describe('readBugHistory', () => {
   });
 
   it('refuses a row that does not make sense', async () => {
-    fake.answers.set('FROM file_bug_history', [{ file_path: 'src/a.ts', bug_count: 'three' }]);
+    answer('FROM file_bug_history', [{ file_path: 'src/a.ts', bug_count: 'three' }]);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('refuses a row whose date cannot be read, rather than repairing it', async () => {
+    answer('FROM file_bug_history', [
+      {
+        file_path: 'src/a.ts',
+        bug_count: 3,
+        last_bug_at: 'the day before yesterday',
+      },
+    ]);
     const repo = await import('./ownershipRepo');
 
     await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({ code: 'invalid' });
   });
 
   it('reads the paths in statements of a bounded size', async () => {
+    answer('FROM file_bug_history', []);
     const repo = await import('./ownershipRepo');
 
     const paths = Array.from({ length: 250 }, (_unused, index) => `src/file-${index}.ts`);
@@ -517,8 +642,8 @@ describe('readBugHistory', () => {
 });
 
 describe('topBugAttribution', () => {
-  it('stops at ten rows and reads the pull requests that touched the file', async () => {
-    fake.answers.set('JOIN pr_ownership', [
+  it('stops at ten rows and reads the pull requests that touched the files', async () => {
+    answer('JOIN pr_ownership', [
       {
         pr_key: PR_KEY,
         author_id: 'author-1',
@@ -530,11 +655,15 @@ describe('topBugAttribution', () => {
     ]);
     const repo = await import('./ownershipRepo');
 
-    const candidates = await repo.topBugAttribution('src/core/invoice.ts');
+    const candidates = await repo.topBugAttribution({
+      paths: ['src/core/invoice.ts'],
+      modulePrefixes: ['src/core'],
+    });
 
     const statement = calls().find((call) => call.query.includes('JOIN pr_ownership'));
     expect(statement?.query).toContain('LIMIT 10');
-    expect(statement?.params).toEqual(['src/core/invoice.ts']);
+    expect(statement?.query).toContain('f.file_path IN (?) OR f.module_prefix IN (?)');
+    expect(statement?.params).toEqual(['src/core/invoice.ts', 'src/core']);
     expect(candidates).toEqual([
       {
         prKey: PR_KEY,
@@ -548,13 +677,25 @@ describe('topBugAttribution', () => {
   });
 
   it('is empty when the file has never been touched', async () => {
+    answer('JOIN pr_ownership', []);
     const repo = await import('./ownershipRepo');
 
-    expect(await repo.topBugAttribution('src/core/invoice.ts')).toEqual([]);
+    expect(
+      await repo.topBugAttribution({ paths: ['src/core/invoice.ts'], modulePrefixes: [] }),
+    ).toEqual([]);
+  });
+
+  it('asks for nothing when it is given nothing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(
+      await repo.topBugAttribution({ paths: [], modulePrefixes: [] }),
+    ).toEqual([]);
+    expect(calls()).toHaveLength(0);
   });
 
   it('refuses a row whose date cannot be read, rather than repairing it', async () => {
-    fake.answers.set('JOIN pr_ownership', [
+    answer('JOIN pr_ownership', [
       {
         pr_key: PR_KEY,
         author_id: 'author-1',
@@ -566,15 +707,15 @@ describe('topBugAttribution', () => {
     ]);
     const repo = await import('./ownershipRepo');
 
-    await expect(repo.topBugAttribution('src/core/invoice.ts')).rejects.toMatchObject({
-      code: 'invalid',
-    });
+    await expect(
+      repo.topBugAttribution({ paths: ['src/core/invoice.ts'], modulePrefixes: [] }),
+    ).rejects.toMatchObject({ code: 'invalid' });
   });
 });
 
 describe('the dashboard reads', () => {
   it('reads one page of the delivery log', async () => {
-    fake.answers.set('FROM delivery_event\n', [
+    answer('ORDER BY occurred_at DESC', [
       {
         id: 7,
         pr_key: PR_KEY,
@@ -586,12 +727,12 @@ describe('the dashboard reads', () => {
     ]);
     const repo = await import('./ownershipRepo');
 
-    const rows = await repo.readDeliveryEvents({ limit: 20, offset: 40 });
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 40 });
 
     const statement = calls().find((call) => call.query.includes('ORDER BY occurred_at DESC'));
     expect(statement?.query).toContain('LIMIT ? OFFSET ?');
     expect(statement?.params).toEqual([20, 40]);
-    expect(rows).toEqual([
+    expect(page.rows).toEqual([
       {
         id: 7,
         prKey: PR_KEY,
@@ -601,21 +742,39 @@ describe('the dashboard reads', () => {
         detail: '{}',
       },
     ]);
+    expect(page.unknownTypeCount).toBe(0);
   });
 
-  it('keeps the page within its bounds', async () => {
+  it('reads a row number that came as a string', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: '7',
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+    ]);
     const repo = await import('./ownershipRepo');
 
-    await repo.readDeliveryEvents({ limit: 5000, offset: -3 });
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 0 });
 
-    const statement = calls().find((call) => call.query.includes('ORDER BY occurred_at DESC'));
-    expect(statement?.params).toEqual([100, 0]);
+    expect(page.rows[0]?.id).toBe(7);
   });
 
-  it('refuses a row that holds a decision the app never records', async () => {
-    fake.answers.set('FROM delivery_event\n', [
+  it('skips a decision this version does not know, and counts it', async () => {
+    answer('ORDER BY occurred_at DESC', [
       {
         id: 7,
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+      {
+        id: 8,
         pr_key: PR_KEY,
         event_type: 'SHIPPED',
         actor_id: 'author-1',
@@ -625,29 +784,22 @@ describe('the dashboard reads', () => {
     ]);
     const repo = await import('./ownershipRepo');
 
-    await expect(repo.readDeliveryEvents({ limit: 20, offset: 0 })).rejects.toMatchObject({
-      code: 'invalid',
-    });
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 0 });
+
+    // The log outlives the deployments that wrote it. One decision of a
+    // kind this version cannot name must not cost the dashboard the page.
+    expect(page.rows).toHaveLength(1);
+    expect(page.unknownTypeCount).toBe(1);
   });
 
-  it('counts the decisions and the decisions of every kind at read time', async () => {
-    // The more specific pattern comes first: the aggregate over the kinds
-    // contains the plain count as a part of its own text.
-    fake.answers.set('GROUP BY event_type', [{ event_type: 'CHECK_PASS', total: 9 }]);
-    fake.answers.set('COUNT(*) AS total FROM delivery_event', [{ total: 12 }]);
+  it('keeps the page within its bounds', async () => {
+    answer('ORDER BY occurred_at DESC', []);
     const repo = await import('./ownershipRepo');
 
-    expect(await repo.countDeliveryEvents()).toBe(12);
-    expect(await repo.countDeliveryEventsByType()).toEqual([
-      { eventType: 'CHECK_PASS', count: 9 },
-    ]);
-  });
+    await repo.readDeliveryEvents({ limit: 5000, offset: -3 });
 
-  it('counts nothing when nothing has been decided', async () => {
-    const repo = await import('./ownershipRepo');
-
-    expect(await repo.countDeliveryEvents()).toBe(0);
-    expect(await repo.countDeliveryEventsByType()).toEqual([]);
+    const statement = calls().find((call) => call.query.includes('ORDER BY occurred_at DESC'));
+    expect(statement?.params).toEqual([100, 0]);
   });
 
   it('refuses a page that is not a number', async () => {
@@ -659,7 +811,7 @@ describe('the dashboard reads', () => {
   });
 
   it('refuses a delivery row whose date cannot be read, rather than repairing it', async () => {
-    fake.answers.set('FROM delivery_event\n', [
+    answer('ORDER BY occurred_at DESC', [
       {
         id: 7,
         pr_key: PR_KEY,
@@ -674,6 +826,56 @@ describe('the dashboard reads', () => {
     await expect(repo.readDeliveryEvents({ limit: 20, offset: 0 })).rejects.toMatchObject({
       code: 'invalid',
     });
+  });
+
+  it('counts the decisions and the decisions of every kind at read time', async () => {
+    // The two fragments tell the two statements apart, whatever order they
+    // are registered in: the aggregate over the kinds is not the plain
+    // count.
+    answer('GROUP BY event_type', [{ event_type: 'CHECK_PASS', total: 9 }]);
+    answer('SELECT COUNT(*) AS total', [{ total: 12 }]);
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.countDeliveryEvents()).toBe(12);
+    expect(await repo.countDeliveryEventsByType()).toEqual({
+      counts: [{ eventType: 'CHECK_PASS', count: 9 }],
+      unknownTypeCount: 0,
+    });
+  });
+
+  it('counts nothing when nothing has been decided', async () => {
+    answer('GROUP BY event_type', []);
+    answer('SELECT COUNT(*) AS total', [{ total: 0 }]);
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.countDeliveryEvents()).toBe(0);
+    expect(await repo.countDeliveryEventsByType()).toEqual({
+      counts: [],
+      unknownTypeCount: 0,
+    });
+  });
+
+  it('counts a decision this version does not know apart', async () => {
+    answer('GROUP BY event_type', [
+      { event_type: 'CHECK_PASS', total: 9 },
+      { event_type: 'SHIPPED', total: 2 },
+    ]);
+    answer('SELECT COUNT(*) AS total', [{ total: 11 }]);
+    const repo = await import('./ownershipRepo');
+
+    const counts = await repo.countDeliveryEventsByType();
+
+    expect(counts.counts).toEqual([{ eventType: 'CHECK_PASS', count: 9 }]);
+    expect(counts.unknownTypeCount).toBe(2);
+  });
+
+  it('refuses a count it could not read, rather than counting zero', async () => {
+    // A `COUNT(*)` answers with exactly one row. An answer without a row
+    // is a malformed answer, not a log that holds nothing.
+    answer('SELECT COUNT(*) AS total', []);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.countDeliveryEvents()).rejects.toMatchObject({ code: 'invalid' });
   });
 });
 
@@ -706,6 +908,29 @@ describe('when the store cannot answer', () => {
     ).rejects.toMatchObject({ code: 'unavailable' });
   });
 
+  it('says so when the schema cannot be applied', async () => {
+    fake.switches.failSchema = true;
+    const repo = await import('./ownershipRepo');
+
+    // The DDL path answers with the same error as every other path, so a
+    // caller that branches on the code recognises it.
+    await expect(repo.saveOwnership(ownership())).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+  });
+
+  it('tries the schema again after it failed', async () => {
+    fake.switches.failSchema = true;
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.saveOwnership(ownership())).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+
+    fake.switches.failSchema = false;
+    await expect(repo.saveOwnership(ownership())).resolves.toBeUndefined();
+  });
+
   it('names what it could not answer for, without repeating what the engine said', async () => {
     fake.switches.fail = true;
     const repo = await import('./ownershipRepo');
@@ -716,5 +941,53 @@ describe('when the store cannot answer', () => {
     await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({
       message: expect.not.stringContaining('the store cannot be reached'),
     });
+  });
+});
+
+describe('the instants', () => {
+  it('writes an instant in UTC and reads it back in UTC', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const written = repo.toSqlDateTime(new Date('2026-12-01T10:00:00.000Z'));
+
+    expect(written).toBe('2026-12-01 10:00:00');
+    expect(repo.fromSqlDateTime(written)).toBe('2026-12-01T10:00:00.000Z');
+  });
+
+  it('reads nothing as nothing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.fromSqlDateTime(null)).toBeNull();
+    expect(repo.fromSqlDateTime('')).toBeNull();
+    expect(repo.fromSqlDateTime('the day before yesterday')).toBeNull();
+  });
+
+  it('refuses an instant that is not an instant', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(() => repo.toSqlDateTime(new Date('not a day'))).toThrowError(
+      expect.objectContaining({ code: 'invalid' }),
+    );
+  });
+});
+
+describe('the module of a file', () => {
+  it('is the first two directories of the path', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.modulePrefixOf('src/core/invoice.ts')).toBe('src/core');
+    expect(repo.modulePrefixOf('src/core/deep/invoice.ts')).toBe('src/core');
+  });
+
+  it('is the directory when the path has two segments', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.modulePrefixOf('tests/invoice.test.ts')).toBe('tests');
+  });
+
+  it('is nothing when the file is at the root', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.modulePrefixOf('README.md')).toBe('');
   });
 });

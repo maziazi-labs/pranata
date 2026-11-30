@@ -161,6 +161,13 @@ describe('the schema statements', () => {
     ).toBe(true);
   });
 
+  it('gives the delivery log a key of its own, so a retried trigger is one decision', () => {
+    const events = SCHEMA_STATEMENTS.find((migration) => migration.name === '003_delivery_event');
+    expect(events?.statement).toContain(
+      'UNIQUE KEY uniq_delivery_event (pr_key, event_type, occurred_at, actor_id)',
+    );
+  });
+
   it('gives the file table a primary key of the pull request and the file', () => {
     const files = SCHEMA_STATEMENTS.find((migration) => migration.name === '002_pr_ownership_file');
     expect(files?.statement).toContain('PRIMARY KEY (pr_key, file_path)');

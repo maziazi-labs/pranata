@@ -83,7 +83,7 @@ export const COLUMN_LIMITS = {
   summary: 512,
   /** The path of a changed file. */
   filePath: 512,
-  /** The first two segments of a changed file's path. */
+  /** The first two directories of a changed file's path. */
   modulePrefix: 128,
   /** The decision that was recorded. */
   eventType: 64,
@@ -113,6 +113,14 @@ export interface SchemaStatement {
  * The order is the order of dependency: the tables come before the indexes
  * that hang off them, so a statement never refers to a table that is not
  * there yet.
+ *
+ * **How the schema grows.** Every change is a new statement under a new
+ * name, and the name is never reused. A statement that changes a table
+ * has to be one the engine can run twice: the runner applies a statement
+ * whose own bookkeeping failed by running it again, and a statement that
+ * cannot be run twice would leave the schema stuck. `CREATE TABLE IF NOT
+ * EXISTS` can; an `ALTER TABLE` that adds a column cannot, before MySQL
+ * 8.0.29, so a change of that shape has to rebuild the table instead.
  */
 export const SCHEMA_STATEMENTS: readonly SchemaStatement[] = [
   {
@@ -149,6 +157,7 @@ export const SCHEMA_STATEMENTS: readonly SchemaStatement[] = [
   occurred_at DATETIME NOT NULL,
   detail VARCHAR(${COLUMN_LIMITS.detail}) NOT NULL DEFAULT '',
   PRIMARY KEY (id),
+  UNIQUE KEY uniq_${DELIVERY_EVENT_TABLE} (pr_key, event_type, occurred_at, actor_id),
   INDEX idx_${DELIVERY_EVENT_TABLE}_pr_key (pr_key),
   INDEX idx_${DELIVERY_EVENT_TABLE}_occurred_at (occurred_at),
   INDEX idx_${DELIVERY_EVENT_TABLE}_event_type (event_type)

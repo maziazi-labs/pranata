@@ -27,10 +27,17 @@
  *   after it has been checked, because a row is data and data is checked
  *   before it is believed. A value that cannot be read is refused, never
  *   repaired into an empty string.
+ * - **A decision this version does not know is counted apart.** The
+ *   delivery log outlives the deployments that wrote it, so a decision a
+ *   later release added is skipped and counted instead of costing the
+ *   dashboard the whole page.
  * - **The row is bounded.** A value is checked against the width of the
  *   column it goes into before it is written, so what the engine would
  *   refuse is refused here first, with a reason, instead of failing in the
  *   engine as something that looks like an outage.
+ * - **One file is one row.** The path of a file is stored the way every
+ *   module spells it, so the same file is not counted twice and is not
+ *   looked up under two spellings.
  * - **The dashboard reads, it does not store.** Every number on the
  *   dashboard is an aggregate over `delivery_event` computed here, at read
  *   time. No metric is written as a number.
@@ -43,6 +50,7 @@ import { sql, type UpdateQueryResponse } from '@forge/sql';
 
 import { DELIVERY_EVENT_TYPES, type DeliveryEventType } from '../core/types';
 import type { BugHistoryEntry } from '../core/riskRank';
+import { normalizePath } from '../core/pathOrder';
 import {
   applySchema,
   COLUMN_LIMITS,
@@ -185,12 +193,53 @@ export interface DeliveryEventRow {
   detail: string;
 }
 
+/**
+ * One page of the delivery log.
+ *
+ * A row that holds a decision this version of the app does not know — a
+ * decision a later release added — is not a reason to lose the whole page.
+ * Such a row is skipped and counted, so the dashboard can say that some
+ * decisions are of a kind it cannot name.
+ */
+export interface DeliveryEventPage {
+  /** The rows this version of the app can read. */
+  rows: DeliveryEventRow[];
+  /** How many rows were skipped because their decision is not one this version knows. */
+  unknownTypeCount: number;
+}
+
 /** How many times each decision has been recorded. */
 export interface DeliveryEventCount {
   /** What was decided. */
   eventType: DeliveryEventType;
   /** How many times. */
   count: number;
+}
+
+/**
+ * The counts of every decision.
+ *
+ * The same rule as the page: a decision this version does not know is
+ * counted apart, not folded into a decision it is not.
+ */
+export interface DeliveryEventCounts {
+  /** The count of every decision this version of the app knows. */
+  counts: DeliveryEventCount[];
+  /** How many decisions were of a kind this version does not know. */
+  unknownTypeCount: number;
+}
+
+/**
+ * What the bug attribution looks for.
+ *
+ * A bug report names files and modules, and both are worth looking for:
+ * the file that changed, and the module around it.
+ */
+export interface AttributionQuery {
+  /** The paths of the files the bug names. */
+  paths: readonly string[];
+  /** The modules the bug names. */
+  modulePrefixes: readonly string[];
 }
 
 /** The row of `pr_ownership_file` joined with `pr_ownership`. */
@@ -258,7 +307,8 @@ ON DUPLICATE KEY UPDATE
   insertOwnershipFiles: `INSERT INTO ${PR_OWNERSHIP_FILE_TABLE} (pr_key, file_path, module_prefix) VALUES `,
   updateOwnershipFile: `ON DUPLICATE KEY UPDATE module_prefix = VALUES(module_prefix)`,
   recordDeliveryEvent: `INSERT INTO ${DELIVERY_EVENT_TABLE} (pr_key, event_type, actor_id, occurred_at, detail)
-VALUES (?, ?, ?, ?, ?)`,
+VALUES (?, ?, ?, ?, ?)
+ON DUPLICATE KEY UPDATE detail = VALUES(detail)`,
   insertFileBugHistory: `INSERT INTO ${FILE_BUG_HISTORY_TABLE} (file_path, bug_count, last_bug_at, last_pr_key) VALUES `,
   /**
    * The count is added to what is already there, and the newest bug wins
@@ -274,10 +324,18 @@ VALUES (?, ?, ?, ?, ?)`,
   last_bug_at = GREATEST(COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_bug_at)),
   last_pr_key = IF(VALUES(last_bug_at) >= COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_pr_key), last_pr_key)`,
   readBugHistory: `SELECT file_path, bug_count, last_bug_at FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path IN `,
+  /**
+   * The attribution lookup.
+   *
+   * The two lists are marked, because a bug report names files *and* the
+   * modules around them, and both are worth looking for. The marks are
+   * replaced by the placeholders of the two lists when the statement is
+   * run, so the statement stays one statement.
+   */
   topBugAttribution: `SELECT o.pr_key, o.author_id, o.reviewer_id, o.jira_keys, o.merged_at, o.summary
 FROM ${PR_OWNERSHIP_FILE_TABLE} f
 JOIN ${PR_OWNERSHIP_TABLE} o ON o.pr_key = f.pr_key
-WHERE f.file_path = ?
+WHERE f.file_path IN (__PATHS__) OR f.module_prefix IN (__MODULES__)
 ORDER BY o.merged_at DESC
 LIMIT ${BUG_ATTRIBUTION_LIMIT}`,
   readDeliveryEvents: `SELECT id, pr_key, event_type, actor_id, occurred_at, detail
@@ -305,6 +363,10 @@ let schemaPromise: Promise<void> | null = null;
  * transient failure of the DDL is tried again on the next call instead of
  * poisoning the container for as long as it lives.
  *
+ * A failure is also not the platform's own error. The DDL path answers
+ * with `SqlDataError('unavailable')` like every other path, so a caller
+ * that branches on the code recognises it.
+ *
  * @returns nothing; the promise is the same one every time it is called
  */
 export function ensureSchema(): Promise<void> {
@@ -313,10 +375,101 @@ export function ensureSchema(): Promise<void> {
       .then(() => undefined)
       .catch((error: unknown) => {
         schemaPromise = null;
-        throw error;
+        throw new SqlDataError('unavailable', 'The durable store could not be reached.', error);
       });
   }
   return schemaPromise;
+}
+
+/**
+ * A statement and the values bound to it.
+ */
+export interface BoundStatement {
+  /** The statement, with its placeholders. */
+  query: string;
+  /** The values, in the order the placeholders take them. */
+  params: Array<string | number | null>;
+}
+
+/**
+ * The statement that writes the files of a pull request.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @param files the paths it changed
+ * @returns the statement and the values bound to it
+ */
+export function ownershipFilesStatement(
+  prKey: string,
+  files: readonly string[],
+): BoundStatement {
+  const placeholders = files.map(() => '(?, ?, ?)').join(', ');
+  const params: Array<string | number | null> = [];
+  for (const file of files) {
+    params.push(prKey, file, modulePrefixOf(file));
+  }
+  return {
+    query: `${STATEMENTS.insertOwnershipFiles}${placeholders} ${STATEMENTS.updateOwnershipFile}`,
+    params,
+  };
+}
+
+/**
+ * The statement that writes the bug history of some files.
+ *
+ * @param entries the files that have been blamed
+ * @returns the statement and the values bound to it
+ */
+export function bugHistoryStatement(entries: readonly BugHistoryEntryToSave[]): BoundStatement {
+  const placeholders = entries.map(() => '(?, ?, ?, ?)').join(', ');
+  const params: Array<string | number | null> = [];
+  for (const entry of entries) {
+    params.push(
+      normalizePath(entry.filePath),
+      entry.bugCountDelta,
+      toSqlDateTime(entry.lastBugAt),
+      entry.lastPrKey,
+    );
+  }
+  return {
+    query: `${STATEMENTS.insertFileBugHistory}${placeholders} ${STATEMENTS.updateFileBugHistory}`,
+    params,
+  };
+}
+
+/**
+ * The statement that reads the bug history of some paths.
+ *
+ * @param paths the paths to read
+ * @returns the statement and the values bound to it
+ */
+export function bugHistoryReadStatement(paths: readonly string[]): BoundStatement {
+  const placeholders = paths.map(() => '?').join(', ');
+  return {
+    query: `${STATEMENTS.readBugHistory}(${placeholders})`,
+    params: paths.map((path) => normalizePath(path)),
+  };
+}
+
+/**
+ * The statement that looks for the pull requests that touched some files
+ * or modules.
+ *
+ * @param paths the paths of the files to look for
+ * @param modulePrefixes the modules to look for
+ * @returns the statement and the values bound to it
+ */
+export function attributionStatement(
+  paths: readonly string[],
+  modulePrefixes: readonly string[],
+): BoundStatement {
+  const normalizedPaths = paths.map((path) => normalizePath(path));
+  const normalizedModules = modulePrefixes.map((prefix) => normalizePath(prefix));
+  return {
+    query: STATEMENTS.topBugAttribution
+      .replace('__PATHS__', normalizedPaths.map(() => '?').join(', '))
+      .replace('__MODULES__', normalizedModules.map(() => '?').join(', ')),
+    params: [...normalizedPaths, ...normalizedModules],
+  };
 }
 
 /**
@@ -347,6 +500,26 @@ function assertFits(value: string, limit: number, what: string): void {
 }
 
 /**
+ * The number a count column holds.
+ *
+ * A `BIGINT` may come back as a number or as a string, depending on how
+ * the engine's driver hands it over. Both are read as a number, so a
+ * count is never refused because of the spelling it arrived in.
+ *
+ * @param value the value the engine returned
+ * @returns the number, or `null` when the value is not a number at all
+ */
+function asCount(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return null;
+}
+
+/**
  * The instant, as the engine stores it.
  *
  * The column is a `DATETIME` without a time zone, so the value is written
@@ -358,6 +531,9 @@ function assertFits(value: string, limit: number, what: string): void {
  * @returns the instant in the engine's format
  */
 export function toSqlDateTime(value: Date): string {
+  if (Number.isNaN(value.getTime())) {
+    throw new SqlDataError('invalid', 'The instant is not an instant.');
+  }
   return value.toISOString().slice(0, 19).replace('T', ' ');
 }
 
@@ -392,17 +568,21 @@ export function fromSqlDateTime(value: unknown): string | null {
 }
 
 /**
- * The first two segments of a path.
+ * The module a file belongs to.
  *
  * The module prefix is what the Trace card groups by, so a file is grouped
- * with the module it belongs to and not with the whole repository.
+ * with the module it belongs to and not with the whole repository. It is
+ * the first two **directories** of the path, not the first two segments:
+ * `src/core/invoice.ts` belongs to `src/core`, `tests/invoice.test.ts`
+ * belongs to `tests`, and `README.md` belongs to no module at all.
  *
  * @param filePath the path of the file
  * @returns the module prefix, or an empty string when the path has none
  */
 export function modulePrefixOf(filePath: string): string {
   const segments = filePath.split('/').filter((segment) => segment.length > 0);
-  return segments.slice(0, 2).join('/');
+  const directories = segments.slice(0, Math.max(segments.length - 1, 0));
+  return directories.slice(0, 2).join('/');
 }
 
 /**
@@ -527,7 +707,11 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
   }
   assertFits(jiraKeys, COLUMN_LIMITS.jiraKeys, 'The tickets of a pull request');
   assertFits(record.summary, COLUMN_LIMITS.summary, 'The summary of a pull request');
-  for (const file of record.files) {
+
+  // The path is stored the way every module spells it, so one file is one
+  // row and one lookup finds it.
+  const files = record.files.map((file) => normalizePath(file));
+  for (const file of files) {
     assertFits(file, COLUMN_LIMITS.filePath, 'The path of a changed file');
     assertFits(modulePrefixOf(file), COLUMN_LIMITS.modulePrefix, 'The module of a changed file');
   }
@@ -564,17 +748,9 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
 
   await runWrite(STATEMENTS.deleteOwnershipFiles, [record.prKey], `the files of ${record.prKey}`);
 
-  for (const chunk of chunks(record.files, FILES_PER_STATEMENT)) {
-    const placeholders = chunk.map(() => '(?, ?, ?)').join(', ');
-    const params: unknown[] = [];
-    for (const file of chunk) {
-      params.push(record.prKey, file, modulePrefixOf(file));
-    }
-    await runWrite(
-      `${STATEMENTS.insertOwnershipFiles}${placeholders} ${STATEMENTS.updateOwnershipFile}`,
-      params,
-      `the files of ${record.prKey}`,
-    );
+  for (const chunk of chunks(files, FILES_PER_STATEMENT)) {
+    const statement = ownershipFilesStatement(record.prKey, chunk);
+    await runWrite(statement.query, statement.params, `the files of ${record.prKey}`);
   }
 }
 
@@ -639,7 +815,11 @@ export async function upsertFileBugHistory(entries: BugHistoryEntryToSave[]): Pr
   }
 
   for (const entry of entries) {
-    assertFits(entry.filePath, COLUMN_LIMITS.filePath, 'The path of a blamed file');
+    assertFits(
+      normalizePath(entry.filePath),
+      COLUMN_LIMITS.filePath,
+      'The path of a blamed file',
+    );
     assertFits(entry.lastPrKey, COLUMN_LIMITS.prKey, 'The pull request of a blamed file');
     if (!Number.isInteger(entry.bugCountDelta) || entry.bugCountDelta < 0) {
       throw new SqlDataError('refused', 'The number of bugs of a file has to be a whole number.');
@@ -648,21 +828,8 @@ export async function upsertFileBugHistory(entries: BugHistoryEntryToSave[]): Pr
 
   await ensureSchema();
   for (const chunk of chunks(entries, FILES_PER_STATEMENT)) {
-    const placeholders = chunk.map(() => '(?, ?, ?, ?)').join(', ');
-    const params: unknown[] = [];
-    for (const entry of chunk) {
-      params.push(
-        entry.filePath,
-        entry.bugCountDelta,
-        toSqlDateTime(entry.lastBugAt),
-        entry.lastPrKey,
-      );
-    }
-    await runWrite(
-      `${STATEMENTS.insertFileBugHistory}${placeholders} ${STATEMENTS.updateFileBugHistory}`,
-      params,
-      'the bug history of the files',
-    );
+    const statement = bugHistoryStatement(chunk);
+    await runWrite(statement.query, statement.params, 'the bug history of the files');
   }
 }
 
@@ -686,43 +853,64 @@ export async function readBugHistory(paths: readonly string[]): Promise<BugHisto
   }
 
   await ensureSchema();
-  const rows: BugHistoryRow[] = [];
-  for (const chunk of chunks(paths, FILES_PER_STATEMENT)) {
-    const placeholders = chunk.map(() => '?').join(', ');
-    rows.push(
-      ...(await selectRows<BugHistoryRow>(
-        `${STATEMENTS.readBugHistory}(${placeholders})`,
-        [...chunk],
+  // The chunks are independent reads, so they are made together.
+  const chunksOfRows = await Promise.all(
+    chunks(paths, FILES_PER_STATEMENT).map(async (chunk) => {
+      const statement = bugHistoryReadStatement(chunk);
+      return await selectRows<BugHistoryRow>(
+        statement.query,
+        statement.params,
         'the bug history of the files',
-      )),
-    );
-  }
+      );
+    }),
+  );
+  const rows = chunksOfRows.flat();
 
   return rows.map((row) => {
-    if (typeof row.file_path !== 'string' || typeof row.bug_count !== 'number') {
+    const bugCount = asCount(row.bug_count);
+    if (typeof row.file_path !== 'string' || bugCount === null) {
+      throw new SqlDataError('invalid', 'The bug history row does not make sense.');
+    }
+    const lastBugAt = fromSqlDateTime(row.last_bug_at);
+    if (lastBugAt === null && row.last_bug_at !== null && row.last_bug_at !== undefined) {
       throw new SqlDataError('invalid', 'The bug history row does not make sense.');
     }
     return {
       path: row.file_path,
-      bugCount: row.bug_count,
-      lastBugAt: fromSqlDateTime(row.last_bug_at),
+      bugCount,
+      lastBugAt,
     };
   });
 }
 
 /**
- * The pull requests that touched the same file, most recent first.
+ * The pull requests that touched the same files or modules, most recent
+ * first.
+ *
+ * A bug report names files and the modules around them, and both are worth
+ * looking for: the file that changed, and the module it belongs to.
  *
  * The lookup stops at ten rows: the Trace card shows the ten most likely
  * origins, and a `SELECT` that has to finish inside five seconds is not
  * one that asks for every pull request that ever touched a file.
  *
- * @param filePath the path of the file
+ * @param query the files and the modules to look for
  * @returns the pull requests, most recent first
  */
-export async function topBugAttribution(filePath: string): Promise<AttributionCandidate[]> {
+export async function topBugAttribution(
+  query: AttributionQuery,
+): Promise<AttributionCandidate[]> {
+  if (query.paths.length === 0 && query.modulePrefixes.length === 0) {
+    return [];
+  }
+
   await ensureSchema();
-  const rows = await selectRows<AttributionRow>(STATEMENTS.topBugAttribution, [filePath], 'the pull requests that touched the file');
+  const statement = attributionStatement(query.paths, query.modulePrefixes);
+  const rows = await selectRows<AttributionRow>(
+    statement.query,
+    statement.params,
+    'the pull requests that touched the files',
+  );
 
   return rows.map((row) => {
     const mergedAt = fromSqlDateTime(row.merged_at);
@@ -756,13 +944,18 @@ export async function topBugAttribution(filePath: string): Promise<AttributionCa
  * the app takes, and a `SELECT` that has to finish inside five seconds is
  * not one that fetches the whole log.
  *
+ * A row that holds a decision this version of the app does not know is
+ * skipped and counted: the log outlives the deployments that wrote it, and
+ * one decision of a kind this version cannot name must not cost the
+ * dashboard the whole page.
+ *
  * @param page the page to read
- * @returns the rows of that page
+ * @returns the rows of that page, and how many were skipped
  */
 export async function readDeliveryEvents(page: {
   limit: number;
   offset: number;
-}): Promise<DeliveryEventRow[]> {
+}): Promise<DeliveryEventPage> {
   if (!Number.isFinite(page.limit) || !Number.isFinite(page.offset)) {
     throw new SqlDataError('invalid', 'The page of the delivery log is not a number.');
   }
@@ -776,10 +969,13 @@ export async function readDeliveryEvents(page: {
     'the delivery log',
   );
 
-  return rows.map((row) => {
+  const known: DeliveryEventRow[] = [];
+  let unknownTypeCount = 0;
+  for (const row of rows) {
+    const id = asCount(row.id);
     const occurredAt = fromSqlDateTime(row.occurred_at);
     if (
-      typeof row.id !== 'number' ||
+      id === null ||
       typeof row.pr_key !== 'string' ||
       typeof row.actor_id !== 'string' ||
       typeof row.detail !== 'string' ||
@@ -788,17 +984,23 @@ export async function readDeliveryEvents(page: {
       throw new SqlDataError('invalid', 'The delivery row does not make sense.');
     }
     if (!isDeliveryEventType(row.event_type)) {
-      throw new SqlDataError('invalid', 'The delivery row holds a decision the app never records.');
+      if (typeof row.event_type !== 'string') {
+        throw new SqlDataError('invalid', 'The delivery row does not make sense.');
+      }
+      unknownTypeCount += 1;
+      continue;
     }
-    return {
-      id: row.id,
+    known.push({
+      id,
       prKey: row.pr_key,
       eventType: row.event_type,
       actorId: row.actor_id,
       occurredAt,
       detail: row.detail,
-    };
-  });
+    });
+  }
+
+  return { rows: known, unknownTypeCount };
 }
 
 /**
@@ -807,6 +1009,11 @@ export async function readDeliveryEvents(page: {
  * The count is a scan of the log, which is the one read here that grows
  * with the app: the log holds one row per decision, and a decision is
  * something a person has to take for it to be there at all.
+ *
+ * A `COUNT(*)` answers with exactly one row, so an answer without a row is
+ * a malformed answer and not a log that holds nothing. It is refused
+ * rather than read as zero, because zero decisions is a number the
+ * dashboard would draw.
  *
  * @returns the number of rows in the delivery log
  */
@@ -817,11 +1024,8 @@ export async function countDeliveryEvents(): Promise<number> {
     [],
     'the count of the delivery log',
   );
-  const total = rows[0]?.total;
-  if (total === undefined) {
-    return 0;
-  }
-  if (typeof total !== 'number') {
+  const total = asCount(rows[0]?.total);
+  if (total === null) {
     throw new SqlDataError('invalid', 'The count of the delivery log does not make sense.');
   }
   return total;
@@ -834,9 +1038,13 @@ export async function countDeliveryEvents(): Promise<number> {
  * numbers live in the delivery log, and the log is the only thing that
  * holds them.
  *
- * @returns the count of every decision that has been recorded
+ * A decision this version of the app does not know is counted apart: it
+ * is not folded into a decision it is not, and it does not cost the
+ * dashboard the counts it does know.
+ *
+ * @returns the count of every decision, and how many are of an unknown kind
  */
-export async function countDeliveryEventsByType(): Promise<DeliveryEventCount[]> {
+export async function countDeliveryEventsByType(): Promise<DeliveryEventCounts> {
   await ensureSchema();
   const rows = await selectRows<DeliveryEventCountRow>(
     STATEMENTS.countDeliveryEventsByType,
@@ -844,12 +1052,24 @@ export async function countDeliveryEventsByType(): Promise<DeliveryEventCount[]>
     'the count of the decisions of every kind',
   );
 
-  return rows.map((row) => {
-    if (!isDeliveryEventType(row.event_type) || typeof row.total !== 'number') {
+  const counts: DeliveryEventCount[] = [];
+  let unknownTypeCount = 0;
+  for (const row of rows) {
+    const total = asCount(row.total);
+    if (total === null) {
       throw new SqlDataError('invalid', 'The count of the delivery log does not make sense.');
     }
-    return { eventType: row.event_type, count: row.total };
-  });
+    if (!isDeliveryEventType(row.event_type)) {
+      if (typeof row.event_type !== 'string') {
+        throw new SqlDataError('invalid', 'The count of the delivery log does not make sense.');
+      }
+      unknownTypeCount += total;
+      continue;
+    }
+    counts.push({ eventType: row.event_type, count: total });
+  }
+
+  return { counts, unknownTypeCount };
 }
 
 /**
