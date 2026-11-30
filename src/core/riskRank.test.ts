@@ -142,6 +142,60 @@ describe('rankByRisk — what the score is made of', () => {
     expect(ranked[0]?.score).toBe(10);
   });
 
+  it('does not let a criterion that names another path hit this file', () => {
+    const ranked = rankByRisk(
+      {
+        diffstat: [entry('src/billing/invoice.ts', 10)],
+        bugHistory: [],
+        now: NOW,
+      },
+      { criteria: ['`src/legacy/invoice.ts` must be removed.'] },
+    );
+
+    expect(ranked[0]?.criterionHits).toBe(0);
+    expect(ranked[0]?.score).toBe(10);
+  });
+
+  it('counts a criterion that names the path of the file itself', () => {
+    const ranked = rankByRisk(
+      {
+        diffstat: [entry('src/billing/invoice.ts', 10), entry('src/legacy/invoice.ts', 10)],
+        bugHistory: [],
+        now: NOW,
+      },
+      { criteria: ['`src/legacy/invoice.ts` must be removed.'] },
+    );
+
+    expect(ranked.find((file) => file.path === 'src/legacy/invoice.ts')?.criterionHits).toBe(1);
+    expect(ranked.find((file) => file.path === 'src/billing/invoice.ts')?.criterionHits).toBe(0);
+  });
+
+  it('still counts a criterion that names the file name alone', () => {
+    const ranked = rankByRisk(
+      {
+        diffstat: [entry('src/billing/invoice.ts', 10)],
+        bugHistory: [],
+        now: NOW,
+      },
+      { criteria: ['The invoice.ts of the billing module changes.'] },
+    );
+
+    expect(ranked[0]?.criterionHits).toBe(1);
+  });
+
+  it('does not use the file name alone while a path ends in it', () => {
+    const ranked = rankByRisk(
+      {
+        diffstat: [entry('src/billing/invoice.ts', 10)],
+        bugHistory: [],
+        now: NOW,
+      },
+      { criteria: ['`src/legacy/invoice.ts` and invoice.ts are both changed.'] },
+    );
+
+    expect(ranked[0]?.criterionHits).toBe(0);
+  });
+
   it('ignores a bug history of a file the pull request does not touch', () => {
     const ranked = rankByRisk({
       diffstat: [entry('src/plain.ts', 10)],
@@ -208,7 +262,7 @@ describe('rankByRisk — the data it is given', () => {
     });
 
     expect(ranked[0]?.decayBand).toBe('future');
-    expect(ranked[0]?.decay).toBe(1);
+    expect(ranked[0]?.decay).toBe(0.2);
   });
 
   it('says that the clock is broken instead of reading it as no history', () => {
@@ -325,25 +379,56 @@ describe('rankByRisk — the time decay of a past bug', () => {
     expect(ranked[0]?.score).toBe(10);
   });
 
-  it('reads an undated history as no decay at all', () => {
+  it('never weighs a record it cannot age as a fresh one', () => {
     const decay = decayOf(null, NOW);
 
-    expect(decay.weight).toBe(1);
+    expect(decay.weight).toBe(0.2);
     expect(decay.band).toBe('undated');
     expect(decay.days).toBeNull();
   });
 
-  it('reads a timestamp it cannot parse as no decay at all', () => {
+  it('never weighs a record it cannot parse as a fresh one', () => {
     const decay = decayOf('not a timestamp', NOW);
 
-    expect(decay.weight).toBe(1);
+    expect(decay.weight).toBe(0.2);
     expect(decay.band).toBe('undated');
   });
 
-  it('reads a clock it cannot parse as unknown', () => {
+  it('never weighs a record it cannot place in time as a fresh one', () => {
     const decay = decayOf('2026-11-30T00:00:00.000Z', 'not a timestamp');
 
     expect(decay.band).toBe('unknown');
+    expect(decay.weight).toBe(0.2);
+  });
+
+  it('weighs a record it cannot age less than a record from yesterday', () => {
+    const undated = rankByRisk({
+      diffstat: [entry('src/a.ts', 10)],
+      bugHistory: [history('src/a.ts', 1, null)],
+      now: NOW,
+    });
+    const yesterday = rankByRisk({
+      diffstat: [entry('src/a.ts', 10)],
+      bugHistory: [history('src/a.ts', 1, daysAgo(1))],
+      now: NOW,
+    });
+
+    expect(undated[0]?.score).toBe(12);
+    expect(yesterday[0]?.score).toBe(20);
+  });
+
+  it('lets the weight of a record it cannot age be given', () => {
+    const ranked = rankByRisk(
+      {
+        diffstat: [entry('src/a.ts', 10)],
+        bugHistory: [history('src/a.ts', 1, null)],
+        now: NOW,
+      },
+      { weights: { undated: 0.9 } },
+    );
+
+    expect(ranked[0]?.decay).toBe(0.9);
+    expect(ranked[0]?.score).toBe(19);
   });
 
   it('weighs an older bug less than a newer one', () => {
@@ -396,7 +481,14 @@ describe('rankByRisk — the time decay of a past bug', () => {
   });
 
   it('names the weights it defaults to', () => {
-    expect(DEFAULT_DECAY_WEIGHTS).toEqual({ recent: 1, aged: 0.5, old: 0.2 });
+    expect(DEFAULT_DECAY_WEIGHTS).toEqual({
+      recent: 1,
+      aged: 0.5,
+      old: 0.2,
+      undated: 0.2,
+      unknown: 0.2,
+      future: 0.2,
+    });
   });
 });
 

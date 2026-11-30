@@ -22,7 +22,10 @@
  * The data comes from outside the app, so the edges are checked rather than
  * trusted: a churn that is negative or not a number is a churn of zero, a
  * bug count that is negative is a count of zero, and a clock that cannot be
- * read is reported as unknown instead of being read as "no bug history".
+ * read is reported as unknown instead of being read as "no bug history". A
+ * bug record that cannot be aged — no date, an unreadable clock, a date in
+ * the future — carries the weight of an old record, never the weight of a
+ * fresh one.
  */
 
 import { comparePaths, normalizePath } from './pathOrder';
@@ -66,16 +69,41 @@ export interface DecayWeights {
   aged: number;
   /** A bug from more than {@link AGED_BUG_DAYS} days ago. */
   old: number;
+  /**
+   * A bug the history blames on the file without saying when.
+   *
+   * A record that cannot be aged is never weighed as a fresh one: the weight
+   * it carries is the weight of an old record, and the band says that the
+   * date is missing.
+   */
+  undated: number;
+  /**
+   * A bug whose age could not be worked out because the clock could not be
+   * read.
+   */
+  unknown: number;
+  /**
+   * A bug the history dates in the future, which cannot be right.
+   */
+  future: number;
 }
 
 /**
  * The weights the plan asks for: a recent bug counts fully, a bug of the
  * last quarter counts half, and an older bug counts a fifth.
+ *
+ * A record that cannot be aged — no date, an unreadable clock, a date in the
+ * future — carries a fifth, the weight of an old record. The evidence for
+ * such a record is weaker than for a dated one, and the ranking never
+ * presents it as the strongest signal it has.
  */
 export const DEFAULT_DECAY_WEIGHTS: DecayWeights = {
   recent: 1,
   aged: 0.5,
   old: 0.2,
+  undated: 0.2,
+  unknown: 0.2,
+  future: 0.2,
 };
 
 /** What the bug history says about one file. */
@@ -88,9 +116,10 @@ export interface BugHistoryEntry {
    * When the last of those bugs happened, as an ISO 8601 instant.
    *
    * `null` means the history is not dated. The weight then stays at the
-   * recent one — the reading that gives the file the most risk — and the
-   * band says `undated`, so the caller can see that the date is missing
-   * rather than that there is no history.
+   * weight of an old record — the evidence of a record without a date is
+   * weaker than the evidence of a dated one — and the band says `undated`, so
+   * the caller can see that the date is missing rather than that there is no
+   * history.
    */
   lastBugAt: string | null;
 }
@@ -111,9 +140,11 @@ export interface RiskRankOptions {
    * The acceptance criteria of the work item, one criterion per entry.
    *
    * A criterion that names a file makes that file relevant: the change is
-   * load-bearing for the requirement, not incidental.
+   * load-bearing for the requirement, not incidental. The criteria come from
+   * outside the app, so an entry that is not text is ignored rather than
+   * read.
    */
-  criteria?: string[] | undefined;
+  criteria?: readonly unknown[] | undefined;
   /** The decay weights to use. The ones not given keep their default. */
   weights?: Partial<DecayWeights> | undefined;
 }
@@ -175,16 +206,20 @@ function mergedWeights(weights?: Partial<DecayWeights>): DecayWeights {
     recent: weights?.recent ?? DEFAULT_DECAY_WEIGHTS.recent,
     aged: weights?.aged ?? DEFAULT_DECAY_WEIGHTS.aged,
     old: weights?.old ?? DEFAULT_DECAY_WEIGHTS.old,
+    undated: weights?.undated ?? DEFAULT_DECAY_WEIGHTS.undated,
+    unknown: weights?.unknown ?? DEFAULT_DECAY_WEIGHTS.unknown,
+    future: weights?.future ?? DEFAULT_DECAY_WEIGHTS.future,
   };
 }
 
 /**
  * The weight a past bug carries, by how long ago it happened.
  *
- * A history that is not dated, and a clock that cannot be read, both get
- * the recent weight — the reading that gives the file the most risk — and
- * a band that says why, so that a caller can tell "no date" from "no
- * history" from "a broken clock".
+ * A history that is not dated, a clock that cannot be read and a date in the
+ * future all carry the weight of an old record: the evidence is weaker than
+ * the evidence of a dated bug, and a missing date is never read as a fresh
+ * one. Each of the three gets a band of its own, so that a caller can tell
+ * "no date" from "no history" from "a broken clock".
  *
  * @param lastBugAt when the last bug happened, as an ISO 8601 string
  * @param now the instant to measure from, as an ISO 8601 string
@@ -200,17 +235,17 @@ export function decayOf(
   const reference = parseInstant(now);
 
   if (reference === undefined) {
-    return { weight: band.recent, band: 'unknown', days: null };
+    return { weight: band.unknown, band: 'unknown', days: null };
   }
 
   const bugAt = parseInstant(lastBugAt);
   if (bugAt === undefined) {
-    return { weight: band.recent, band: 'undated', days: null };
+    return { weight: band.undated, band: 'undated', days: null };
   }
 
   const days = Math.floor((reference - bugAt) / 86_400_000);
   if (days < 0) {
-    return { weight: band.recent, band: 'future', days };
+    return { weight: band.future, band: 'future', days };
   }
   if (days < RECENT_BUG_DAYS) {
     return { weight: band.recent, band: 'recent', days };
@@ -230,27 +265,53 @@ export function decayOf(
  * in passing says nothing about it. The extension is part of the name, so
  * `invoice.ts` is named and `invoice.tsx` and `invoice.ts.bak` are not.
  *
+ * The file name alone is only a name when the criterion does not spell out a
+ * path that ends in it. A criterion that says `src/legacy/invoice.ts` names
+ * that file and not the `invoice.ts` of another directory, so the bare name
+ * is not used while such a path is in the criterion.
+ *
  * @param path the path of the changed file
  * @param criteria the acceptance criteria of the work item
  * @returns how many criteria name the file
  */
-function countCriterionHits(path: string, criteria: string[]): number {
+function countCriterionHits(path: string, criteria: readonly unknown[]): number {
   if (criteria.length === 0) return 0;
 
   const name = path.slice(path.lastIndexOf('/') + 1);
-  const candidates = new Set([path]);
-  if (name !== '') candidates.add(name);
 
   let hits = 0;
   for (const criterion of criteria) {
     if (typeof criterion !== 'string') continue;
     const text = criterion.toLowerCase();
-    const named = [...candidates].some((candidate) =>
-      mentions(text, candidate.toLowerCase()),
-    );
+    const named =
+      mentions(text, path.toLowerCase()) ||
+      (name !== '' &&
+        !namesAPathThatEndsIn(text, name.toLowerCase()) &&
+        mentions(text, name.toLowerCase()));
     if (named) hits += 1;
   }
   return hits;
+}
+
+/**
+ * Whether a text spells out a path that ends in a name.
+ *
+ * `src/legacy/invoice.ts` spells out a path that ends in `invoice.ts`, and
+ * the text then says which `invoice.ts` it means.
+ *
+ * @param text the text to read
+ * @param name the name to look for, in lower case
+ * @returns whether the text spells out a path that ends in the name
+ */
+function namesAPathThatEndsIn(text: string, name: string): boolean {
+  if (name === '') return false;
+  let from = text.indexOf(name);
+  while (from !== -1) {
+    const before = from > 0 ? text[from - 1] : '';
+    if (before === '/' && standsOnBoundary(text, from, from + name.length)) return true;
+    from = text.indexOf(name, from + 1);
+  }
+  return false;
 }
 
 /**
