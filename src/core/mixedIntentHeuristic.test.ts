@@ -30,8 +30,21 @@ describe('evaluateMixedIntent — Rule A, the title', () => {
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.kind).toBe('mixed-intent-title');
     expect(result.findings[0]?.changedFiles).toEqual([]);
-    expect(result.findings[0]?.message).toContain('fix');
-    expect(result.findings[0]?.message).toContain('feat');
+    expect(result.findings[0]?.message).toContain('a bugfix');
+    expect(result.findings[0]?.message).toContain('a new feature');
+  });
+
+  it('names the kinds of change in plain words, not as commit prefixes', () => {
+    const result = evaluateMixedIntent({
+      commitTitles: ['fix(parser): accept empty input and feat(parser): reject it'],
+      changedFiles: ['src/summary.js'],
+    });
+
+    // The reader of the panel has never heard of a conventional commit prefix
+    // (docs/08 §3): the message says what the change looks like.
+    expect(result.findings[0]?.message).toBe(
+      'This PR looks like a bugfix and a new feature. Split it, or say why it belongs together.',
+    );
   });
 
   it('flags a title that carries a second prefix later in the same title', () => {
@@ -102,7 +115,9 @@ describe('evaluateMixedIntent — Rule B, the cross-module spread', () => {
     expect(result.outcome).toBe('flagged');
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.kind).toBe('cross-module-spread');
-    expect(result.findings[0]?.message).toContain(`${CROSS_MODULE_THRESHOLD + 1} top-level modules`);
+    expect(result.findings[0]?.message).toContain(
+      `${CROSS_MODULE_THRESHOLD + 1} top-level directories`,
+    );
   });
 
   it('counts the modules of the changed files', () => {

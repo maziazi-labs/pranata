@@ -201,8 +201,12 @@ function prefixesInTitle(title: string): string[] {
 /**
  * Rule A: the title that carries more than one intent.
  *
- * A title that names two prefixes is one commit doing two things, and a
- * title that names the same prefix twice is two changes under one label.
+ * A title that names two prefixes is one commit doing two things, and a title
+ * that names the same prefix twice is two changes under one label.
+ *
+ * The message names the kinds of change the way a person names them — "a
+ * bugfix and a refactor", not "feat and fix" — because the reader of the
+ * panel has never heard of a conventional commit prefix (docs/08 §3).
  */
 function findMixedIntentTitle(titles: string[]): MixedIntentFinding | undefined {
   for (const title of titles) {
@@ -211,8 +215,8 @@ function findMixedIntentTitle(titles: string[]): MixedIntentFinding | undefined 
       const intents = distinctPrefixes(occurrences);
       const message =
         intents.length > 1
-          ? `The commit title "${title}" carries more than one intent (${listIntents(intents)}). Split it, or say why it belongs together.`
-          : `The commit title "${title}" carries two ${listIntents(intents)} changes. Split it, or say why it belongs together.`;
+          ? `This PR looks like ${listIntents(intents)}. Split it, or say why it belongs together.`
+          : `This PR looks like two ${listIntents(intents)}. Split it, or say why it belongs together.`;
       return {
         kind: 'mixed-intent-title',
         blocking: false,
@@ -253,7 +257,7 @@ function findCrossModuleSpread(
     kind: 'cross-module-spread',
     blocking: false,
     changedFiles,
-    message: `This pull request reaches ${modules.length} top-level modules (${modules.join(', ')}). That is usually more than one change. Split it, or say why it belongs together.`,
+    message: `This PR changes files in ${modules.length} top-level directories (${modules.join(', ')}). That is usually more than one change. Split it, or say why it belongs together.`,
   };
 }
 
@@ -274,7 +278,7 @@ function findUndecided(titles: string[], changedFiles: string[]): MixedIntentFin
       blocking: false,
       changedFiles: [],
       message:
-        'Could not tell whether this pull request mixes intents: neither a commit title nor a changed file was available.',
+        "Couldn't check whether this PR is one change or several: neither a commit title nor a changed file was available.",
     };
   }
 
@@ -284,7 +288,7 @@ function findUndecided(titles: string[], changedFiles: string[]): MixedIntentFin
       blocking: false,
       changedFiles: [],
       message:
-        'Could not tell whether this pull request mixes intents: no commit title was available.',
+        "Couldn't check whether this PR is one change or several: no commit title was available.",
     };
   }
 
@@ -294,7 +298,7 @@ function findUndecided(titles: string[], changedFiles: string[]): MixedIntentFin
       blocking: false,
       changedFiles: [],
       message:
-        'Could not tell whether this pull request spreads across modules: no changed file was available.',
+        "Couldn't check how wide this PR is: no changed file was available.",
     };
   }
 
@@ -350,7 +354,29 @@ function decideOutcome(findings: MixedIntentFinding[]): MixedIntentOutcome {
   return 'clean';
 }
 
+/**
+ * The kinds of change, as a person names them.
+ *
+ * The prefix is an internal label; the word is what the reader understands.
+ * The list follows the wording of docs/08 §3, which says a mixed change
+ * reads as *"a bugfix and a refactor and a new feature"*.
+ */
+const PREFIX_WORDS: Record<string, string> = {
+  feat: 'a new feature',
+  fix: 'a bugfix',
+  docs: 'documentation changes',
+  style: 'styling changes',
+  refactor: 'a refactor',
+  perf: 'a performance change',
+  test: 'test changes',
+  build: 'a build change',
+  ci: 'CI changes',
+  chore: 'chores',
+  revert: 'a revert',
+  deps: 'a dependency change',
+};
+
 /** The intents as a readable list. */
 function listIntents(prefixes: string[]): string {
-  return prefixes.map((prefix) => `\`${prefix}\``).join(' and ');
+  return prefixes.map((prefix) => PREFIX_WORDS[prefix] ?? `\`${prefix}\` changes`).join(' and ');
 }
