@@ -224,7 +224,7 @@ function skeleton(value: unknown, depth = 0): unknown {
     return value.length > MAX_VALUE_CHARS ? `…${value.length} chars…` : value;
   }
   if (Array.isArray(value)) {
-    if (depth >= MAX_DEPTH) return `[${value.length} items]`;
+    if (depth >= MAX_DEPTH) return shallowArray(value);
     const items = value.slice(0, MAX_ARRAY_ITEMS).map((entry) => skeleton(entry, depth + 1));
     if (value.length > MAX_ARRAY_ITEMS) items.push(`…${value.length - MAX_ARRAY_ITEMS} more items…`);
     return items;
@@ -236,6 +236,21 @@ function skeleton(value: unknown, depth = 0): unknown {
     return shaped;
   }
   return value;
+}
+
+/**
+ * A list that is too deep to follow, written out when it holds plain values.
+ *
+ * A list of one name — the scope an answer asks for, the one it was given —
+ * says more than its length does, so a short list of plain values is kept and
+ * a longer one, or one that holds objects, is only counted.
+ */
+function shallowArray(value: unknown[]): string {
+  const plain = value.every((entry) => entry === null || typeof entry !== 'object');
+  if (!plain || value.length > MAX_ARRAY_ITEMS) return `[${value.length} items]`;
+
+  const text = value.map((entry) => (typeof entry === 'string' ? entry : safeStringify(entry))).join(', ');
+  return text.length > MAX_VALUE_CHARS ? `[${value.length} items]` : `[${text}]`;
 }
 
 /**
