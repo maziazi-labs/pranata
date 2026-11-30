@@ -31,7 +31,9 @@ export interface DroppedFile {
 /** A file whose diff was truncated, and how much of it was kept. */
 export interface TruncatedFile {
   path: string;
+  /** The content lines kept — the budget counts content, not hunk headers. */
   keptLines: number;
+  /** The lines removed from the diff, hunk headers among them. */
   elidedLines: number;
 }
 
@@ -132,7 +134,7 @@ export function filterCleanDiff(
     if (!files.includes(section.path)) files.push(section.path);
   }
 
-  const head = kept.length === 0 ? preamble.filter((line) => line !== '') : preamble;
+  const head = kept.length === 0 ? [] : preamble;
   const body = [...head, ...kept].join('\n');
 
   return {
@@ -179,7 +181,9 @@ function dropReasonFor(path: string, binary: boolean): DropReason | undefined {
  * A section starts at its `diff --git` line and holds the file's headers up
  * to its first hunk header, then the hunks themselves. Anything that comes
  * before the first file header is kept as it arrived: it is not a file, and
- * guessing at it would be worse than passing it on.
+ * guessing at it would be worse than passing it on. It is kept only when a
+ * file survives — a diff in which every file was dropped carries no change
+ * set to describe.
  */
 function parseSections(rawDiff: string): { preamble: string[]; sections: DiffSection[] } {
   const sections: DiffSection[] = [];
@@ -236,11 +240,43 @@ function splitLines(text: string): string[] {
  *
  * The line reads `diff --git a/old b/new`, and the two paths are the same
  * file except for a rename, so the right-hand side is the one that survives.
+ * Git quotes a path that holds a space or a non-ASCII character, so the
+ * right-hand side is read as a quoted path when it is one.
  */
 function pathOfGitHeader(line: string): string {
-  const match = /^diff --git (.+) (.+)$/.exec(line);
-  if (match === null) return '';
-  return stripPathPrefix(match[2] ?? '');
+  const rest = line.slice('diff --git '.length);
+  const first = readGitPath(rest);
+  if (first === undefined) return '';
+
+  const second = readGitPath(rest.slice(first.length + 1));
+  return stripPathPrefix(second ?? '');
+}
+
+/**
+ * One path of a `diff --git` line, as it was written — quoted or bare.
+ *
+ * A bare path holds no space, because git quotes a path that does. A quoted
+ * path ends at its closing quote, and a backslash inside it escapes the
+ * character that follows.
+ */
+function readGitPath(text: string): string | undefined {
+  if (!text.startsWith('"')) {
+    const space = text.indexOf(' ');
+    return space === -1 ? text : text.slice(0, space);
+  }
+
+  let index = 1;
+  while (index < text.length) {
+    const character = text[index];
+    if (character === '\\') {
+      index += 2;
+      continue;
+    }
+    if (character === '"') return text.slice(0, index + 1);
+    index += 1;
+  }
+
+  return undefined;
 }
 
 /**
@@ -315,14 +351,5 @@ function truncateBody(
     keptLines += 1;
   }
 
-  return { lines, keptLines, elidedLines: countContentLines(body.slice(index)) };
-}
-
-/** Counts the lines of a body that carry content rather than a range. */
-function countContentLines(lines: string[]): number {
-  let count = 0;
-  for (const line of lines) {
-    if (!HUNK_HEADER.test(line)) count += 1;
-  }
-  return count;
+  return { lines, keptLines, elidedLines: body.length - index };
 }

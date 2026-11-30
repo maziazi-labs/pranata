@@ -213,4 +213,53 @@ describe('filterCleanDiff — the rules on their own', () => {
     ]);
     expect(filtered.diff).toContain(elisionMarker(2, 2));
   });
+
+  it('reads a path that git quoted because it holds a space', () => {
+    const diff = [
+      'diff --git "a/src/my file.ts" "b/src/my file.ts"',
+      'index 1111111..2222222 100644',
+      '--- "a/src/my file.ts"',
+      '+++ "b/src/my file.ts"',
+      '@@ -1 +1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.files).toEqual(['src/my file.ts']);
+    expect(filtered.dropped).toEqual([]);
+  });
+
+  it('reads a quoted path of a file that carries no marker of its own', () => {
+    const diff = [
+      'diff --git "a/assets/my icon.png" "b/assets/my icon.png"',
+      'index 1111111..2222222 100644',
+      'Binary files "a/assets/my icon.png" and "b/assets/my icon.png" differ',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.dropped).toEqual([{ path: 'assets/my icon.png', reason: 'binary' }]);
+  });
+
+  it('keeps nothing of a diff whose every file was dropped', () => {
+    const diff = [
+      'From 4c521ce967af97a3e85a4db372125a9f0db6e505 Mon Sep 17 00:00:00 2001',
+      'Subject: [PATCH] chore: bump the dependency tree',
+      '',
+      'diff --git a/package-lock.json b/package-lock.json',
+      'index 1111111..2222222 100644',
+      '--- a/package-lock.json',
+      '+++ b/package-lock.json',
+      '@@ -1 +1 @@',
+      '-  "version": "0.4.0",',
+      '+  "version": "0.4.1",',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.files).toEqual([]);
+    expect(filtered.diff).toBe('');
+  });
 });
