@@ -51,6 +51,19 @@ export function auditKey(diffHashValue: string, contextDigestValue: string): str
 }
 
 /**
+ * The key the reading guide is stored under.
+ *
+ * The guide depends on the diff alone: it says what to read, and the context
+ * the reading came from does not change what the diff asks for.
+ *
+ * @param diffHashValue the hash of the filtered diff
+ * @returns the key, `guide:{diffHash}`
+ */
+export function guideKey(diffHashValue: string): string {
+  return `guide:${diffHashValue}`;
+}
+
+/**
  * The digest of a UTF-8 string.
  *
  * The encoding is named rather than left to the platform: the same bytes

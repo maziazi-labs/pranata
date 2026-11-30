@@ -11,7 +11,7 @@ export type {
   FilteredDiff,
   TruncatedFile,
 } from './filterCleanDiff';
-export { auditKey, canonicalJson, contextDigest, diffHash } from './diffHash';
+export { auditKey, canonicalJson, contextDigest, diffHash, guideKey } from './diffHash';
 export {
   DEFAULT_ACCEPTANCE_CRITERIA_FIELD,
   sliceExternalContext,
@@ -30,6 +30,7 @@ export type {
   SlicedContext,
   SlicedSection,
 } from './contextSlice';
+export { PULL_REQUEST_STATUSES } from './types';
 export type { CheckOutcome, CoreFinding, ModuleName, PullRequestStatus } from './types';
 export {
   classifyChangedFile,
