@@ -82,11 +82,48 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('jest.setup.ts')).toBe('ignored');
     expect(classifyChangedFile('vitest.setup.js')).toBe('ignored');
     expect(classifyChangedFile('setup-jest.ts')).toBe('ignored');
+    expect(classifyChangedFile('setupTests.ts')).toBe('ignored');
+  });
+
+  it('calls a product file that merely carries the word "setup" product code', () => {
+    // A loose match on the word exempts product code from the check.
+    expect(classifyChangedFile('src/setup.ts')).toBe('source');
+    expect(classifyChangedFile('api/setup.ts')).toBe('source');
+    expect(classifyChangedFile('src/database-setup.ts')).toBe('source');
+    expect(classifyChangedFile('src/setupStore.ts')).toBe('source');
+  });
+
+  it('calls an end-to-end test a test', () => {
+    // A pull request that carries only end-to-end tests carries the evidence
+    // of its own change; blocking it for a missing unit test is wrong.
+    expect(classifyChangedFile('cypress/e2e/login.cy.ts')).toBe('test');
+    expect(classifyChangedFile('e2e/login.cy.ts')).toBe('test');
+    expect(classifyChangedFile('e2e/flows/checkout.ts')).toBe('test');
+    expect(classifyChangedFile('src/login.e2e.ts')).toBe('test');
+  });
+
+  it('does not read an ordinary name as an end-to-end test', () => {
+    expect(classifyChangedFile('src/cycle.ts')).toBe('source');
+    expect(classifyChangedFile('src/e2e.ts')).toBe('source');
+  });
+
+  it('calls the data an end-to-end test reads sample data', () => {
+    expect(classifyChangedFile('cypress/fixtures/users.ts')).toBe('ignored');
+    expect(classifyChangedFile('e2e/fixtures/users.ts')).toBe('ignored');
   });
 
   it('does not mistake a package path for an examples directory', () => {
     // `com/example/` is an ordinary Java package path.
     expect(classifyChangedFile('src/main/java/com/example/Summary.java')).toBe('source');
+  });
+
+  it('calls sample code what it is at any depth', () => {
+    // A sample is not product code, wherever in the tree it sits.
+    expect(classifyChangedFile('packages/ui/examples/demo.tsx')).toBe('ignored');
+    expect(classifyChangedFile('packages/core/examples/usage.ts')).toBe('ignored');
+    expect(classifyChangedFile('packages/api/samples/x.ts')).toBe('ignored');
+    expect(classifyChangedFile('src/examples/demo.tsx')).toBe('ignored');
+    expect(classifyChangedFile('src/sample/demo.ts')).toBe('ignored');
   });
 
   it('calls a JVM test a test even when no directory of its path says so', () => {
@@ -279,6 +316,30 @@ describe('evaluateTestEvidence', () => {
     expect(result.findings[0]?.message).toContain('src/summary.js');
   });
 
+  it('reports an uncovered file only when the outcome is a failure', () => {
+    // A caller that blocks on `uncoveredFiles` alone must not block a
+    // repository that has no test suite at all.
+    const skipped = evaluateTestEvidence({
+      changedFiles: ['src/summary.js'],
+      repositoryTestFiles: [],
+    });
+    const exempt = evaluateTestEvidence({
+      changedFiles: ['README.md'],
+      repositoryTestFiles: [],
+    });
+    const unknown = evaluateTestEvidence({
+      changedFiles: ['src/summary.js'],
+      repositoryTestFiles: undefined,
+    });
+
+    expect(skipped.outcome).toBe('skipped');
+    expect(skipped.uncoveredFiles).toEqual([]);
+    expect(exempt.outcome).toBe('skipped');
+    expect(exempt.uncoveredFiles).toEqual([]);
+    expect(unknown.outcome).toBe('unknown');
+    expect(unknown.uncoveredFiles).toEqual([]);
+  });
+
   it('separates the covered source files from the uncovered ones', () => {
     const result = evaluateTestEvidence({
       changedFiles: ['src/summary.js', 'src/locales.js', DEMO_TEST],
@@ -315,6 +376,26 @@ describe('evaluateTestEvidence', () => {
     expect(result.findings[0]?.message).toContain('pkg/foo.go');
   });
 
+  it('does not block a pull request that carries only end-to-end tests', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['cypress/e2e/login.cy.ts'],
+      repositoryTestFiles: ['tests/summary.test.js'],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings.some((finding) => finding.blocking)).toBe(false);
+  });
+
+  it('does not block a pull request that carries only sample code', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['packages/ui/examples/demo.tsx'],
+      repositoryTestFiles: ['tests/summary.test.js'],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings.some((finding) => finding.blocking)).toBe(false);
+  });
+
   it('exempts a pull request that changes only test files', () => {
     const result = evaluateTestEvidence({
       changedFiles: [DEMO_TEST],
@@ -336,7 +417,7 @@ describe('evaluateTestEvidence', () => {
     expect(result.sourceFiles).toEqual(['summary.py']);
   });
 
-  it('describes the files it does not look at without overclaiming', () => {
+  it('describes the files it does not look at', () => {
     const result = evaluateTestEvidence({
       changedFiles: ['Dockerfile'],
       repositoryTestFiles: [DEMO_TEST],

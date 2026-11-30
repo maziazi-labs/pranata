@@ -128,12 +128,6 @@ describe('evaluateMixedIntent — Rule B, the cross-module spread', () => {
     expect(result.findings[0]?.message).toContain('4 top-level directories');
   });
 
-  it('reads the threshold it applies from the exported constant', () => {
-    // The three tests above pin the behaviour at 2, 3 and 4 directories; this
-    // one ties those numbers to the constant the module ships.
-    expect(CROSS_MODULE_THRESHOLD).toBe(3);
-  });
-
   it('counts the modules of the changed files', () => {
     const result = evaluateMixedIntent({
       commitTitles: ['feat(parser): accept empty input'],

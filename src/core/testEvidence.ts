@@ -47,10 +47,18 @@
  * quietly pass a pull request that carries no test at all. The directories
  * that are excluded are the ones that hold tooling rather than product code
  * — `scripts/`, `tools/`, `bin/`, `fixtures/`, `benchmarks/`, `migrations/`,
- * `mocks/`, `stories/`, and `examples/`, `demo/`, `docs/`, `config/` at the
- * top level — together with a handful of file names that are build
+ * `mocks/`, `stories/` at any depth, and `examples/`, `samples/`, `demo/`,
+ * `docs/`, `config/`, `public/`, `static/` and their variants at the top
+ * level — together with a handful of file names that are build
  * machinery whatever their extension says (`Dockerfile`, `Makefile`,
  * `setup.py`, `jest.setup.ts`).
+ *
+ * The directories whose names are ordinary words are read at the top level
+ * only, because a Java package path `com/example/` is not an examples
+ * directory. The exception is `example`/`examples`/`sample`/`samples`: they
+ * are read at any depth *unless* the directory above them is a package root
+ * (`com`, `org`, `net`, `io`, `javax`), so `packages/ui/examples/` is
+ * tooling while `src/main/java/com/example/` is product code.
  *
  * ## What could not be decided
  *
@@ -116,10 +124,12 @@ export interface TestEvidenceResult {
   /**
    * The changed source files no changed test file corresponds to.
    *
-   * Empty when the outcome is `unknown`: the coverage of those files was
-   * never decided, and they are listed in `undetermined` instead. A caller
-   * that wants to block on an uncovered file must read this field *and*
-   * check the outcome.
+   * This list is non-empty only when the outcome is `fail`. When the
+   * outcome is `unknown` the coverage of those files was never decided, and
+   * they are listed in `undetermined` instead; when the outcome is `skipped`
+   * no test was expected at all, and the files are named in the finding. A
+   * caller that wants to block on an uncovered file must read this field
+   * *and* check the outcome.
    */
   uncoveredFiles: string[];
   /** The changed source files whose coverage could not be decided. */
@@ -162,10 +172,6 @@ const NON_PRODUCT_DIRECTORIES = new Set([
  * read as tooling when they are the first segment of the path.
  */
 const NON_PRODUCT_TOP_DIRECTORIES = new Set([
-  'example',
-  'examples',
-  'sample',
-  'samples',
   'demo',
   'demos',
   'wwwroot',
@@ -176,6 +182,55 @@ const NON_PRODUCT_TOP_DIRECTORIES = new Set([
   'config',
   'configs',
 ]);
+
+/**
+ * The directories whose names are ordinary words but that still hold sample
+ * code rather than product code wherever they appear.
+ *
+ * `packages/ui/examples/demo.tsx` is a sample, not product code, and a pull
+ * request that changes only samples carries no behaviour worth a test. The
+ * package-root exception below keeps `com/example/` — an ordinary Java
+ * package path — product code.
+ */
+const SAMPLE_CODE_DIRECTORIES = new Set(['example', 'examples', 'sample', 'samples']);
+
+/**
+ * The directory names that are the root of a package rather than a folder.
+ *
+ * `com/example/Summary.java` is product code that happens to sit under a
+ * directory named `example`.
+ */
+const PACKAGE_ROOT_DIRECTORIES = new Set(['com', 'org', 'net', 'io', 'javax', 'edu']);
+
+/**
+ * The directories whose files are sample data rather than tests.
+ *
+ * `cypress/fixtures/users.ts` is data the end-to-end tests read; it is
+ * neither a test nor product code.
+ */
+const SAMPLE_DATA_DIRECTORIES = new Set([
+  'fixtures',
+  '__fixtures__',
+  'mocks',
+  '__mocks__',
+  'testdata',
+  'test-data',
+]);
+
+/**
+ * The directories whose files are end-to-end tests.
+ *
+ * An end-to-end test is a test: a pull request that carries only
+ * end-to-end tests carries the evidence of its own change and must not be
+ * blocked for a missing unit test.
+ */
+const END_TO_END_DIRECTORIES = new Set(['cypress', 'e2e', 'e2e-tests', 'end-to-end']);
+
+/**
+ * The file-name segments that mark an end-to-end test: `login.cy.ts`,
+ * `login.e2e.ts`.
+ */
+const END_TO_END_NAME_SEGMENTS = new Set(['cy', 'e2e']);
 
 /** The directories whose files are tests, whatever the project calls them. */
 const TEST_DIRECTORIES = new Set([
@@ -546,22 +601,40 @@ function isDocumentationName(fileName: string): boolean {
 const JVM_TEST_INFIXES = ['Tests', 'Specs', 'Test', 'Spec'];
 
 /**
+ * The extensions whose languages write the test marker as an infix.
+ *
+ * The marker belongs to those languages: `setupTests.ts` is a test-runner
+ * setup file, not a JVM test class.
+ */
+const JVM_EXTENSIONS = new Set(['java', 'kt', 'kts', 'scala']);
+
+/**
  * Whether a file is a test.
  *
- * A file is a test when it sits in a directory that holds tests, or when its
- * name carries a test marker. Both are checked, because a project that puts
- * its tests next to its source (`src/summary.test.ts`) and a project that
- * puts them in `tests/` are both ordinary. The JVM infix is checked too:
+ * A file is a test when it sits in a directory that holds tests, when it sits
+ * in a directory that holds end-to-end tests, or when its name carries a test
+ * marker. All are checked, because a project that puts its tests next to its
+ * source (`src/summary.test.ts`) and a project that puts them in `tests/` are
+ * both ordinary. The JVM infix is checked too:
  * `src/integrationTest/java/…/SummaryTest.java` is a test even though no
  * directory of its path says so.
  */
 function isTestFile(directories: string[], fileName: string): boolean {
-  if (directories.some((directory) => TEST_DIRECTORIES.has(directory.toLowerCase()))) {
+  const lowerDirectories = directories.map((directory) => directory.toLowerCase());
+  const stem = stripExtension(fileName).toLowerCase();
+
+  if (hasEndToEndMarker(stem)) return true;
+
+  const holdsSampleData = lowerDirectories.some((directory) => SAMPLE_DATA_DIRECTORIES.has(directory));
+  if (!holdsSampleData && lowerDirectories.some((directory) => END_TO_END_DIRECTORIES.has(directory))) {
+    return true;
+  }
+
+  if (lowerDirectories.some((directory) => TEST_DIRECTORIES.has(directory))) {
     return true;
   }
 
   const lower = fileName.toLowerCase();
-  const stem = stripExtension(fileName).toLowerCase();
 
   if (
     TEST_NAME_SUFFIXES.some(
@@ -572,10 +645,26 @@ function isTestFile(directories: string[], fileName: string): boolean {
     return true;
   }
 
+  if (!JVM_EXTENSIONS.has(extensionOf(fileName))) return false;
+
   const originalStem = stripExtension(fileName);
   return JVM_TEST_INFIXES.some(
     (infix) => originalStem.endsWith(infix) && originalStem.length > infix.length,
   );
+}
+
+/**
+ * Whether a file name carries an end-to-end marker: `login.cy.ts`,
+ * `login.e2e.ts`.
+ *
+ * The marker is a whole segment of the name, so `login.cy.ts` is an
+ * end-to-end test while `cycle.ts` is not.
+ */
+function hasEndToEndMarker(stem: string): boolean {
+  const segments = stem.split('.');
+  if (segments.length < 2) return false;
+
+  return segments.some((segment) => END_TO_END_NAME_SEGMENTS.has(segment));
 }
 
 /**
@@ -599,11 +688,20 @@ const NON_SOURCE_NAMES = new Set([
 /**
  * The file names that are test scaffolding rather than product code.
  *
- * `jest.setup.ts`, `vitest.setup.ts` and `setup-jest.ts` configure the test
- * runner; they carry no behaviour of their own and are not expected to
- * carry a test of their own.
+ * `jest.setup.ts`, `vitest.setup.ts`, `setup-jest.ts` and `setupTests.ts`
+ * configure the test runner; they carry no behaviour of their own and are
+ * not expected to carry a test of their own.
+ *
+ * The names are listed rather than matched loosely, because a loose match
+ * exempts product code: `src/setup.ts` is an ordinary file name in a
+ * repository that bootstraps an application, and it is product code.
  */
-const SETUP_NAME_PATTERN = /(^|[.\-_])setup([.\-_]|$)/;
+const SETUP_FILE_PATTERNS = [
+  /^jest\.setup\./,
+  /^vitest\.setup\./,
+  /^setup[-_.]jest\./,
+  /^setup[-_.]?tests?\./,
+];
 
 /**
  * Whether a path holds the product code of the repository.
@@ -621,15 +719,39 @@ const SETUP_NAME_PATTERN = /(^|[.\-_])setup([.\-_]|$)/;
 function isSourceFile(directories: string[], fileName: string, extension: string): boolean {
   if (!SOURCE_EXTENSIONS.has(extension)) return false;
   if (NON_SOURCE_NAMES.has(fileName.toLowerCase())) return false;
-  if (SETUP_NAME_PATTERN.test(fileName.toLowerCase())) return false;
+
+  const lowerName = fileName.toLowerCase();
+  if (SETUP_FILE_PATTERNS.some((pattern) => pattern.test(lowerName))) return false;
 
   const lowerDirectories = directories.map((directory) => directory.toLowerCase());
   if (lowerDirectories.some((directory) => NON_PRODUCT_DIRECTORIES.has(directory))) return false;
+
+  if (holdsSampleCode(lowerDirectories)) return false;
 
   const topLevel = lowerDirectories[0];
   if (topLevel !== undefined && NON_PRODUCT_TOP_DIRECTORIES.has(topLevel)) return false;
 
   return true;
+}
+
+/**
+ * Whether a path runs through a directory that holds sample code.
+ *
+ * `packages/ui/examples/demo.tsx` holds a sample; `src/main/java/com/example/`
+ * holds product code, because `com` is the root of a package rather than a
+ * folder that happens to sit above an examples directory.
+ */
+function holdsSampleCode(lowerDirectories: string[]): boolean {
+  for (const [index, directory] of lowerDirectories.entries()) {
+    if (!SAMPLE_CODE_DIRECTORIES.has(directory)) continue;
+
+    const above = index > 0 ? lowerDirectories[index - 1] : undefined;
+    if (above !== undefined && PACKAGE_ROOT_DIRECTORIES.has(above)) continue;
+
+    return true;
+  }
+
+  return false;
 }
 
 /** The paths without blanks and without duplicates, in the order they came. */
@@ -735,7 +857,11 @@ function withoutTestsInRepository(
     ],
     sourceFiles,
     coveredFiles,
-    uncoveredFiles,
+    // The repository has no tests, so no source file is uncovered — the
+    // check does not apply. The files are named in the finding above, so
+    // nothing is lost, and a caller that blocks on `uncoveredFiles` alone
+    // cannot block a repository that has no test suite.
+    uncoveredFiles: [],
     undetermined: [],
   };
 }

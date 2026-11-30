@@ -182,10 +182,11 @@ function findIntents(titles: string[]): string[] {
  * The conventional commit prefixes a single title carries.
  *
  * A prefix counts when it starts a clause: at the beginning of the subject,
- * after a work item key, after a separator (`;`, `,`, `(`, `+`, `/`) or after
- * the word "and". A prefix that is merely mentioned inside a sentence — "docs:
- * show an example of `feat:` usage" — does not count, because that title is
- * one documentation change, not two changes.
+ * after a work item key (`[ABC-123] feat(parser): ...` or `ABC-123: feat(parser): ...`),
+ * after a separator (`;`, `,`, `+`, `/`, `]`, `:`) or after the word "and". A
+ * prefix that is merely mentioned inside a sentence — "docs: show an example
+ * of `feat:` usage" — does not count, because that title is one
+ * documentation change, not two changes.
  */
 function prefixesInTitle(title: string): string[] {
   const subject = title.split('\n')[0] ?? '';
