@@ -7,8 +7,8 @@
  *
  * - **Tier 1 — every file, weighted.** Every changed file stays in the text.
  *   The budget is shared out between them in proportion to how risky they
- *   are, and no file is ever cut short while a file that ranks below it is
- *   kept whole.
+ *   are, and a file is never cut short while a file that ranks above it
+ *   keeps more of the change.
  * - **Tier 2 — the diffstat and the riskiest files.** The whole diffstat is
  *   kept, so every changed file is still accounted for, and the content of
  *   the riskiest files is kept. The rest is named by a marker.
@@ -399,7 +399,12 @@ function fitLines(
 function allocate(entries: Entry[], budget: number): Map<string, number> {
   const granted = new Map<string, number>();
   let remaining = budget;
-  let remainingWeight = entries.reduce((total, entry) => total + entry.weight, 0);
+  // A file without a line of content takes none of the content budget, so it
+  // does not take a share of it either.
+  let remainingWeight = entries.reduce(
+    (total, entry) => (entry.need > 0 ? total + entry.weight : total),
+    0,
+  );
 
   for (const entry of entries) {
     const share =
@@ -407,7 +412,7 @@ function allocate(entries: Entry[], budget: number): Map<string, number> {
     const allowance = Math.min(entry.need, share, remaining);
     granted.set(entry.path, allowance);
     remaining -= fitLines(entry, allowance).chars;
-    remainingWeight -= entry.weight;
+    if (entry.need > 0) remainingWeight -= entry.weight;
   }
 
   correctOrder(entries, granted, budget);
@@ -578,7 +583,7 @@ function packTierOne(
   const note =
     elidedFiles.length === 0
       ? null
-      : `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; the riskiest files were kept at least as long as the files below them.`;
+      : `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; the riskiest files keep at least as much of their change as the files below them.`;
 
   return {
     tier: 1,
