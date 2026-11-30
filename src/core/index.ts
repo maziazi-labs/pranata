@@ -55,3 +55,36 @@ export type {
   MixedIntentOutcome,
   MixedIntentResult,
 } from './mixedIntentHeuristic';
+export {
+  AGED_BUG_DAYS,
+  DEFAULT_DECAY_WEIGHTS,
+  decayOf,
+  rankByRisk,
+  RECENT_BUG_DAYS,
+} from './riskRank';
+export type {
+  BugHistoryEntry,
+  Decay,
+  DecayBand,
+  DecayWeights,
+  DiffstatEntry,
+  RankedFile,
+  RiskRankInput,
+} from './riskRank';
+export {
+  CHAR_PER_TOKEN,
+  compactedMarker,
+  DEFAULT_TOKEN_BUDGET,
+  elidedMarker,
+  estimateTokens,
+  MAX_TIER_2_FILES,
+  packContext,
+  unlistedFilesMarker,
+} from './contextPacker';
+export type {
+  ContextPackerInput,
+  ElidedFile,
+  PackedContext,
+  PackerFile,
+  PackerState,
+} from './contextPacker';
