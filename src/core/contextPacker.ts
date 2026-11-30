@@ -70,7 +70,7 @@ export interface ContextPackerInput {
   /** The risk ranking of the changed files. */
   ranked: RankedFile[];
   /** The token budget to pack against. Defaults to {@link DEFAULT_TOKEN_BUDGET}. */
-  budget?: number;
+  budget?: number | undefined;
 }
 
 /** How faithful the packed text is. */
