@@ -178,12 +178,15 @@ function sliceAcceptanceCriteria(
 /**
  * The lines of an acceptance criteria value.
  *
- * A list is read as it is; a string is read line by line, because Jira
- * checklists and Confluence-style bullets arrive as one block of text.
+ * A list is read entry by entry; a string is read line by line, because Jira
+ * checklists and Confluence-style bullets arrive as one block of text. Both
+ * carry the same markup, so both are stripped the same way.
  */
 function criteriaLines(value: unknown): string[] {
   if (Array.isArray(value)) {
-    return value.filter((entry): entry is string => typeof entry === 'string');
+    return value
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => stripBullet(entry));
   }
   if (typeof value === 'string') {
     return value.split('\n').map((line) => stripBullet(line));

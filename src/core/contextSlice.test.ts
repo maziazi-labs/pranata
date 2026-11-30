@@ -71,6 +71,16 @@ describe('sliceExternalContext — acceptance criteria', () => {
     ]);
   });
 
+  it('strips the bullet of a criterion that carries one', () => {
+    const slice = sliceExternalContext({
+      jiraIssue: {
+        fields: { acceptanceCriteria: ['- [ ] The export writes one file per invoice.'] },
+      },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual(['The export writes one file per invoice.']);
+  });
+
   it('degrades to an empty list when the issue carries no criteria', () => {
     expect(sliceExternalContext({ jiraIssue: { fields: { acceptanceCriteria: [] } } }).acceptanceCriteria).toEqual([]);
     expect(sliceExternalContext({ jiraIssue: { fields: {} } }).acceptanceCriteria).toEqual([]);
