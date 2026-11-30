@@ -16,12 +16,14 @@
  *
  * The prefixes are `CONVENTIONAL_PREFIXES`, the Conventional Commits set. A
  * prefix outside it names no intent this module understands, so it is
- * ignored rather than guessed at. A prefix counts when it stands at the
- * start of the subject line, after a work item key (`[ABC-123] feat(parser):
- * ...`) or after a separator, and when a colon follows it — so that the word
- * "fix" inside a sentence is not read as an intent. Only the subject line is
- * read: the body of a commit message may quote a `docs:` line without the
- * commit being a documentation change.
+ * ignored rather than guessed at. A prefix counts when it starts a clause —
+ * at the start of the subject line, after a work item key (`[ABC-123]
+ * feat(parser): ...`), after a separator, or after the word "and" — and when
+ * a colon follows it. A prefix that is only *mentioned* inside a sentence
+ * ("docs: show an example of `feat:` usage") is not read as an intent: that
+ * title is one documentation change. Only the subject line is read: the body
+ * of a commit message may quote a `docs:` line without the commit being a
+ * documentation change.
  *
  * ## Rule B — extreme cross-module spread
  *
@@ -178,13 +180,19 @@ function findIntents(titles: string[]): string[] {
 
 /**
  * The conventional commit prefixes a single title carries.
+ *
+ * A prefix counts when it starts a clause: at the beginning of the subject,
+ * after a work item key, after a separator (`;`, `,`, `(`, `+`, `/`) or after
+ * the word "and". A prefix that is merely mentioned inside a sentence — "docs:
+ * show an example of `feat:` usage" — does not count, because that title is
+ * one documentation change, not two changes.
  */
 function prefixesInTitle(title: string): string[] {
   const subject = title.split('\n')[0] ?? '';
   const found: string[] = [];
 
   const pattern = new RegExp(
-    `(?:^|(?<=[\\s(\\[\\],;]))(${CONVENTIONAL_PREFIXES.join('|')})(?:\\([^)]*\\))?!?:`,
+    `(?:^|[;,+(/\\]]\\s*|\\s+(?:and|also|plus)\\s+)(${CONVENTIONAL_PREFIXES.join('|')})(?:\\([^)]*\\))?!?:`,
     'gi',
   );
 
@@ -216,7 +224,7 @@ function findMixedIntentTitle(titles: string[]): MixedIntentFinding | undefined 
       const message =
         intents.length > 1
           ? `This PR looks like ${listIntents(intents)}. Split it, or say why it belongs together.`
-          : `This PR looks like two ${listIntents(intents)}. Split it, or say why it belongs together.`;
+          : `This PR looks like two ${listPluralIntents(intents)}. Split it, or say why it belongs together.`;
       return {
         kind: 'mixed-intent-title',
         blocking: false,
@@ -379,4 +387,32 @@ const PREFIX_WORDS: Record<string, string> = {
 /** The intents as a readable list. */
 function listIntents(prefixes: string[]): string {
   return prefixes.map((prefix) => PREFIX_WORDS[prefix] ?? `\`${prefix}\` changes`).join(' and ');
+}
+
+/**
+ * The kinds of change, pluralised.
+ *
+ * "This PR looks like two bugfixes" — the same prefix twice is two changes of
+ * the same kind, and the sentence has to read as English.
+ */
+const PREFIX_PLURALS: Record<string, string> = {
+  feat: 'new features',
+  fix: 'bugfixes',
+  docs: 'documentation changes',
+  style: 'styling changes',
+  refactor: 'refactors',
+  perf: 'performance changes',
+  test: 'test changes',
+  build: 'build changes',
+  ci: 'CI changes',
+  chore: 'chores',
+  revert: 'reverts',
+  deps: 'dependency changes',
+};
+
+/** The kinds of change as a plural noun phrase. */
+function listPluralIntents(prefixes: string[]): string {
+  return prefixes
+    .map((prefix) => PREFIX_PLURALS[prefix] ?? `\`${prefix}\` changes`)
+    .join(' and ');
 }

@@ -127,16 +127,11 @@ describe('evaluateMixedIntent — Rule B, the cross-module spread', () => {
     });
 
     expect(result.modules).toEqual(['src', 'lib']);
+    expect(result.outcome).toBe('clean');
   });
 
-  it('counts the top-level directories the changed files reach', () => {
-    const result = evaluateMixedIntent({
-      commitTitles: ['feat(parser): accept empty input'],
-      changedFiles: ['src/summary.js', 'src/pr-title.js', 'lib/format.js'],
-    });
-
-    expect(result.modules).toEqual(['src', 'lib']);
-    expect(result.outcome).toBe('clean');
+  it('pins the threshold itself, so the constant cannot drift unnoticed', () => {
+    expect(CROSS_MODULE_THRESHOLD).toBe(3);
   });
 
   it('does not count documentation, configuration and assets as modules', () => {
@@ -186,6 +181,29 @@ describe('evaluateMixedIntent — the advisory contract', () => {
 
     expect(result.outcome).toBe('clean');
     expect(result.findings).toEqual([]);
+  });
+
+  it('leaves a title that only mentions a prefix alone', () => {
+    // "docs: show an example of `feat:` usage" is one documentation change.
+    const result = evaluateMixedIntent({
+      commitTitles: ['docs: show an example of feat: usage'],
+      changedFiles: ['docs/usage.md'],
+    });
+
+    expect(result.outcome).toBe('clean');
+    expect(result.findings).toEqual([]);
+  });
+
+  it('names two changes of the same kind in plain English', () => {
+    const result = evaluateMixedIntent({
+      commitTitles: ['fix(parser): accept empty input and fix(parser): reject it'],
+      changedFiles: ['src/summary.js'],
+    });
+
+    expect(result.outcome).toBe('flagged');
+    expect(result.findings[0]?.message).toBe(
+      'This PR looks like two bugfixes. Split it, or say why it belongs together.',
+    );
   });
 });
 

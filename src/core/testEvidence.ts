@@ -38,11 +38,17 @@
  * nothing about the change under review. Generated output, vendored code
  * and binaries are ignored for the same reason.
  *
- * A file is *source* when it carries a source-code extension and lives where
- * product code lives — under `src/`, `lib/`, `app/`, `packages/` or
- * `services/`, or at the root of the repository. A Python script under
- * `scripts/` is tooling, not product code, and is not expected to carry a
- * test.
+ * A file is *source* when it carries a source-code extension and does not
+ * live where tooling lives. The rule is deliberately about the file rather
+ * than about a list of blessed directories: a Go repository puts its code
+ * under `cmd/`, `pkg/` and `internal/`, a Next.js repository under `app/`
+ * and `components/`, and a rule that only knew `src/`, `lib/`, `app/`,
+ * `packages/` and `services/` would call all of that "no source file" and
+ * quietly pass a pull request that carries no test at all. The directories
+ * that are excluded are the ones that hold tooling rather than product code
+ * — `scripts/`, `tools/`, `bin/`, `examples/`, `fixtures/`, `benchmarks/`,
+ * `migrations/` — and a handful of file names that are build machinery
+ * whatever their extension says (`Dockerfile`, `Makefile`, `setup.py`).
  *
  * ## What could not be decided
  *
@@ -111,8 +117,35 @@ export interface TestEvidenceResult {
   undetermined: string[];
 }
 
-/** The directories whose files are the product code of a repository. */
-const SOURCE_DIRECTORIES = new Set(['src', 'lib', 'app', 'packages', 'services']);
+/**
+ * The directories whose files are tooling rather than product code.
+ *
+ * A file in one of these is not expected to carry a test: it is a script, an
+ * example, a fixture or a migration. The list is short on purpose — the
+ * directories a repository keeps its product code in differ from project to
+ * project, so the rule cannot enumerate them.
+ */
+const NON_PRODUCT_DIRECTORIES = new Set([
+  'script',
+  'scripts',
+  'tool',
+  'tools',
+  'bin',
+  'example',
+  'examples',
+  'sample',
+  'samples',
+  'fixture',
+  'fixtures',
+  'benchmark',
+  'benchmarks',
+  'migration',
+  'migrations',
+  'doc',
+  'docs',
+  'config',
+  'configs',
+]);
 
 /** The directories whose files are tests, whatever the project calls them. */
 const TEST_DIRECTORIES = new Set([
@@ -343,29 +376,61 @@ export function classifyChangedFile(path: string): ChangedFileKind {
 
   if (CONFIGURATION_EXTENSIONS.has(extension)) return 'configuration';
   if (CONFIGURATION_NAMES.has(fileName.toLowerCase())) return 'configuration';
+  if (fileName.toLowerCase().includes('.config.')) return 'configuration';
   if (extension === 'json') return 'configuration';
 
   if (ASSET_EXTENSIONS.has(extension)) return 'asset';
   if (directories.includes('assets')) return 'asset';
 
-  if (isSourceFile(directories, extension)) return 'source';
+  if (isSourceFile(directories, fileName, extension)) return 'source';
 
   return 'ignored';
 }
+
+/**
+ * The names that mark a test file as support code rather than a test.
+ *
+ * `tests/spec_helper.rb` supports the test suite; it does not test
+ * `src/helper.ts`. Counting it as the test of that file would report a
+ * source file as covered by a file that never touches it.
+ */
+const SUPPORT_FILE_SUFFIXES = [
+  'helper',
+  'helpers',
+  'support',
+  'mock',
+  'mocks',
+  'fixture',
+  'fixtures',
+  'fake',
+  'fakes',
+  'stub',
+  'stubs',
+];
 
 /**
  * Whether a test file covers a source file.
  *
  * The rule is a shared base name: `src/summary.js` is covered by
  * `tests/summary.test.js` and by `test/summary_test.go`, because both test
- * files reduce to the base name `summary`.
+ * files reduce to the base name `summary`. A support file — a helper, a
+ * mock, a fixture — covers nothing, whatever its name reduces to.
  *
  * @param testPath the path of the test file
  * @param sourcePath the path of the source file
  * @returns whether the test file covers the source file
  */
 export function corresponds(testPath: string, sourcePath: string): boolean {
+  if (isSupportFile(testPath)) return false;
   return baseNameOfTest(testPath) === baseNameOfSource(sourcePath);
+}
+
+/** Whether a test file is support code rather than a test of something. */
+function isSupportFile(testPath: string): boolean {
+  const { fileName } = splitPath(testPath);
+  const stem = stripExtension(fileName).toLowerCase();
+
+  return SUPPORT_FILE_SUFFIXES.some((suffix) => stem.endsWith(suffix));
 }
 
 /**
@@ -445,12 +510,20 @@ function isDocumentationName(fileName: string): boolean {
 }
 
 /**
- * Whether the file is a test.
+ * The markers the JVM languages write as an infix: `SummaryTest.java`,
+ * `SummarySpec.java`. The case matters — `latest.js` is not a test.
+ */
+const JVM_TEST_INFIXES = ['Tests', 'Specs', 'Test', 'Spec'];
+
+/**
+ * Whether a file is a test.
  *
  * A file is a test when it sits in a directory that holds tests, or when its
  * name carries a test marker. Both are checked, because a project that puts
  * its tests next to its source (`src/summary.test.ts`) and a project that
- * puts them in `tests/` are both ordinary.
+ * puts them in `tests/` are both ordinary. The JVM infix is checked too:
+ * `src/integrationTest/java/…/SummaryTest.java` is a test even though no
+ * directory of its path says so.
  */
 function isTestFile(directories: string[], fileName: string): boolean {
   if (directories.some((directory) => TEST_DIRECTORIES.has(directory.toLowerCase()))) {
@@ -460,26 +533,60 @@ function isTestFile(directories: string[], fileName: string): boolean {
   const lower = fileName.toLowerCase();
   const stem = stripExtension(fileName).toLowerCase();
 
-  return (
+  if (
     TEST_NAME_SUFFIXES.some(
       (suffix) => lower.endsWith(`${suffix}.${extensionOf(fileName)}`) || stem.endsWith(suffix),
-    ) || TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))
+    ) ||
+    TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))
+  ) {
+    return true;
+  }
+
+  const originalStem = stripExtension(fileName);
+  return JVM_TEST_INFIXES.some(
+    (infix) => originalStem.endsWith(infix) && originalStem.length > infix.length,
   );
 }
 
 /**
+ * The file names that are build machinery whatever their extension says.
+ */
+const NON_SOURCE_NAMES = new Set([
+  'dockerfile',
+  'makefile',
+  'rakefile',
+  'gemfile',
+  'procfile',
+  'brewfile',
+  'setup.py',
+  'conftest.py',
+  'noxfile.py',
+  'manage.py',
+  'gulpfile.js',
+  'gruntfile.js',
+]);
+
+/**
  * Whether a path holds the product code of the repository.
  *
- * A source file is code — it carries a source extension — and it lives where
- * product code lives: under `src/`, `lib/`, `app/`, `packages/` or
- * `services/`, or at the root of the repository. A Python script under
- * `scripts/` is tooling, not product code, and is not expected to carry a
- * test.
+ * A source file is code — it carries a source extension — and it does not
+ * live where tooling lives. A Python script under `scripts/` is tooling, not
+ * product code, and is not expected to carry a test; a Go file under `pkg/`
+ * is product code, and is.
+ *
+ * Only the **top-level** directory is read. A directory further down may
+ * carry any name — `com/example/` is an ordinary package path — and a rule
+ * that read every segment would call a Java source file under
+ * `com/example/` tooling.
  */
-function isSourceFile(directories: string[], extension: string): boolean {
+function isSourceFile(directories: string[], fileName: string, extension: string): boolean {
   if (!SOURCE_EXTENSIONS.has(extension)) return false;
-  if (directories.length === 0) return true;
-  return directories.some((directory) => SOURCE_DIRECTORIES.has(directory.toLowerCase()));
+  if (NON_SOURCE_NAMES.has(fileName.toLowerCase())) return false;
+
+  const topLevel = directories[0]?.toLowerCase();
+  if (topLevel !== undefined && NON_PRODUCT_DIRECTORIES.has(topLevel)) return false;
+
+  return true;
 }
 
 /** The paths without blanks and without duplicates, in the order they came. */
@@ -554,7 +661,10 @@ function unknownCoverage(
     })),
     sourceFiles,
     coveredFiles,
-    uncoveredFiles,
+    // The coverage of these files was never decided, so they are not
+    // "uncovered": a caller that reads `uncoveredFiles` must not block on a
+    // check that did not decide (R9).
+    uncoveredFiles: [],
     undetermined: uncoveredFiles,
   };
 }
@@ -634,9 +744,9 @@ function describeKinds(kinds: Set<ChangedFileKind>): string {
   if (kinds.has('documentation')) phrases.push('documentation');
   if (kinds.has('configuration')) phrases.push('configuration');
   if (kinds.has('asset')) phrases.push('assets');
-  if (kinds.has('ignored')) phrases.push('files that change no behaviour');
+  if (kinds.has('ignored')) phrases.push('files that are not source code');
 
-  if (phrases.length === 0) return 'files that change no behaviour';
+  if (phrases.length === 0) return 'files that are not source code';
 
   return phrases.join(' and ');
 }

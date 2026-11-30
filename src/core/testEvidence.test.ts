@@ -43,6 +43,37 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('vendor/mini-lru.js')).toBe('ignored');
     expect(classifyChangedFile('node_modules/left-pad/index.js')).toBe('ignored');
   });
+
+  it('calls product code a source file wherever the repository keeps it', () => {
+    // A Go repository keeps its code under `cmd/`, `pkg/` and `internal/`; a
+    // Next.js repository under `app/` and `components/`. Calling those "no
+    // source file" would let a pull request with no test at all pass.
+    expect(classifyChangedFile('pkg/foo.go')).toBe('source');
+    expect(classifyChangedFile('cmd/main.go')).toBe('source');
+    expect(classifyChangedFile('internal/service.go')).toBe('source');
+    expect(classifyChangedFile('api/v1/handler.go')).toBe('source');
+    expect(classifyChangedFile('components/Button.tsx')).toBe('source');
+    expect(classifyChangedFile('server/index.ts')).toBe('source');
+    expect(classifyChangedFile('main.py')).toBe('source');
+  });
+
+  it('calls tooling and build machinery what they are', () => {
+    expect(classifyChangedFile('scripts/deploy.js')).toBe('ignored');
+    expect(classifyChangedFile('tools/lint.py')).toBe('ignored');
+    expect(classifyChangedFile('examples/demo.ts')).toBe('ignored');
+    expect(classifyChangedFile('fixtures/sample.ts')).toBe('ignored');
+    expect(classifyChangedFile('Dockerfile')).toBe('ignored');
+    expect(classifyChangedFile('Makefile')).toBe('ignored');
+    expect(classifyChangedFile('setup.py')).toBe('ignored');
+    expect(classifyChangedFile('webpack.config.js')).toBe('configuration');
+  });
+
+  it('calls a JVM test a test even when no directory of its path says so', () => {
+    expect(classifyChangedFile('src/integrationTest/java/com/example/FooTest.java')).toBe('test');
+    expect(classifyChangedFile('src/main/java/com/example/SummaryTest.java')).toBe('test');
+    expect(classifyChangedFile('src/main/java/com/example/SummarySpec.java')).toBe('test');
+    expect(classifyChangedFile('src/main/java/com/example/Summary.java')).toBe('source');
+  });
 });
 
 describe('corresponds', () => {
@@ -58,6 +89,13 @@ describe('corresponds', () => {
   it('does not match a test to a different source', () => {
     expect(corresponds('tests/pr-title.test.js', 'src/summary.js')).toBe(false);
     expect(corresponds('tests/summary.test.js', 'src/locales.js')).toBe(false);
+  });
+
+  it('does not count a support file as the test of a source file', () => {
+    // `tests/spec_helper.rb` supports the suite; it does not test
+    // `src/helper.ts`.
+    expect(corresponds('tests/spec_helper.rb', 'src/helper.ts')).toBe(false);
+    expect(corresponds('tests/summary.mock.js', 'src/summary.js')).toBe(false);
   });
 });
 
@@ -182,7 +220,9 @@ describe('evaluateTestEvidence', () => {
     expect(result.findings[0]?.blocking).toBe(false);
     expect(result.findings[0]?.changedFiles).toEqual(['src/summary.js']);
     expect(result.undetermined).toEqual(['src/summary.js']);
-    expect(result.uncoveredFiles).toEqual(['src/summary.js']);
+    // The coverage was never decided, so the file is not "uncovered": a
+    // caller that reads `uncoveredFiles` must not block on it.
+    expect(result.uncoveredFiles).toEqual([]);
   });
 
   it('does not report an unknown coverage as a pass', () => {
@@ -192,6 +232,7 @@ describe('evaluateTestEvidence', () => {
     });
 
     expect(result.outcome).not.toBe('pass');
+    expect(result.findings.some((finding) => finding.blocking)).toBe(false);
   });
 
   it('skips the check in a repository that has no tests at all', () => {
@@ -229,5 +270,49 @@ describe('evaluateTestEvidence', () => {
 
     expect(result.sourceFiles).toEqual([DEMO_SOURCE]);
     expect(result.findings).toHaveLength(1);
+  });
+
+  it('does not exempt a source file that lives outside the usual directories', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['pkg/foo.go'],
+      repositoryTestFiles: ['pkg/foo_test.go'],
+    });
+
+    expect(result.outcome).toBe('fail');
+    expect(result.sourceFiles).toEqual(['pkg/foo.go']);
+    expect(result.findings[0]?.kind).toBe('missing-test');
+    expect(result.findings[0]?.message).toContain('pkg/foo.go');
+  });
+
+  it('exempts a pull request that changes only test files', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: [DEMO_TEST],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings[0]?.kind).toBe('no-source-changes');
+    expect(result.sourceFiles).toEqual([]);
+  });
+
+  it('asks a source file at the root of the repository for a test too', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['summary.py'],
+      repositoryTestFiles: ['test_summary.py'],
+    });
+
+    expect(result.outcome).toBe('fail');
+    expect(result.sourceFiles).toEqual(['summary.py']);
+  });
+
+  it('does not claim that a file it does not look at changes no behaviour', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['Dockerfile'],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings[0]?.message).toContain('files that are not source code');
+    expect(result.findings[0]?.message).not.toContain('change no behaviour');
   });
 });
