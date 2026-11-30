@@ -8,10 +8,10 @@ Instructions for AI coding agents working in **Pranata** (*PR Context Engineerin
 
 **Pranata** is an Atlassian Forge app for Codegeist 2026 (*Apps for Software Teams*) that evaluates pull requests against Jira, Confluence, and Bitbucket context. It consists of four modules in a closed loop:
 
-- **Preflight**: developer self-check (acceptance criteria, test evidence, mixed intent) + blocking `bitbucket:mergeCheck`
-- **Tower**: reviewer risk-ordered reading guide, requirement-drift detection, and two-click Lead actions (*Approve & split the rest* / *Send back with fix plan*)
-- **Drift**: overlap rebase radar when `main` moves + stale-PR watchdog
-- **Blackbox**: post-merge ownership trail in `@forge/sql` + bug attribution card & one-click author assignment
+- **Check**: developer self-check (acceptance criteria, test evidence, mixed intent) + blocking `bitbucket:mergeCheck`
+- **Decide**: reviewer risk-ordered reading guide, requirement-drift detection, and two-click Lead actions (*Approve & split the rest* / *Send back with fix plan*)
+- **Watch**: overlap rebase radar when `main` moves + stale-PR watchdog
+- **Trace**: post-merge ownership trail in `@forge/sql` + bug attribution card & one-click author assignment
 
 Deadline: **22 December 2026, 12:00 pm PT**.
 
@@ -36,12 +36,12 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 8. **Pure deterministic core.** Keep `src/core/` free of `@forge/*` imports so unit tests run fast under `vitest`.
 9. **Graceful degradation.** Missing or disabled AI/TWG/Confluence/history must report `unknown` or `skipped` clearly—never silently pass and never crash.
 10. **No fabricated metrics.** Never include unmeasured latency or time-saved numbers.
-11. **Language.** Write repository code, comments, and tracked docs in English; follow Conventional Commits (`feat(preflight): ...`, `fix(tower): ...`, `chore: ...`, `docs: ...`).
+11. **Language.** Write repository code, comments, and tracked docs in English; follow Conventional Commits (`feat(check): ...`, `fix(decide): ...`, `chore: ...`, `docs: ...`).
 
 ## Code conventions
 
 - `src/core/` imports nothing from `@forge/*`. Pure functions over plain data; tested under `vitest` with no tunnel and no quota.
-- `src/modules/{preflight,tower,drift,blackbox}/` for orchestration. Decision gates live here; business rules belong in `src/core/`.
+- `src/modules/{check,decide,watch,trace}/` for orchestration. Decision gates live here; business rules belong in `src/core/`.
 - Every independent API call inside one handler goes in a single `Promise.all()`.
 - Repository UUIDs arrive from Bitbucket wrapped in `{}` and Forge storage rejects that form. Apply `unwrapUuid` at the boundary, once.
 

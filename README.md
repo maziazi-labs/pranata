@@ -6,20 +6,20 @@ Context-aware pull request clearance and post-merge ownership attribution built 
 
 Context for a pull request lives in **Jira** (tickets and acceptance criteria) and **Confluence** (architecture decisions), while code review happens in **Bitbucket**. **Pranata** bridges that gap across a four-stage loop:
 
-1. **Preflight** — Checks acceptance criteria alignment, test evidence, and mixed intent before review, blocking merges via `bitbucket:mergeCheck` when holding.
-2. **Tower** — Orders diffs by risk, surfaces requirement changes after PR creation, and supports two-click Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
-3. **Drift** — Detects file overlaps when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
-4. **Blackbox** — Records compact merge ownership in Forge SQL and helps attribute incoming bugs to the probable PR/author while feeding historical risk back into Preflight.
+1. **Check** — Checks acceptance criteria alignment, test evidence, and mixed intent before review, blocking merges via `bitbucket:mergeCheck` when holding.
+2. **Decide** — Orders diffs by risk, surfaces requirement changes after PR creation, and supports two-click Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
+3. **Watch** — Detects file overlaps when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
+4. **Trace** — Records compact merge ownership in Forge SQL and helps attribute incoming bugs to the probable PR/author while feeding historical risk back into Check.
 
 ```
-   Preflight ──► Tower ──► merge ──► Blackbox
+     Check ──► Decide ──► merge ──► Trace
        ▲                                 │
-       │          Drift                  │ bug arrives,
+       │          Watch                  │ bug arrives,
        └──────── (main moved) ◄──────────┘ attribution points
                                            at a module
 ```
 
-Blackbox feeds back into Preflight: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop.
+Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop.
 
 ### The AI Boundary
 
@@ -44,10 +44,10 @@ Most of Pranata is deterministic TypeScript in `src/core/`. `@forge/llm` is only
 src/
 ├── core/                  # Pure deterministic TypeScript (zero @forge/* imports)
 ├── modules/
-│   ├── preflight/         # Pre-flight check pipeline, PR panel/card, mergeCheck gate
-│   ├── tower/             # Risk-ordered reading guide, drift notice, two-click Lead modal
-│   ├── drift/             # Overlap rebase radar + stale-PR watchdog
-│   └── blackbox/          # Post-merge ownership index + bug attribution card
+│   ├── check/             # Developer self-check pipeline, PR panel/card, mergeCheck gate
+│   ├── decide/            # Risk-ordered reading guide, drift notice, two-click Lead modal
+│   ├── watch/             # Overlap rebase radar + stale-PR watchdog
+│   └── trace/             # Post-merge ownership index + bug attribution card
 └── index.ts               # Forge function entrypoints
 manifest.yml               # Atlassian Forge manifest
 ```
