@@ -61,8 +61,13 @@ export type MixedIntentFindingKind =
   | 'cross-module-spread'
   | 'intent-unknown';
 
-/** One thing this module found. */
-export type MixedIntentFinding = CoreFinding<MixedIntentFindingKind>;
+/**
+ * One thing this module found.
+ *
+ * The `blocking` flag is narrowed to `false` in the type, not only in the
+ * code that writes it: a heuristic flags, and a flag never stops a merge.
+ */
+export type MixedIntentFinding = CoreFinding<MixedIntentFindingKind> & { blocking: false };
 
 /**
  * What this module concluded about a pull request.

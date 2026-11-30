@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { isChangedFile, isCheckOutcome, isDegradation, isPrRef } from './guards';
+import {
+  isChangedFile,
+  isCheckFinding,
+  isCheckOutcome,
+  isCheckResult,
+  isCheckVerdict,
+  isDegradation,
+  isHeuristicOutcome,
+  isHeuristicResult,
+  isPrRef,
+} from './guards';
+
+const ROVO_UNAVAILABLE = "Couldn't check this one — Rovo isn't enabled on this site.";
 
 describe('isPrRef', () => {
   it('accepts a repository and a number', () => {
@@ -15,6 +27,14 @@ describe('isPrRef', () => {
 
   it('refuses an empty repository UUID', () => {
     expect(isPrRef({ repoUuid: '', prId: 42 })).toBe(false);
+  });
+
+  it('refuses a repository UUID that is still in braces', () => {
+    // Bitbucket hands the UUID over braced and the boundary unwraps it once;
+    // a braced UUID that reaches the domain was not unwrapped where it
+    // should have been, and Forge storage would reject it.
+    expect(isPrRef({ repoUuid: '{repo-uuid}', prId: 42 })).toBe(false);
+    expect(isPrRef({ repoUuid: '{repo-uuid', prId: 42 })).toBe(false);
   });
 
   it('refuses a pull request number that is not a positive whole number', () => {
@@ -84,11 +104,22 @@ describe('isCheckOutcome', () => {
   });
 });
 
+describe('isHeuristicOutcome', () => {
+  it('accepts the three outcomes of a heuristic', () => {
+    expect(isHeuristicOutcome('clean')).toBe(true);
+    expect(isHeuristicOutcome('flagged')).toBe(true);
+    expect(isHeuristicOutcome('unknown')).toBe(true);
+  });
+
+  it('refuses the outcomes of a deterministic check', () => {
+    expect(isHeuristicOutcome('pass')).toBe(false);
+    expect(isHeuristicOutcome('fail')).toBe(false);
+  });
+});
+
 describe('isDegradation', () => {
   it('accepts a status and a reason', () => {
-    expect(isDegradation({ status: 'unknown', reason: 'Rovo is not enabled on this site.' })).toBe(
-      true,
-    );
+    expect(isDegradation({ status: 'unknown', reason: ROVO_UNAVAILABLE })).toBe(true);
     expect(isDegradation({ status: 'skipped', reason: 'There is no Confluence on this site.' })).toBe(
       true,
     );
@@ -102,5 +133,122 @@ describe('isDegradation', () => {
 
   it('refuses a status that is not a degradation', () => {
     expect(isDegradation({ status: 'pass', reason: 'Everything passed.' })).toBe(false);
+  });
+});
+
+describe('isCheckFinding', () => {
+  it('accepts a finding that names what it is about', () => {
+    expect(
+      isCheckFinding({
+        kind: 'missing-test',
+        blocking: true,
+        changedFiles: ['src/summary.js'],
+        message: 'No test file changed alongside `src/summary.js`.',
+      }),
+    ).toBe(true);
+  });
+
+  it('accepts a finding that names its ticket', () => {
+    expect(
+      isCheckFinding({
+        kind: 'criterion-uncovered',
+        blocking: true,
+        changedFiles: [],
+        message: "Nothing in this diff addresses 'export respects the user's timezone'.",
+        issueKey: 'PROJ-114',
+      }),
+    ).toBe(true);
+  });
+
+  it('refuses a finding without a message or a kind', () => {
+    expect(
+      isCheckFinding({ kind: 'missing-test', blocking: true, changedFiles: [], message: '' }),
+    ).toBe(false);
+    expect(
+      isCheckFinding({ kind: '', blocking: true, changedFiles: [], message: 'Something.' }),
+    ).toBe(false);
+  });
+
+  it('refuses a finding whose changed files are not strings', () => {
+    expect(
+      isCheckFinding({ kind: 'missing-test', blocking: true, changedFiles: [42], message: 'x' }),
+    ).toBe(false);
+  });
+});
+
+describe('isCheckResult', () => {
+  it('accepts what a deterministic check concluded', () => {
+    expect(
+      isCheckResult({
+        check: 'test-evidence',
+        outcome: 'pass',
+        findings: [],
+        degraded: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('refuses a result without a name or with an outcome it does not know', () => {
+    expect(isCheckResult({ check: '', outcome: 'pass', findings: [], degraded: null })).toBe(false);
+    expect(
+      isCheckResult({ check: 'test-evidence', outcome: 'flagged', findings: [], degraded: null }),
+    ).toBe(false);
+  });
+
+  it('refuses a result whose degradation is not a degradation', () => {
+    expect(
+      isCheckResult({
+        check: 'test-evidence',
+        outcome: 'unknown',
+        findings: [],
+        degraded: { status: 'unknown' },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('isHeuristicResult', () => {
+  it('accepts what a heuristic concluded', () => {
+    expect(
+      isHeuristicResult({
+        heuristic: 'mixed-intent',
+        outcome: 'flagged',
+        findings: [],
+        degraded: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('refuses a heuristic result that answers in the vocabulary of a check', () => {
+    expect(
+      isHeuristicResult({
+        heuristic: 'mixed-intent',
+        outcome: 'fail',
+        findings: [],
+        degraded: null,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('isCheckVerdict', () => {
+  const verdict = {
+    pr: { repoUuid: 'repo-uuid', prId: 42 },
+    checks: [{ check: 'test-evidence', outcome: 'pass', findings: [], degraded: null }],
+    heuristics: [],
+  };
+
+  it('accepts a verdict', () => {
+    expect(isCheckVerdict(verdict)).toBe(true);
+  });
+
+  it('refuses a verdict without a pull request', () => {
+    expect(isCheckVerdict({ ...verdict, pr: undefined })).toBe(false);
+    expect(isCheckVerdict({ ...verdict, pr: { repoUuid: '{repo-uuid}', prId: 42 } })).toBe(false);
+  });
+
+  it('refuses a verdict whose contributors are broken', () => {
+    expect(isCheckVerdict({ ...verdict, checks: [{ check: 'test-evidence' }] })).toBe(false);
+    expect(isCheckVerdict({ ...verdict, heuristics: 'none' })).toBe(false);
   });
 });

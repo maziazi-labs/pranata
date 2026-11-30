@@ -23,8 +23,14 @@ export type PullRequestStatus = (typeof PULL_REQUEST_STATUSES)[number];
  * `pass` and `fail` are answers; `unknown` is "could not tell"; `skipped` is
  * "did not apply". The last two are not passes: they say that the check did
  * not happen, and they never block a merge.
+ *
+ * The list is written down once, like the pull request states, so that the
+ * guards that check an outcome cannot drift away from the type.
  */
-export type CheckOutcome = 'pass' | 'fail' | 'unknown' | 'skipped';
+export const CHECK_OUTCOMES = ['pass', 'fail', 'unknown', 'skipped'] as const;
+
+/** What a deterministic check concluded. */
+export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
 
 /**
  * The outcome of a heuristic.
@@ -33,7 +39,10 @@ export type CheckOutcome = 'pass' | 'fail' | 'unknown' | 'skipped';
  * "this may stop a merge". It says `flagged`, and every finding it produces
  * carries `blocking: false`.
  */
-export type HeuristicOutcome = 'clean' | 'flagged' | 'unknown';
+export const HEURISTIC_OUTCOMES = ['clean', 'flagged', 'unknown'] as const;
+
+/** What a heuristic concluded, in its own vocabulary. */
+export type HeuristicOutcome = (typeof HEURISTIC_OUTCOMES)[number];
 
 /**
  * What a changed path is, as far as the deterministic rules are concerned.
@@ -42,21 +51,31 @@ export type HeuristicOutcome = 'clean' | 'flagged' | 'unknown';
  * that the checks classify is a domain fact rather than a detail of one
  * check.
  */
-export type ChangedFileKind =
-  | 'source'
-  | 'test'
-  | 'documentation'
-  | 'configuration'
-  | 'asset'
-  | 'ignored';
+export const CHANGED_FILE_KINDS = [
+  'source',
+  'test',
+  'documentation',
+  'configuration',
+  'asset',
+  'ignored',
+] as const;
+
+/** What a changed path is, as far as the deterministic rules are concerned. */
+export type ChangedFileKind = (typeof CHANGED_FILE_KINDS)[number];
 
 /**
  * What happened to a changed file.
  *
- * The first four are the statuses the platform's diffstat documents. The
- * fifth is what the app says when the platform reported a status it does not
- * document: the file is still a changed file, and dropping it because its
- * status was new would lose it from the check for no reason.
+ * The first four are the statuses this app understands. The fifth is what
+ * the app says when the platform reported a status it does not know: the
+ * file is still a changed file, and dropping it because its status was new
+ * would lose it from the check for no reason.
+ *
+ * The platform's diffstat was measured on the dev site on 2026-11-30: each
+ * entry carries a `status`, the two line counts and an `old` and a `new`
+ * path. The values it uses for `status` are not written down anywhere we
+ * can check, which is why the last word here is `unknown` rather than a
+ * guess.
  */
 export const CHANGED_FILE_STATUSES = [
   'added',
@@ -72,12 +91,12 @@ export type ChangedFileStatus = (typeof CHANGED_FILE_STATUSES)[number];
 /**
  * One file a pull request changed.
  *
- * The shape is what the platform's diffstat gives: the path, what happened
- * to it, and how many lines moved. For a removed file the path is the **old**
- * path, because a removed file has no new one.
+ * The path is the file's **new** path, or its **old** path when the file was
+ * removed — a removed file has no new one. The line counts are the ones the
+ * platform's diffstat reports for that file.
  *
  * This is the domain contract, not the wire shape: the boundary turns the
- * paginated diffstat into these, and everything above the boundary works
+ * platform's diffstat into these, and everything above the boundary works
  * with them.
  */
 export interface ChangedFile {
@@ -95,7 +114,9 @@ export interface ChangedFile {
  * A pull request, as the domain refers to it: a repository and a number.
  *
  * The repository UUID is **unwrapped** — no braces — because Forge storage
- * rejects the braced form, and the boundary unwraps it once.
+ * rejects the braced form, and the boundary unwraps it once. `isPrRef()`
+ * refuses the braced form, so a value that reached the domain without being
+ * unwrapped is caught rather than used to build a key.
  */
 export interface PrRef {
   /** The UUID of the repository the pull request belongs to, unwrapped. */
@@ -112,13 +133,18 @@ export interface PrRef {
  * apply — there is no Confluence on this site, so there is nothing to drift
  * from. Neither is a pass, and neither blocks a merge.
  */
-export type DegradedStatus = 'unknown' | 'skipped';
+export const DEGRADED_STATUSES = ['unknown', 'skipped'] as const;
+
+/** Why a check could not give a full answer. */
+export type DegradedStatus = (typeof DEGRADED_STATUSES)[number];
 
 /**
  * A check that could not answer, and why.
  *
- * `reason` is the sentence a person reads: "Rovo isn't enabled on this
- * site". A degradation without a reason is a stack trace in a panel.
+ * `reason` is the sentence a person reads, and it is the sentence fixed in
+ * the naming document: "Couldn't check this one — Rovo isn't enabled on this
+ * site." A degradation without a reason is a stack trace in a panel, so
+ * `isDegradation()` refuses one.
  */
 export interface Degradation {
   /** Whether the check could not be performed or did not apply. */
@@ -161,28 +187,46 @@ export interface CheckFinding<Kind extends string = string> extends CoreFinding<
 }
 
 /**
+ * One thing a heuristic found.
+ *
+ * The `blocking` flag is narrowed to `false` in the type, not only in the
+ * code that writes it: a heuristic flags, and a flag never stops a merge.
+ * The two vocabularies are separate on purpose.
+ */
+export interface HeuristicFinding<Kind extends string = string> extends CheckFinding<Kind> {
+  /** A heuristic never stops a merge. */
+  blocking: false;
+}
+
+/**
  * What a contributor to the check found, and what it could not answer.
  *
  * Both kinds of contributor produce findings and both can degrade, so the
  * two share this shape and differ only in the word they answer with.
  */
-export interface Contribution {
+export interface Contribution<F extends CoreFinding = CheckFinding> {
   /** The findings it produced, in the order it produced them. */
-  findings: CheckFinding[];
-  /** Set when it could not give a full answer. */
+  findings: F[];
+  /**
+   * Set when it could not give a full answer.
+   *
+   * The **state** of the degradation is the outcome itself (`unknown` or
+   * `skipped`); this field carries the reason for it. A result whose outcome
+   * is `pass` and which carries a degradation has not answered, and the
+   * degradation is read before the outcome in that case.
+   */
   degraded: Degradation | null;
 }
 
 /**
  * What one deterministic check concluded about a pull request.
  *
- * The invariant a caller can rely on: a result that is degraded has an
- * outcome equal to its degradation's status, and a result that is not
- * degraded has an outcome of `pass` or `fail`. `verdictOutcome()` reads the
- * degradation first, so a result that says `pass` and carries a degradation
- * cannot reach a verdict as a pass.
+ * The invariant a caller can rely on: a result that did not answer has an
+ * outcome of `unknown` or `skipped`, and a result that answered has an
+ * outcome of `pass` or `fail`. A failure is never softened — not by a
+ * degradation attached to the same result, and not by anything else.
  */
-export interface CheckResult extends Contribution {
+export interface CheckResult extends Contribution<CheckFinding> {
   /** The name of the check that ran, for example `test-evidence`. */
   check: string;
   /** What the check concluded. */
@@ -195,7 +239,7 @@ export interface CheckResult extends Contribution {
  * Its findings never block a merge: a heuristic flags, and only a
  * deterministic check fails.
  */
-export interface HeuristicResult extends Contribution {
+export interface HeuristicResult extends Contribution<HeuristicFinding> {
   /** The name of the heuristic that ran, for example `mixed-intent`. */
   heuristic: string;
   /** What the heuristic concluded, in its own vocabulary. */

@@ -11,11 +11,15 @@ import type {
   CheckFinding,
   CheckResult,
   CheckVerdict,
+  HeuristicFinding,
   HeuristicResult,
   PrRef,
 } from './types';
 
 const PR: PrRef = { repoUuid: 'repo-uuid', prId: 42 };
+
+/** The sentence the naming document fixes for an unavailable check. */
+const ROVO_UNAVAILABLE = "Couldn't check this one — Rovo isn't enabled on this site.";
 
 function finding(overrides: Partial<CheckFinding> = {}): CheckFinding {
   return {
@@ -23,6 +27,17 @@ function finding(overrides: Partial<CheckFinding> = {}): CheckFinding {
     blocking: true,
     changedFiles: ['src/summary.js'],
     message: 'No test file changed alongside `src/summary.js`.',
+    ...overrides,
+  };
+}
+
+/** A heuristic finding can never be blocking — the type says so. */
+function heuristicFinding(overrides: Partial<HeuristicFinding> = {}): HeuristicFinding {
+  return {
+    kind: 'mixed-intent-title',
+    blocking: false,
+    changedFiles: [],
+    message: 'This PR looks like a bugfix *and* a refactor.',
     ...overrides,
   };
 }
@@ -61,12 +76,13 @@ describe('effectiveCheckOutcome', () => {
     expect(effectiveCheckOutcome(check({ outcome: 'pass' }))).toBe('pass');
     expect(effectiveCheckOutcome(check({ outcome: 'fail' }))).toBe('fail');
     expect(effectiveCheckOutcome(check({ outcome: 'skipped' }))).toBe('skipped');
+    expect(effectiveCheckOutcome(check({ outcome: 'unknown' }))).toBe('unknown');
   });
 
-  it('reads the degradation before the stored outcome', () => {
+  it('reads the degradation when the result says pass and carries one', () => {
     const degraded = check({
       outcome: 'pass',
-      degraded: { status: 'unknown', reason: 'Rovo is not enabled on this site.' },
+      degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE },
     });
     expect(effectiveCheckOutcome(degraded)).toBe('unknown');
   });
@@ -91,7 +107,7 @@ describe('effectiveHeuristicOutcome', () => {
     expect(effectiveHeuristicOutcome(heuristic({ outcome: 'unknown' }))).toBe('unknown');
   });
 
-  it('reads the degradation before the stored outcome', () => {
+  it('reads the degradation when the heuristic says it is clean and carries one', () => {
     const degraded = heuristic({
       outcome: 'clean',
       degraded: { status: 'unknown', reason: 'The commit titles could not be read.' },
@@ -114,10 +130,7 @@ describe('verdictOutcome', () => {
     const mixed = verdict({
       checks: [
         check({ outcome: 'fail', findings: [finding()] }),
-        check({
-          outcome: 'unknown',
-          degraded: { status: 'unknown', reason: 'Rovo is not enabled on this site.' },
-        }),
+        check({ outcome: 'unknown', degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE } }),
       ],
     });
     expect(verdictOutcome(mixed)).toBe('fail');
@@ -127,10 +140,7 @@ describe('verdictOutcome', () => {
     const unknown = verdict({
       checks: [
         check(),
-        check({
-          outcome: 'unknown',
-          degraded: { status: 'unknown', reason: 'Rovo is not enabled on this site.' },
-        }),
+        check({ outcome: 'unknown', degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE } }),
       ],
     });
     expect(verdictOutcome(unknown)).toBe('unknown');
@@ -144,7 +154,7 @@ describe('verdictOutcome', () => {
   it('is skipped when every check did not apply', () => {
     const skipped = verdict({
       checks: [
-        check({ outcome: 'skipped', degraded: { status: 'skipped', reason: 'No Confluence.' } }),
+        check({ outcome: 'skipped', degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' } }),
       ],
     });
     expect(verdictOutcome(skipped)).toBe('skipped');
@@ -154,7 +164,7 @@ describe('verdictOutcome', () => {
     const mixed = verdict({
       checks: [
         check(),
-        check({ outcome: 'skipped', degraded: { status: 'skipped', reason: 'No Confluence.' } }),
+        check({ outcome: 'skipped', degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' } }),
       ],
     });
     expect(verdictOutcome(mixed)).toBe('pass');
@@ -167,12 +177,7 @@ describe('verdictOutcome', () => {
 
   it('is unknown rather than a pass when a check that says pass is degraded', () => {
     const degraded = verdict({
-      checks: [
-        check({
-          outcome: 'pass',
-          degraded: { status: 'unknown', reason: 'Rovo is not enabled on this site.' },
-        }),
-      ],
+      checks: [check({ outcome: 'pass', degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE } })],
     });
     expect(verdictOutcome(degraded)).toBe('unknown');
   });
@@ -182,7 +187,7 @@ describe('verdictFindings', () => {
   it('lists the findings of the checks first and the heuristics last', () => {
     const subject = verdict({
       checks: [check({ findings: [finding({ kind: 'missing-test' })] })],
-      heuristics: [heuristic({ findings: [finding({ kind: 'mixed-intent-title', blocking: false })] })],
+      heuristics: [heuristic({ findings: [heuristicFinding({ kind: 'mixed-intent-title' })] })],
     });
     expect(verdictFindings(subject).map((entry) => entry.kind)).toEqual([
       'missing-test',
@@ -198,12 +203,7 @@ describe('verdictFindings', () => {
 describe('verdictDegradations', () => {
   it('lists the degradations of every contributor in order', () => {
     const subject = verdict({
-      checks: [
-        check({
-          outcome: 'unknown',
-          degraded: { status: 'unknown', reason: 'Rovo is not enabled on this site.' },
-        }),
-      ],
+      checks: [check({ outcome: 'unknown', degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE } })],
       heuristics: [
         heuristic({
           outcome: 'unknown',
@@ -212,7 +212,7 @@ describe('verdictDegradations', () => {
       ],
     });
     expect(verdictDegradations(subject).map((entry) => entry.reason)).toEqual([
-      'Rovo is not enabled on this site.',
+      ROVO_UNAVAILABLE,
       'The commit titles could not be read.',
     ]);
   });
@@ -237,19 +237,14 @@ describe('verdictBlocks', () => {
 
   it('does not hold the pull request when a check could not answer', () => {
     const subject = verdict({
-      checks: [
-        check({
-          outcome: 'unknown',
-          degraded: { status: 'unknown', reason: 'Rovo is not enabled on this site.' },
-        }),
-      ],
+      checks: [check({ outcome: 'unknown', degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE } })],
     });
     expect(verdictBlocks(subject)).toBe(false);
   });
 
   it('does not hold the pull request when a heuristic flagged', () => {
     const subject = verdict({
-      heuristics: [heuristic({ outcome: 'flagged', findings: [finding({ blocking: false })] })],
+      heuristics: [heuristic({ outcome: 'flagged', findings: [heuristicFinding()] })],
     });
     expect(verdictBlocks(subject)).toBe(false);
   });
