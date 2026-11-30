@@ -6,21 +6,27 @@ import {
   CACHE_TTL_MS,
   claimLlmRun,
   cleanupPullRequest,
+  completeLlmRun,
   DEFAULT_LLM_COOLDOWN_MS,
   eventScope,
   guideCacheKey,
   KvsStoreError,
+  MAX_ASSIGNEE_BYTES,
+  MAX_FAILURE_BYTES,
+  MAX_PATH_BYTES,
   MAX_PR_FILES,
   MAX_STATE_FAILURES,
+  MIN_CLAIM_HOLD_MS,
   normalizePrId,
   OPEN_PR_TTL_DAYS,
   openPrKey,
+  prClaimKey,
   prFilesKey,
   prLastLlmRunAtKey,
   prStateKey,
   readAuditCache,
   readGuideCache,
-  readLastLlmRunAt,
+  readLastLlmRun,
   readOpenPrIndex,
   readPrFiles,
   readPrState,
@@ -42,8 +48,10 @@ import {
  * The store is a map, and the counters say how often the module wrote, read
  * or deleted, so a test can prove that a read path writes nothing. The
  * stand-in keeps the contract of the real SDK: `WhereConditions.beginsWith`
- * hands over `{ condition, values }`, a missing key reads as `undefined`, and
- * a write with the "fail if the key is there" policy fails when it is.
+ * hands over `{ condition, values }`, a missing key reads as `undefined`, the
+ * cursor is an opaque token rather than a number, and a write with the "fail
+ * if the key is there" policy fails when it is — unless the install ignores
+ * the option, which the real platform may do.
  */
 const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
@@ -53,6 +61,9 @@ const fake = vi.hoisted(() => {
     failQuery: false,
     failGet: false,
     failDelete: false,
+    ignoreFailIfExists: false,
+    loseNextSetResponse: false,
+    vanishOnGet: false,
   };
   const setOptions = new Map<string, { ttl?: { value: number; unit: string }; keyPolicy?: string }>();
 
@@ -61,6 +72,10 @@ const fake = vi.hoisted(() => {
       counters.reads += 1;
       if (switches.failGet) {
         throw new Error('the store cannot be reached');
+      }
+      if (switches.vanishOnGet) {
+        store.delete(key);
+        return undefined;
       }
       return store.get(key) as T | undefined;
     },
@@ -72,12 +87,20 @@ const fake = vi.hoisted(() => {
       if (options?.ttl !== undefined && switches.failTtl) {
         throw new Error('this install refuses the expiry option');
       }
-      if (options?.keyPolicy === 'FAIL_IF_EXISTS' && store.has(key)) {
+      if (
+        options?.keyPolicy === 'FAIL_IF_EXISTS' &&
+        store.has(key) &&
+        !switches.ignoreFailIfExists
+      ) {
         throw new Error('the key is already there');
       }
       counters.writes += 1;
       store.set(key, value);
       setOptions.set(key, options ?? {});
+      if (switches.loseNextSetResponse) {
+        switches.loseNextSetResponse = false;
+        throw new Error('the response was lost on the way back');
+      }
     },
     async delete(key: string): Promise<void> {
       if (switches.failDelete) {
@@ -89,7 +112,7 @@ const fake = vi.hoisted(() => {
     query() {
       const builder = {
         prefix: '',
-        offset: 0,
+        token: '',
         size: Number.MAX_SAFE_INTEGER,
         where(_property: 'key', clause: { condition: string; values: readonly string[] }) {
           builder.prefix = clause.values[0] ?? '';
@@ -100,7 +123,7 @@ const fake = vi.hoisted(() => {
           return builder;
         },
         cursor(cursor: string) {
-          builder.offset = Number(cursor);
+          builder.token = cursor;
           return builder;
         },
         async getMany<T>() {
@@ -111,10 +134,11 @@ const fake = vi.hoisted(() => {
           const matching = [...store.entries()]
             .filter(([key]) => key.startsWith(builder.prefix))
             .map(([key, value]) => ({ key, value: value as T }));
-          const page = matching.slice(builder.offset, builder.offset + builder.size);
-          const next = builder.offset + builder.size;
+          const offset = builder.token === '' ? 0 : Number(builder.token.slice('page:'.length));
+          const page = matching.slice(offset, offset + builder.size);
+          const next = offset + builder.size;
           return next < matching.length
-            ? { results: page, nextCursor: String(next) }
+            ? { results: page, nextCursor: `page:${next}` }
             : { results: page };
         },
       };
@@ -176,6 +200,9 @@ beforeEach(() => {
   fake.switches.failQuery = false;
   fake.switches.failGet = false;
   fake.switches.failDelete = false;
+  fake.switches.ignoreFailIfExists = false;
+  fake.switches.loseNextSetResponse = false;
+  fake.switches.vanishOnGet = false;
 });
 
 describe('kvsStore — keys', () => {
@@ -183,6 +210,7 @@ describe('kvsStore — keys', () => {
     expect(prStateKey(REPO, 7)).toBe(`pr:${BARE_REPO}:7:state`);
     expect(prFilesKey(REPO, 7)).toBe(`pr:${BARE_REPO}:7:files`);
     expect(prLastLlmRunAtKey(REPO, 7)).toBe(`pr:${BARE_REPO}:7:lastLlmRunAt`);
+    expect(prClaimKey(REPO, 7)).toBe(`pr:${BARE_REPO}:7:claim`);
     expect(openPrKey(REPO, 7)).toBe(`openpr:${BARE_REPO}:7`);
   });
 
@@ -205,6 +233,13 @@ describe('kvsStore — keys', () => {
   it('keys the audit cache by the diff and the context', () => {
     expect(auditCacheKey('diff', 'ctx')).toBe('audit:diff:ctx');
     expect(guideCacheKey('diff')).toBe('guide:diff');
+  });
+
+  it('takes the audit and guide keys from the deterministic core', async () => {
+    const { auditKey, guideKey } = await import('../core');
+
+    expect(auditCacheKey('diff', 'ctx')).toBe(auditKey('diff', 'ctx'));
+    expect(guideCacheKey('diff')).toBe(guideKey('diff'));
   });
 });
 
@@ -290,12 +325,68 @@ describe('kvsStore — the state of a pull request', () => {
     expect(stored.state.failures).toEqual(['line one\nline two …']);
   });
 
+  it('cuts a finding that is too long and says that it did', async () => {
+    const written = await savePrState(
+      eventScope(EVENT),
+      REPO,
+      7,
+      state({ failures: ['x'.repeat(MAX_FAILURE_BYTES + 500)] }),
+    );
+
+    expect(written.truncatedValues).toBe(1);
+    const stored = await readPrState(REPO, 7);
+    expect(stored.kind).toBe('found');
+    if (stored.kind !== 'found') return;
+    expect(stored.state.failures[0]?.length).toBe(MAX_FAILURE_BYTES);
+  });
+
+  it('cuts an assignee hint that is too long and says that it did', async () => {
+    const written = await savePrState(
+      eventScope(EVENT),
+      REPO,
+      7,
+      state({ assigneeHint: 'y'.repeat(MAX_ASSIGNEE_BYTES + 10) }),
+    );
+
+    expect(written.truncatedValues).toBe(1);
+    const stored = await readPrState(REPO, 7);
+    expect(stored.kind).toBe('found');
+    if (stored.kind !== 'found') return;
+    expect(stored.state.assigneeHint?.length).toBe(MAX_ASSIGNEE_BYTES);
+  });
+
+  it('refuses a status this app does not know', async () => {
+    await expect(
+      savePrState(eventScope(EVENT), REPO, 7, state({ status: 'NEEDS_FIXES' as never })),
+    ).rejects.toThrow(KvsStoreError);
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('refuses a finding that is not text', async () => {
+    await expect(
+      savePrState(eventScope(EVENT), REPO, 7, state({ failures: [7 as never] })),
+    ).rejects.toThrow(KvsStoreError);
+  });
+
+  it('says so when the store refuses the value', async () => {
+    const refusingSet = vi
+      .spyOn(fake.kvs, 'set')
+      .mockRejectedValue(new Error('the store refuses the value'));
+
+    await expect(savePrState(eventScope(EVENT), REPO, 7, state())).rejects.toThrow(
+      /refuses the value/,
+    );
+
+    refusingSet.mockRestore();
+  });
+
   it('keeps the changed paths and replaces them whole', async () => {
     await savePrFiles(eventScope(EVENT), REPO, 7, ['src/a.ts', 'src/b.ts']);
-    expect(await readPrFiles(REPO, 7)).toEqual(['src/a.ts', 'src/b.ts']);
+    const first = await readPrFiles(REPO, 7);
+    expect(first).toEqual({ kind: 'found', files: ['src/a.ts', 'src/b.ts'] });
 
     await savePrFiles(eventScope(EVENT), REPO, 7, ['src/c.ts']);
-    expect(await readPrFiles(REPO, 7)).toEqual(['src/c.ts']);
+    expect(await readPrFiles(REPO, 7)).toEqual({ kind: 'found', files: ['src/c.ts'] });
   });
 
   it('does not write the same list of paths twice', async () => {
@@ -314,18 +405,59 @@ describe('kvsStore — the state of a pull request', () => {
     const written = await savePrFiles(eventScope(EVENT), REPO, 7, files);
 
     expect(written.droppedPaths).toBe(25);
-    expect(await readPrFiles(REPO, 7)).toHaveLength(MAX_PR_FILES);
+    const stored = await readPrFiles(REPO, 7);
+    expect(stored.kind).toBe('found');
+    if (stored.kind !== 'found') return;
+    expect(stored.files).toHaveLength(MAX_PR_FILES);
+  });
+
+  it('counts an entry that was not a path apart from a path the cap dropped', async () => {
+    const written = await savePrFiles(eventScope(EVENT), REPO, 7, ['src/a.ts', 5 as never]);
+
+    expect(written.rejectedPaths).toBe(1);
+    expect(written.droppedPaths).toBe(0);
+  });
+
+  it('cuts a path that is too long and says that it did', async () => {
+    const written = await savePrFiles(eventScope(EVENT), REPO, 7, [
+      `${'z'.repeat(MAX_PATH_BYTES + 10)}.ts`,
+    ]);
+
+    expect(written.truncatedPaths).toBe(1);
+    const stored = await readPrFiles(REPO, 7);
+    expect(stored.kind).toBe('found');
+    if (stored.kind !== 'found') return;
+    expect(stored.files[0]?.length).toBe(MAX_PATH_BYTES);
   });
 
   it('reads nothing as nothing', async () => {
     expect(await readPrState(REPO, 7)).toEqual({ kind: 'missing' });
-    expect(await readPrFiles(REPO, 7)).toEqual([]);
+    expect(await readPrFiles(REPO, 7)).toEqual({ kind: 'missing' });
   });
 
   it('says so when the state cannot be read', async () => {
     fake.store.set(prStateKey(REPO, 7), { status: 'NOT_A_STATE' });
 
     const stored = await readPrState(REPO, 7);
+    expect(stored.kind).toBe('unreadable');
+  });
+
+  it('says so when the findings of a stored state are not a list', async () => {
+    fake.store.set(prStateKey(REPO, 7), {
+      status: 'NEEDS_FIX',
+      commitSha: 'a',
+      decidedAt: 'x',
+      failures: 'boom',
+    });
+
+    const stored = await readPrState(REPO, 7);
+    expect(stored.kind).toBe('unreadable');
+  });
+
+  it('says so when the changed paths cannot be read', async () => {
+    fake.store.set(prFilesKey(REPO, 7), { nope: 1 });
+
+    const stored = await readPrFiles(REPO, 7);
     expect(stored.kind).toBe('unreadable');
   });
 
@@ -336,6 +468,12 @@ describe('kvsStore — the state of a pull request', () => {
     expect(stored.kind).toBe('unavailable');
     if (stored.kind !== 'unavailable') return;
     expect(stored.reason).toContain('cannot be reached');
+  });
+
+  it('says so when the changed paths cannot be reached', async () => {
+    fake.switches.failGet = true;
+
+    expect((await readPrFiles(REPO, 7)).kind).toBe('unavailable');
   });
 });
 
@@ -350,6 +488,9 @@ describe('kvsStore — the scopes that allow a write', () => {
     );
     await expect(
       claimLlmRun(forgedEvent, { repoUuid: REPO, prId: 7 }),
+    ).rejects.toBeInstanceOf(KvsStoreError);
+    await expect(
+      completeLlmRun(forgedEvent, REPO, 7),
     ).rejects.toBeInstanceOf(KvsStoreError);
     await expect(
       writeAuditCache(forgedEvent, 'diff', 'ctx', { verdict: 'hold' }),
@@ -368,6 +509,25 @@ describe('kvsStore — the scopes that allow a write', () => {
     );
     expect(() => eventScope({ ...EVENT, eventType: 'something.else' })).toThrow(KvsStoreError);
     expect(() => eventScope(undefined)).toThrow(KvsStoreError);
+  });
+
+  it('refuses an event scope for an event that is not about a pull request', () => {
+    const repositoryEvent = {
+      eventType: 'avi:bitbucket:updated:repository',
+      repository: { uuid: REPO },
+      pullrequest: { id: 7 },
+    };
+
+    expect(() => eventScope(repositoryEvent)).toThrow(KvsStoreError);
+  });
+
+  it('refuses an event scope for an event without a pull request', () => {
+    const branchEvent = {
+      eventType: 'avi:bitbucket:created:pullrequest',
+      repository: { uuid: REPO },
+    };
+
+    expect(() => eventScope(branchEvent)).toThrow(KvsStoreError);
   });
 
   it('refuses an event scope for the payload of a merge check', () => {
@@ -397,6 +557,18 @@ describe('kvsStore — the scopes that allow a write', () => {
     expect(actionScope({ payload: { actionVerb: 'GET' } }).kind).toBe('action');
   });
 
+  it('says in plain words what a screen that cannot write may do', () => {
+    let message = '';
+    try {
+      actionScope({ payload: {} });
+    } catch (error) {
+      message = error instanceof Error ? error.message : '';
+    }
+
+    expect(message).toContain('can only read');
+    expect(message).not.toContain('actionId');
+  });
+
   it('lets a person asking write the state and the caches', async () => {
     const scope = actionScope(ACTION);
 
@@ -424,6 +596,7 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.allowed).toBe(true);
     expect(claim.reason).toBe('claimed');
     expect(claim.lastRunAt).toBe(1_000);
+    expect(claim.lastRunState).toBe('none');
   });
 
   it('holds the model back while the cooldown lasts', async () => {
@@ -456,7 +629,7 @@ describe('kvsStore — the burst debounce', () => {
 
     expect(claim.allowed).toBe(false);
     expect(claim.reason).toBe('held');
-    expect(claim.retryAfterMs).toBeLessThanOrEqual(DEFAULT_LLM_COOLDOWN_MS);
+    expect(claim.retryAfterMs).toBeGreaterThan(DEFAULT_LLM_COOLDOWN_MS);
   });
 
   it('lets a manual run past the cooldown', async () => {
@@ -496,39 +669,55 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.retryAfterMs).toBe(9_000);
   });
 
-  it('does not hold the model back when there is no cooldown', async () => {
-    await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
-
-    const claim = await claimLlmRun(eventScope(EVENT), {
-      repoUuid: REPO,
-      prId: 7,
-      now: 1_001,
-      cooldownMs: 0,
-    });
-
-    expect(claim.allowed).toBe(true);
-  });
-
   it('remembers when the model last ran', async () => {
     await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
 
-    expect(await readLastLlmRunAt(REPO, 7)).toBe(1_000);
+    const last = await readLastLlmRun(REPO, 7);
+    expect(last.kind).toBe('found');
+    if (last.kind !== 'found') return;
+    expect(last.run.at).toBe(1_000);
   });
 
-  it('refuses to answer the same commit and the same context twice', async () => {
+  it('says so when the last-run record cannot be read', async () => {
+    fake.store.set(prLastLlmRunAtKey(REPO, 7), { id: 'x', at: 'yesterday' });
+
+    const last = await readLastLlmRun(REPO, 7);
+    expect(last.kind).toBe('unreadable');
+  });
+
+  it('says that the last run could not be read when it claims a run', async () => {
+    fake.store.set(prLastLlmRunAtKey(REPO, 7), { id: 'x', at: 'yesterday' });
+
+    const claim = await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
+
+    expect(claim.lastRunState).toBe('unreadable');
+    expect(claim.allowed).toBe(true);
+  });
+
+  it('says so when the store cannot be reached', async () => {
+    fake.switches.failGet = true;
+
+    const claim = await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
+
+    expect(claim.allowed).toBe(false);
+    expect(claim.reason).toBe('unavailable');
+  });
+
+  it('refuses to answer the same diff and the same context twice', async () => {
     await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
       now: 1_000,
-      commitSha: 'abc123',
+      diffHash: 'diff-1',
       contextDigest: 'ctx-1',
     });
+    await writeAuditCache(eventScope(EVENT), 'diff-1', 'ctx-1', { verdict: 'hold' }, 1_000);
 
     const claim = await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
       now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
-      commitSha: 'abc123',
+      diffHash: 'diff-1',
       contextDigest: 'ctx-1',
     });
 
@@ -537,12 +726,12 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.retryAfterMs).toBe(0);
   });
 
-  it('answers a changed context for the same commit', async () => {
+  it('answers again when the answer it had is not in the cache', async () => {
     await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
       now: 1_000,
-      commitSha: 'abc123',
+      diffHash: 'diff-1',
       contextDigest: 'ctx-1',
     });
 
@@ -550,7 +739,50 @@ describe('kvsStore — the burst debounce', () => {
       repoUuid: REPO,
       prId: 7,
       now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
-      commitSha: 'abc123',
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+
+    expect(claim.allowed).toBe(true);
+    expect(claim.reason).toBe('claimed');
+  });
+
+  it('does not read a lost answer as an answer', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+    fake.store.set(auditCacheKey('diff-1', 'ctx-1'), { verdict: 'hold' });
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+
+    expect(claim.allowed).toBe(true);
+  });
+
+  it('answers a changed context for the same diff', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+    await writeAuditCache(eventScope(EVENT), 'diff-1', 'ctx-1', { verdict: 'hold' }, 1_000);
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      diffHash: 'diff-1',
       contextDigest: 'ctx-2',
     });
 
@@ -558,12 +790,34 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.reason).toBe('claimed');
   });
 
-  it('holds a new commit back while the cooldown lasts, and says which commit it covered', async () => {
+  it('answers a new diff for the same context', async () => {
     await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
       now: 1_000,
-      commitSha: 'abc123',
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+    await writeAuditCache(eventScope(EVENT), 'diff-1', 'ctx-1', { verdict: 'hold' }, 1_000);
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      diffHash: 'diff-2',
+      contextDigest: 'ctx-1',
+    });
+
+    expect(claim.allowed).toBe(true);
+    expect(claim.reason).toBe('claimed');
+  });
+
+  it('holds a new diff back while the cooldown lasts, and says what it covered', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      diffHash: 'diff-1',
       contextDigest: 'ctx-1',
     });
 
@@ -571,56 +825,131 @@ describe('kvsStore — the burst debounce', () => {
       repoUuid: REPO,
       prId: 7,
       now: 2_000,
-      commitSha: 'def456',
+      diffHash: 'diff-2',
       contextDigest: 'ctx-1',
     });
 
     expect(claim.allowed).toBe(false);
     expect(claim.reason).toBe('held');
-    expect(claim.lastRunCommitSha).toBe('abc123');
+    expect(claim.lastRunDiffHash).toBe('diff-1');
     expect(claim.lastRunContextDigest).toBe('ctx-1');
   });
 
-  it('answers a new commit once the cooldown has passed', async () => {
+  it('lets only one of two claims at the same instant win', async () => {
+    const first = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+    const second = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+
+    expect(first.allowed).toBe(true);
+    expect(second.allowed).toBe(false);
+    expect(second.reason).toBe('held');
+    expect(second.retryAfterMs).toBe(MIN_CLAIM_HOLD_MS);
+  });
+
+  it('takes the claim with the policy that fails when the key is there', async () => {
+    await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
+
+    expect(fake.setOptions.get(prClaimKey(REPO, 7))?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('holds a claim that is still warm', async () => {
     await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
       now: 1_000,
-      commitSha: 'abc123',
-      contextDigest: 'ctx-1',
+      cooldownMs: 0,
     });
 
     const claim = await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
-      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
-      commitSha: 'def456',
-      contextDigest: 'ctx-1',
+      now: 1_000 + MIN_CLAIM_HOLD_MS - 1,
+      cooldownMs: 0,
+    });
+
+    expect(claim.allowed).toBe(false);
+    expect(claim.reason).toBe('held');
+  });
+
+  it('takes over a claim that has gone cold', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + MIN_CLAIM_HOLD_MS + 1,
+      cooldownMs: 0,
     });
 
     expect(claim.allowed).toBe(true);
     expect(claim.reason).toBe('claimed');
-    expect(claim.lastRunCommitSha).toBe('def456');
   });
 
-  it('answers again when the answer it had is too old to be in the cache', async () => {
-    await claimLlmRun(eventScope(EVENT), {
-      repoUuid: REPO,
-      prId: 7,
-      now: 1_000,
-      commitSha: 'abc123',
-      contextDigest: 'ctx-1',
-    });
+  it('knows its own claim when the answer of the write was lost', async () => {
+    fake.switches.loseNextSetResponse = true;
 
     const claim = await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
-      now: 1_000 + CACHE_TTL_MS,
-      commitSha: 'abc123',
-      contextDigest: 'ctx-1',
+      now: 1_000,
+      cooldownMs: 0,
     });
 
     expect(claim.allowed).toBe(true);
+    expect(claim.reason).toBe('claimed');
+  });
+
+  it('lets a second claim through when the platform ignores the policy', async () => {
+    // The residual race the module states: a platform that does not know the
+    // "fail if the key is there" policy overwrites the claim, so two handlers
+    // can both be told they hold it.
+    fake.switches.ignoreFailIfExists = true;
+
+    const first = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+    const second = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+
+    expect(first.allowed).toBe(true);
+    expect(second.allowed).toBe(true);
+  });
+
+  it('releases the claim when the run is over', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7)).toBe(true);
+    expect(fake.store.has(prClaimKey(REPO, 7))).toBe(false);
+  });
+
+  it('says there was no claim to release', async () => {
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7)).toBe(false);
   });
 });
 
@@ -676,6 +1005,12 @@ describe('kvsStore — the caches', () => {
     expect(read.kind).toBe('invalid');
     if (read.kind !== 'invalid') return;
     expect(read.reason).toContain('not a verdict');
+  });
+
+  it('says a cached value that lost its envelope is invalid, not missing', async () => {
+    fake.store.set(auditCacheKey('diff', 'ctx'), { value: { verdict: 'hold' } });
+
+    expect((await readAuditCache('diff', 'ctx', verdictParser)).kind).toBe('invalid');
   });
 
   it('keeps the reading guide under the diff alone', async () => {
@@ -801,12 +1136,53 @@ describe('kvsStore — the open pull-request index', () => {
   });
 
   it('says the index is not complete when an entry cannot be read', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    fake.switches.failGet = true;
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(false);
+    expect(index.entries).toEqual([]);
+  });
+
+  it('is still complete when an entry went away while the index was read', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    fake.switches.vanishOnGet = true;
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(true);
+    expect(index.entries).toEqual([]);
+  });
+
+  it('says the index is not complete when an entry is not the shape it writes', async () => {
     fake.store.set(openPrKey(REPO, 7), { repoUuid: BARE_REPO, prId: 'seven' });
 
     const index = await readOpenPrIndex();
 
     expect(index.complete).toBe(false);
     expect(index.entries).toEqual([]);
+  });
+
+  it('says the index is not complete when an entry names another pull request', async () => {
+    fake.store.set(openPrKey(REPO, 7), {
+      repoUuid: BARE_REPO,
+      prId: 8,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(false);
+    expect(index.entries).toEqual([]);
+  });
+
+  it('says the index is not complete when an entry is for a pull request number of zero', async () => {
+    fake.store.set('openpr:0', { repoUuid: BARE_REPO, prId: 0, updatedAt: 'x' });
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(false);
   });
 });
 
@@ -821,6 +1197,7 @@ describe('kvsStore — the cleanup of a pull request', () => {
 
     expect(result.deletedKeys.sort()).toEqual(
       [
+        `pr:${BARE_REPO}:7:claim`,
         `pr:${BARE_REPO}:7:files`,
         `pr:${BARE_REPO}:7:lastLlmRunAt`,
         `pr:${BARE_REPO}:7:something-else`,
@@ -878,6 +1255,14 @@ describe('kvsStore — the cleanup of a pull request', () => {
     expect(fake.counters.lists).toBeGreaterThan(1);
   });
 
+  it('counts every listing pass it took', async () => {
+    await savePrState(eventScope(EVENT), REPO, 7, state());
+
+    const result = await cleanupPullRequest(eventScope(EVENT), REPO, 7);
+
+    expect(result.attempts).toBe(fake.counters.lists);
+  });
+
   it('says the listing was not the whole truth when the install has no query API', async () => {
     fake.switches.failQuery = true;
     await savePrState(eventScope(EVENT), REPO, 7, state());
@@ -915,7 +1300,7 @@ describe('kvsStore — render paths read', () => {
     await readPrFiles(REPO, 7);
     await readOpenPrIndex();
     await readAuditCache('diff', 'ctx', verdictParser);
-    await readLastLlmRunAt(REPO, 7);
+    await readLastLlmRun(REPO, 7);
 
     expect(fake.counters.writes).toBe(writesAfterSetup);
   });

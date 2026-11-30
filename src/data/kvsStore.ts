@@ -1,7 +1,7 @@
 /**
  * The `@forge/kvs` boundary of Pranata.
  *
- * Five rules shape this module.
+ * Seven rules shape this module.
  *
  * - **Render reads, events write.** A KVS write costs 20× what a read costs,
  *   so a write happens only when something changed, and only from a surface
@@ -10,7 +10,9 @@
  *   cannot write.
  * - **Keys are bounded and unwrapped.** Forge storage rejects the `{...}`
  *   form of a Bitbucket UUID, so every key is built from an unwrapped
- *   repository UUID, and every stored value is bounded in size.
+ *   repository UUID, and every stored value is bounded in count *and* in
+ *   bytes, because a count alone does not stop one long line from filling
+ *   the store.
  * - **Nothing is appended.** A pull request's state is replaced whole, so a
  *   burst of pushes leaves one value, not a log.
  * - **A store that cannot answer says so.** A read that fails is not a read
@@ -20,13 +22,21 @@
  * - **A value that comes back is checked.** A cached verdict is handed to the
  *   caller only after the caller's own parser has accepted it, because a
  *   stored value is data and data is checked before it is believed.
+ * - **The model runs behind a claim, not behind a timestamp.** The claim is
+ *   taken with the platform's "fail if the key is there" policy, so two
+ *   handlers that claim in the same instant cannot both win, and the claim
+ *   is released when the run ends — well or badly.
+ * - **The key format is written down once.** The pull request keys are
+ *   written down here; the audit and guide keys are written down in the
+ *   deterministic core, which is where the hashes they are built from live.
  *
- * The module is the only place in the Pranata app that talks to `@forge/kvs`,
- * so the key format is written down once and stays in one place.
+ * This module is the only place in the Pranata app's `src/` that talks to
+ * `@forge/kvs`.
  */
 
 import { kvs, WhereConditions } from '@forge/kvs';
 
+import { auditKey, guideKey } from '../core/diffHash';
 import { PULL_REQUEST_STATUSES, type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
@@ -42,11 +52,29 @@ export const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long a burst of pushes waits before the model may run again. */
 export const DEFAULT_LLM_COOLDOWN_MS = 60_000;
 
+/**
+ * How long a claim is held at the very least.
+ *
+ * The claim is about the run that is happening now, so it is held even when
+ * the caller asked for no cooldown: two handlers that claim in the same
+ * instant must not both run the model.
+ */
+export const MIN_CLAIM_HOLD_MS = 30_000;
+
 /** The most findings one pull request's state may hold. */
 export const MAX_STATE_FAILURES = 5;
 
 /** The most lines one finding's message may hold. */
 export const MAX_FAILURE_LINES = 2;
+
+/** The most bytes one finding's message may hold. */
+export const MAX_FAILURE_BYTES = 1024;
+
+/** The most bytes one changed path may hold. */
+export const MAX_PATH_BYTES = 512;
+
+/** The most bytes the assignee hint may hold. */
+export const MAX_ASSIGNEE_BYTES = 128;
 
 /** The most changed paths one pull request's file list may hold. */
 export const MAX_PR_FILES = 200;
@@ -94,6 +122,17 @@ export type PrStateRead =
   /** The store could not be reached. */
   | { kind: 'unavailable'; reason: string };
 
+/** What a read of a pull request's changed paths found. */
+export type PrFilesRead =
+  /** The list is there and could be read. */
+  | { kind: 'found'; files: string[] }
+  /** Nothing is stored for this pull request. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string };
+
 /** What a write of a pull request's state did. */
 export interface StateWrite {
   /** Whether the state was written. */
@@ -102,14 +141,20 @@ export interface StateWrite {
   droppedFindings: number;
   /** The lines of the findings that did not fit and were dropped. */
   droppedLines: number;
+  /** The values that were shortened to fit the store. */
+  truncatedValues: number;
 }
 
 /** What a write of a pull request's file list did. */
 export interface FilesWrite {
   /** Whether the list was written. */
   written: boolean;
-  /** The changed paths that did not fit and were dropped. */
+  /** The changed paths that did not fit the cap and were dropped. */
   droppedPaths: number;
+  /** The entries that were not paths at all and were refused. */
+  rejectedPaths: number;
+  /** The paths that were shortened to fit the store. */
+  truncatedPaths: number;
 }
 
 /** One pull request the index knows to be open. */
@@ -131,9 +176,10 @@ export interface OpenPrIndex {
    *
    * `false` means the index cannot be trusted to be the whole truth: either
    * the store could not be listed, or one of the entries was stored in a
-   * shape this module does not write. A caller that treats an incomplete
-   * index as "no pull requests are open" would stop watching every pull
-   * request, so the flag is there to be read.
+   * shape this module does not write, or one of them could not be read at
+   * all. A caller that treats an incomplete index as "no pull requests are
+   * open" would stop watching every pull request, so the flag is there to be
+   * read.
    */
   complete: boolean;
 }
@@ -172,20 +218,51 @@ export interface CacheWrite {
   expiryScheduled: boolean;
 }
 
+/** What the store remembers about the last model run of a pull request. */
+export interface LlmRun {
+  /** A token that tells this run apart from another one. */
+  id: string;
+  /** When the run was claimed, in epoch milliseconds. */
+  at: number;
+  /** The diff the run answered for, when the caller said which one. */
+  diffHash: string | null;
+  /** The context the run answered for, when the caller said which one. */
+  contextDigest: string | null;
+}
+
+/** What a read of the last-run record found. */
+export type LlmRunRead =
+  /** The record is there and could be read. */
+  | { kind: 'found'; run: LlmRun }
+  /** Nothing is stored for this pull request. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string };
+
 /** The decision about a model run. */
 export interface LlmClaim {
   /** Whether the model may run now. */
   allowed: boolean;
   /** What made the decision. */
-  reason: 'claimed' | 'bypassed' | 'held' | 'already-audited';
+  reason: 'claimed' | 'bypassed' | 'held' | 'already-audited' | 'unavailable';
   /** When the model last ran, in epoch milliseconds, or `null` if never. */
   lastRunAt: number | null;
-  /** The commit the last run answered for, or `null` when it is not known. */
-  lastRunCommitSha: string | null;
+  /** The diff the last run answered for, or `null` when it is not known. */
+  lastRunDiffHash: string | null;
   /** The context the last run answered for, or `null` when it is not known. */
   lastRunContextDigest: string | null;
   /** How long to wait before the model may run, in milliseconds. */
   retryAfterMs: number;
+  /**
+   * What the store could tell about the last run.
+   *
+   * `unreadable` means there is a record under the key that this module
+   * cannot read: the cooldown it holds could not be honoured, so the caller
+   * is told rather than left to assume the model never ran.
+   */
+  lastRunState: 'none' | 'readable' | 'unreadable';
 }
 
 /** The options that decide whether the model may run for a pull request. */
@@ -200,16 +277,21 @@ export interface LlmClaimOptions {
   cooldownMs?: number;
   /**
    * Whether a person asked for this run by hand. A manual run ignores the
-   * cooldown, because the person asking is waiting for the answer.
+   * cooldown and the "already audited" answer, because the person asking is
+   * waiting for a fresh answer, and it takes the claim even when somebody
+   * else holds it.
    */
   bypass?: boolean;
   /**
-   * The commit the run would answer for.
+   * The hash of the filtered diff the run would answer for.
    *
-   * With it, the claim can tell "the same commit was already audited" from
-   * "a new commit needs an answer", which a timestamp alone cannot.
+   * With it, the claim can tell "the same diff and the same context were
+   * already answered" from "a new diff needs an answer", which a timestamp
+   * alone cannot. It is the hash of the *filtered* diff and never the commit
+   * SHA: a push that only touches a lockfile has the same filtered diff, and
+   * the cache answers it for free.
    */
-  commitSha?: string;
+  diffHash?: string;
   /**
    * The digest of the context the run would answer for.
    *
@@ -285,8 +367,8 @@ const issuedScopes = new WeakSet<object>();
 export function eventScope(payload: unknown): EventScope {
   if (!isPullRequestEvent(payload)) {
     throw new KvsStoreError(
-      'an event scope needs a pull request event: an eventType of avi:bitbucket:… ' +
-        'and a repository with a uuid',
+      'This screen can only read — the check runs from the pull request event.',
+      'not-a-pull-request-event',
     );
   }
   const scope: EventScope = { kind: 'event' };
@@ -300,14 +382,19 @@ export function eventScope(payload: unknown): EventScope {
  * The request is checked for the fields an action carries and a render does
  * not. Which of them the platform delivers has not been measured against a
  * live install, so all three are accepted, and a request with none of them
- * is refused with a message that says what was looked for.
+ * is refused. The refusal says what a panel may do, not which field was
+ * looked for: the field names are for the log, not for the screen.
+ *
+ * The app writes the payload of its own panel, so it can keep these names
+ * out of it: a panel that carried one of them would be taken for a person
+ * asking.
  */
 export function actionScope(request: unknown): ActionScope {
   const marker = actionMarkerOf(request);
   if (marker === null) {
     throw new KvsStoreError(
-      'an action scope needs the request of the action that was pressed: ' +
-        'none of payload.actionId, payload.actionToken, payload.actionVerb was there',
+      'This screen can only read — only a person asking may write.',
+      'not-an-action-request',
     );
   }
   const scope: ActionScope = { kind: 'action' };
@@ -315,11 +402,34 @@ export function actionScope(request: unknown): ActionScope {
   return scope;
 }
 
+/** What went wrong, in a shape a caller can branch on. */
+export type KvsStoreErrorCode =
+  /** A write without a scope at all: a render path may only read. */
+  | 'no-scope'
+  /** The payload was not a pull request event. */
+  | 'not-a-pull-request-event'
+  /** The request did not name an action that was pressed. */
+  | 'not-an-action-request'
+  /** The write belongs to an event handler, not to a person asking. */
+  | 'not-an-event-scope'
+  /** The number is not a pull request number. */
+  | 'bad-pull-request-number'
+  /** The state that was handed over is not the shape this module stores. */
+  | 'bad-state'
+  /** The file list that was handed over is not the shape this module stores. */
+  | 'bad-files'
+  /** The store refused the value, twice. */
+  | 'store-refused';
+
 /** A failure of this module that the caller has to handle or report. */
 export class KvsStoreError extends Error {
-  constructor(message: string) {
+  /** What went wrong, in a shape a caller can branch on. */
+  readonly code: KvsStoreErrorCode;
+
+  constructor(message: string, code: KvsStoreErrorCode) {
     super(message);
     this.name = 'KvsStoreError';
+    this.code = code;
   }
 }
 
@@ -327,17 +437,26 @@ export class KvsStoreError extends Error {
 export function normalizePrId(prId: number | string): number {
   if (typeof prId === 'number') {
     if (!Number.isSafeInteger(prId) || prId <= 0) {
-      throw new KvsStoreError(`the pull request number ${prId} is not a pull request number`);
+      throw new KvsStoreError(
+        `the pull request number ${prId} is not a pull request number`,
+        'bad-pull-request-number',
+      );
     }
     return prId;
   }
   const text = prId.trim();
   if (!/^[0-9]+$/.test(text)) {
-    throw new KvsStoreError(`the pull request number "${prId}" is not a pull request number`);
+    throw new KvsStoreError(
+      `the pull request number "${prId}" is not a pull request number`,
+      'bad-pull-request-number',
+    );
   }
   const parsed = Number(text);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new KvsStoreError(`the pull request number "${prId}" is not a pull request number`);
+    throw new KvsStoreError(
+      `the pull request number "${prId}" is not a pull request number`,
+      'bad-pull-request-number',
+    );
   }
   return parsed;
 }
@@ -362,19 +481,40 @@ export function prLastLlmRunAtKey(repoUuid: string, prId: number | string): stri
   return `${prKeyPrefix(repoUuid, prId)}lastLlmRunAt`;
 }
 
+/**
+ * The key that holds the claim on the next model run.
+ *
+ * The claim is its own key because it has to be taken atomically: the
+ * platform's "fail if the key is there" policy only means something when
+ * the key is not there yet. The last-run record cannot do that job, because
+ * it is there from the run before.
+ */
+export function prClaimKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}claim`;
+}
+
 /** The key that holds the entry of one pull request in the open index. */
 export function openPrKey(repoUuid: string, prId: number | string): string {
   return `${OPEN_PR_KEY_PREFIX}${unwrapUuid(repoUuid)}:${normalizePrId(prId)}`;
 }
 
-/** The key that holds a cached model verdict for a diff and a context. */
+/**
+ * The key that holds a cached model verdict for a diff and a context.
+ *
+ * The format is written down once, in the deterministic core, next to the
+ * hashes it is built from.
+ */
 export function auditCacheKey(diffHash: string, contextDigest: string): string {
-  return `audit:${diffHash}:${contextDigest}`;
+  return auditKey(diffHash, contextDigest);
 }
 
-/** The key that holds a cached reading guide for a diff. */
+/**
+ * The key that holds a cached reading guide for a diff.
+ *
+ * The format is written down once, in the deterministic core.
+ */
 export function guideCacheKey(diffHash: string): string {
-  return `guide:${diffHash}`;
+  return guideKey(diffHash);
 }
 
 /**
@@ -410,15 +550,31 @@ export async function readPrState(
 /**
  * Read the changed paths of a pull request.
  *
- * A store that cannot answer throws, because an empty list would look like a
- * pull request without changed files, which is a different thing.
+ * The result says what happened, for the same reason the state does: a list
+ * that could not be read must not look like a pull request without changed
+ * files, which is a different thing — one is a fact, the other is a gap.
  */
 export async function readPrFiles(
   repoUuid: string,
   prId: number | string,
-): Promise<string[]> {
-  const stored = await kvs.get<unknown>(prFilesKey(repoUuid, prId));
-  return parseStrings(stored);
+): Promise<PrFilesRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prFilesKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  const files = parseStringList(stored);
+  if (files === null) {
+    return {
+      kind: 'unreadable',
+      reason: 'the stored file list is not the shape this module writes',
+    };
+  }
+  return { kind: 'found', files };
 }
 
 /**
@@ -439,16 +595,18 @@ export async function savePrState(
   state: PrState,
 ): Promise<StateWrite> {
   requireWriteScope(scope);
+  requireState(state);
   const bounded = boundState(state);
   const current = await readPrState(repoUuid, prId);
   if (current.kind === 'found' && sameDecision(current.state, bounded.state)) {
-    return { written: false, droppedFindings: 0, droppedLines: 0 };
+    return { written: false, droppedFindings: 0, droppedLines: 0, truncatedValues: 0 };
   }
-  await kvs.set(prStateKey(repoUuid, prId), bounded.state);
+  await setValue(prStateKey(repoUuid, prId), bounded.state);
   return {
     written: true,
     droppedFindings: bounded.droppedFindings,
     droppedLines: bounded.droppedLines,
+    truncatedValues: bounded.truncatedValues,
   };
 }
 
@@ -464,22 +622,55 @@ export async function savePrFiles(
   files: readonly string[],
 ): Promise<FilesWrite> {
   requireWriteScope(scope);
-  const bounded = parseStrings(files).slice(0, MAX_PR_FILES);
-  const current = await readPrFiles(repoUuid, prId);
-  if (sameStrings(current, bounded)) {
-    return { written: false, droppedPaths: 0 };
+  const paths = files.filter((file): file is string => typeof file === 'string');
+  const rejectedPaths = files.length - paths.length;
+  const kept = paths.slice(0, MAX_PR_FILES);
+  const droppedPaths = paths.length - kept.length;
+  let truncatedPaths = 0;
+  const bounded: string[] = [];
+  for (const path of kept) {
+    const cut = truncateBytes(path, MAX_PATH_BYTES);
+    if (cut.truncated) {
+      truncatedPaths += 1;
+    }
+    bounded.push(cut.text);
   }
-  await kvs.set(prFilesKey(repoUuid, prId), bounded);
-  return { written: true, droppedPaths: Math.max(0, files.length - bounded.length) };
+  const current = await readPrFiles(repoUuid, prId);
+  if (current.kind === 'found' && sameStrings(current.files, bounded)) {
+    return { written: false, droppedPaths: 0, rejectedPaths: 0, truncatedPaths: 0 };
+  }
+  await setValue(prFilesKey(repoUuid, prId), bounded);
+  return { written: true, droppedPaths, rejectedPaths, truncatedPaths };
 }
 
-/** Read when the model last ran for a pull request, in epoch milliseconds. */
-export async function readLastLlmRunAt(
+/**
+ * Read what the store remembers about the last model run of a pull request.
+ *
+ * The result says what happened: a record that cannot be read is not the
+ * same as no record, because the first hides a cooldown and the second does
+ * not.
+ */
+export async function readLastLlmRun(
   repoUuid: string,
   prId: number | string,
-): Promise<number | null> {
-  const record = await readLlmRecord(repoUuid, prId);
-  return record === null ? null : record.at;
+): Promise<LlmRunRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prLastLlmRunAtKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  const run = parseLlmRun(stored);
+  if (run === null) {
+    return {
+      kind: 'unreadable',
+      reason: 'the stored last-run record is not the shape this module writes',
+    };
+  }
+  return { kind: 'found', run };
 }
 
 /**
@@ -487,21 +678,33 @@ export async function readLastLlmRunAt(
  *
  * A burst of pushes must not turn into a burst of model calls, so the run is
  * *claimed*: the claim is written before the model runs, and a second claim
- * while the first one is still warm is refused. A manual run ignores the
- * cooldown, because the person asking is waiting for the answer.
+ * while the first one is warm is refused.
  *
- * The claim knows what the run would answer for. When the last run already
- * answered for the same commit and the same context, and its answer is
+ * The claim is a key of its own, taken with the platform's "fail if the key
+ * is there" policy, so two handlers that claim in the same instant cannot
+ * both win: one of them is told that the model is already running. A run
+ * that ends — well or badly — releases the claim with
+ * {@link completeLlmRun}, so a failed run does not lock the pull request
+ * out of the model.
+ *
+ * The claim also knows what the run would answer for. When the last run
+ * answered for the same diff and the same context, *and* that answer is
  * still in the cache, the claim is refused with `already-audited`: running
- * again would pay for an answer that is already there.
+ * again would pay for an answer that is already there. When the answer is
+ * not in the cache — the run failed, or the app stopped before it wrote one
+ * — the claim is not refused on that ground, so a failed run can be retried.
  *
- * The claim is a read followed by a write, and the write is made with the
- * platform's "fail if the key is there" policy where the platform honours
- * it; the claim is then read back to see whether it is the one that is
- * stored. Two handlers that claim in the same instant can both be told they
- * hold the claim — the window between the write and the read back is short,
- * and it is far shorter than the model run the claim replaces — so the
- * residual race is stated here rather than hidden.
+ * The identity of a run is the hash of the *filtered* diff and the digest
+ * of the context, because that is what the audit cache is keyed by. It is
+ * never the commit SHA: a push that only touches a lockfile has the same
+ * filtered diff, and the cache answers it for free.
+ *
+ * A claim that has gone cold — older than the cooldown — is taken over, and
+ * a takeover is a plain overwrite: two handlers that take over the same cold
+ * claim in the same instant can both be told they hold it. The window is
+ * the one between the write and the read back, and it is far shorter than
+ * the model run the claim replaces, so the residual race is stated here
+ * rather than hidden.
  */
 export async function claimLlmRun(
   scope: WriteScope,
@@ -510,85 +713,129 @@ export async function claimLlmRun(
   requireWriteScope(scope);
   const now = options.now ?? Date.now();
   const cooldown = options.cooldownMs ?? DEFAULT_LLM_COOLDOWN_MS;
-  const key = prLastLlmRunAtKey(options.repoUuid, options.prId);
-  const current = await readLlmRecord(options.repoUuid, options.prId);
-  const identity: LlmIdentity = {
-    commitSha: options.commitSha ?? null,
+  const bypass = options.bypass === true;
+  const identity = {
+    diffHash: options.diffHash ?? null,
     contextDigest: options.contextDigest ?? null,
   };
 
-  if (options.bypass === true) {
-    await writeLlmRecord(key, { id: newToken(), at: now, ...identity });
+  const last = await readLastLlmRun(options.repoUuid, options.prId);
+  if (last.kind === 'unavailable') {
     return {
-      allowed: true,
-      reason: 'bypassed',
-      lastRunAt: now,
-      lastRunCommitSha: identity.commitSha,
-      lastRunContextDigest: identity.contextDigest,
-      retryAfterMs: 0,
+      allowed: false,
+      reason: 'unavailable',
+      lastRunAt: null,
+      lastRunDiffHash: null,
+      lastRunContextDigest: null,
+      retryAfterMs: cooldown,
+      lastRunState: 'none',
     };
   }
+  const record = last.kind === 'found' ? last.run : null;
+  const lastRunState: LlmClaim['lastRunState'] =
+    last.kind === 'found' ? 'readable' : last.kind === 'unreadable' ? 'unreadable' : 'none';
+  const about = {
+    lastRunAt: record?.at ?? null,
+    lastRunDiffHash: record?.diffHash ?? null,
+    lastRunContextDigest: record?.contextDigest ?? null,
+    lastRunState,
+  };
 
-  if (current !== null) {
-    if (answersTheSameQuestion(current, identity, now)) {
+  if (!bypass) {
+    // The same question, and the answer is still in the cache.
+    if (
+      record !== null &&
+      identity.diffHash !== null &&
+      identity.contextDigest !== null &&
+      record.diffHash === identity.diffHash &&
+      record.contextDigest === identity.contextDigest &&
+      (await hasCachedAnswer(identity.diffHash, identity.contextDigest, now))
+    ) {
+      return { allowed: false, reason: 'already-audited', retryAfterMs: 0, ...about };
+    }
+    // A clock that moved back: the cooldown has not run out yet.
+    if (record !== null && now < record.at) {
       return {
         allowed: false,
-        reason: 'already-audited',
-        lastRunAt: current.at,
-        lastRunCommitSha: current.commitSha,
-        lastRunContextDigest: current.contextDigest,
-        retryAfterMs: 0,
+        reason: 'held',
+        retryAfterMs: cooldown + (record.at - now),
+        ...about,
       };
     }
-    if (cooldown > 0) {
-      const elapsed = Math.max(0, now - current.at);
-      if (elapsed < cooldown) {
-        return {
-          allowed: false,
-          reason: 'held',
-          lastRunAt: current.at,
-          lastRunCommitSha: current.commitSha,
-          lastRunContextDigest: current.contextDigest,
-          retryAfterMs: cooldown - elapsed,
-        };
-      }
+    // The cooldown of the run before.
+    if (record !== null && cooldown > 0 && now - record.at < cooldown) {
+      return {
+        allowed: false,
+        reason: 'held',
+        retryAfterMs: cooldown - (now - record.at),
+        ...about,
+      };
     }
   }
 
-  const record: LlmRecord = { id: newToken(), at: now, ...identity };
-  if (current === null) {
-    const held = await tryClaim(key, record);
-    if (!held) {
-      const other = await readLlmRecord(options.repoUuid, options.prId);
-      return heldClaim(other, now, cooldown);
-    }
+  const claim: LlmRun = { id: newToken(), at: now, ...identity };
+  const taken = bypass
+    ? await forceClaim(prClaimKey(options.repoUuid, options.prId), claim)
+    : await tryClaim(prClaimKey(options.repoUuid, options.prId), claim, now, cooldown);
+  if (taken.outcome === 'unavailable') {
+    return { allowed: false, reason: 'unavailable', retryAfterMs: cooldown, ...about };
+  }
+  if (taken.outcome === 'other') {
     return {
-      allowed: true,
-      reason: 'claimed',
-      lastRunAt: now,
-      lastRunCommitSha: identity.commitSha,
-      lastRunContextDigest: identity.contextDigest,
-      retryAfterMs: 0,
+      allowed: false,
+      reason: 'held',
+      retryAfterMs: taken.retryAfterMs,
+      lastRunAt: taken.other.at,
+      lastRunDiffHash: taken.other.diffHash,
+      lastRunContextDigest: taken.other.contextDigest,
+      lastRunState,
     };
   }
 
-  // The record that is there has gone cold, so this claim takes it over.
-  // The write overwrites the cold record, and the read back tells this
-  // caller whether the claim that is stored is the one it made.
-  await kvs.set(key, record);
-  const stored = parseLlmRecord(await kvs.get<unknown>(key));
-  if (stored === null || stored.id !== record.id) {
-    const other = await readLlmRecord(options.repoUuid, options.prId);
-    return heldClaim(other, now, cooldown);
-  }
+  await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), claim);
   return {
     allowed: true,
-    reason: 'claimed',
+    reason: bypass ? 'bypassed' : 'claimed',
     lastRunAt: now,
-    lastRunCommitSha: identity.commitSha,
+    lastRunDiffHash: identity.diffHash,
     lastRunContextDigest: identity.contextDigest,
     retryAfterMs: 0,
+    lastRunState,
   };
+}
+
+/**
+ * Release the claim on the next model run of a pull request.
+ *
+ * A run that has ended — with an answer, or without one — releases the
+ * claim, so the next run is not held back by a claim nobody is using. A
+ * claim that is never released is taken over once it has gone cold, so the
+ * worst case is one wait, not a lock.
+ *
+ * Returns whether there was a claim to release.
+ */
+export async function completeLlmRun(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+): Promise<boolean> {
+  requireWriteScope(scope);
+  const key = prClaimKey(repoUuid, prId);
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(key);
+  } catch {
+    return false;
+  }
+  if (stored === undefined || stored === null) {
+    return false;
+  }
+  try {
+    await kvs.delete(key);
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -601,7 +848,8 @@ export async function claimLlmRun(
  *
  * The value is handed over only after the caller's own check has accepted
  * it, and a value the check refuses comes back as `invalid` rather than as a
- * hit, so a stale shape can never pass for an answer.
+ * hit, so a stale shape can never pass for an answer. A value that lost its
+ * envelope is `invalid` too: it is there, and it cannot be believed.
  *
  * A store that cannot be reached throws: a cache that cannot be read must
  * not look like a cache that holds nothing, because a miss is a bill.
@@ -655,6 +903,13 @@ export async function writeGuideCache<T>(
  * The index is one key per open pull request, not one document: two
  * handlers that write the index at the same time write different keys, so
  * neither can lose the other's entry.
+ *
+ * An entry that cannot be read — because the store could not answer, or
+ * because the value is not the shape this module writes — makes the index
+ * incomplete, because a caller that trusts an incomplete index would stop
+ * watching pull requests. An entry that has gone away between the listing
+ * and the read is not an error: the pull request was closed while the index
+ * was being read.
  */
 export async function readOpenPrIndex(): Promise<OpenPrIndex> {
   const listing = await listKeys(OPEN_PR_KEY_PREFIX, null);
@@ -662,12 +917,25 @@ export async function readOpenPrIndex(): Promise<OpenPrIndex> {
     return { entries: [], complete: false };
   }
   const stored = await Promise.all(
-    listing.keys.map(async (key) => ({ key, value: await kvs.get<unknown>(key) })),
+    listing.keys.map(async (key) => {
+      try {
+        return { key, value: await kvs.get<unknown>(key), error: null as string | null };
+      } catch (error) {
+        return { key, value: undefined, error: messageOf(error) };
+      }
+    }),
   );
   const entries: OpenPrEntry[] = [];
   let complete = true;
   for (const item of stored) {
-    const entry = parseOpenPrEntry(item.value);
+    if (item.error !== null) {
+      complete = false;
+      continue;
+    }
+    if (item.value === undefined || item.value === null) {
+      continue;
+    }
+    const entry = parseOpenPrEntry(item.value, item.key);
     if (entry === null) {
       complete = false;
       continue;
@@ -700,7 +968,7 @@ export async function upsertOpenPr(
   const at = requireMoment(now);
   const bare = unwrapUuid(repoUuid);
   return setWithTtl(
-    openPrKey(bare, id),
+    openPrKey(repoUuid, id),
     {
       repoUuid: bare,
       prId: id,
@@ -723,10 +991,15 @@ export async function removeOpenPr(
 /**
  * Remove everything the app stored for one pull request.
  *
- * Every key under the pull request's prefix goes, including a key this module
- * did not write — a pull request that was merged must leave nothing behind
- * that the merge check could still read. The pull request is also dropped
- * from the open index, so the stale-PR watchdog stops watching it.
+ * Every key under the pull request's prefix goes — including a key this
+ * module did not write, because a pull request that was merged must leave
+ * nothing behind that the merge check could still read. The pull request is
+ * also dropped from the open index, so the stale-PR watchdog stops watching
+ * it.
+ *
+ * When the install has no query API, only the keys this module writes are
+ * looked at, and the result says so: a key another part of the app wrote
+ * under the same prefix may have survived without being seen.
  *
  * The keys are deleted first and the index afterwards. A delete that fails
  * does not stop the cleanup: the failure is reported in the result, and the
@@ -747,33 +1020,41 @@ export async function cleanupPullRequest(
     prStateKey(repoUuid, id),
     prFilesKey(repoUuid, id),
     prLastLlmRunAtKey(repoUuid, id),
+    prClaimKey(repoUuid, id),
   ];
   const deleted = new Set<string>();
   const failed = new Set<string>();
   let attempts = 0;
-
-  while (attempts < MAX_CLEANUP_ATTEMPTS) {
+  let passes = 0;
+  const listOnce = async (): Promise<{ keys: string[]; complete: boolean }> => {
     attempts += 1;
-    const listing = await listKeys(prefix, known);
+    return listKeys(prefix, known);
+  };
+
+  while (passes < MAX_CLEANUP_ATTEMPTS) {
+    const listing = await listOnce();
+    passes += 1;
     if (listing.keys.length === 0) {
       break;
     }
-    for (const key of listing.keys) {
-      try {
-        await kvs.delete(key);
-        deleted.add(key);
-      } catch {
-        failed.add(key);
-      }
-    }
+    await Promise.all(
+      listing.keys.map(async (key) => {
+        try {
+          await kvs.delete(key);
+          deleted.add(key);
+        } catch {
+          failed.add(key);
+        }
+      }),
+    );
   }
 
-  const lastListing = await listKeys(prefix, known);
+  const lastListing = await listOnce();
 
   const membership = openPrKey(repoUuid, id);
   try {
     const stored = await kvs.get<unknown>(membership);
-    if (stored !== undefined) {
+    if (stored !== undefined && stored !== null) {
       try {
         await kvs.delete(membership);
         deleted.add(membership);
@@ -785,10 +1066,15 @@ export async function cleanupPullRequest(
     failed.add(membership);
   }
 
+  const survivors = new Set(lastListing.keys);
+  for (const key of failed) {
+    survivors.add(key);
+  }
+
   return {
     deletedKeys: [...deleted],
     failedKeys: [...failed],
-    survivors: lastListing.keys,
+    survivors: [...survivors],
     listingComplete: lastListing.complete,
     attempts,
   };
@@ -809,19 +1095,34 @@ function parsePrState(stored: unknown): PrState | null {
   if (!isPullRequestStatus(candidate.status)) {
     return null;
   }
-  if (typeof candidate.commitSha !== 'string' || typeof candidate.decidedAt !== 'string') {
+  if (typeof candidate.commitSha !== 'string' || candidate.commitSha.length === 0) {
     return null;
   }
-  const state: PrState = {
+  if (typeof candidate.decidedAt !== 'string' || candidate.decidedAt.length === 0) {
+    return null;
+  }
+  if (!Array.isArray(candidate.failures)) {
+    return null;
+  }
+  const failures: string[] = [];
+  for (const failure of candidate.failures) {
+    if (typeof failure !== 'string') {
+      return null;
+    }
+    failures.push(failure);
+  }
+  if (candidate.assigneeHint !== undefined && typeof candidate.assigneeHint !== 'string') {
+    return null;
+  }
+  return {
     status: candidate.status,
     commitSha: candidate.commitSha,
     decidedAt: candidate.decidedAt,
-    failures: parseStrings(candidate.failures),
+    failures,
+    ...(typeof candidate.assigneeHint === 'string'
+      ? { assigneeHint: candidate.assigneeHint }
+      : {}),
   };
-  if (typeof candidate.assigneeHint === 'string') {
-    state.assigneeHint = candidate.assigneeHint;
-  }
-  return state;
 }
 
 /** Whether a stored status is one this app knows. */
@@ -832,16 +1133,22 @@ function isPullRequestStatus(value: unknown): value is PullRequestStatus {
   );
 }
 
-/** The strings of a stored list, dropping anything that is not a string. */
-function parseStrings(stored: unknown): string[] {
+/**
+ * The strings of a stored list, when it is a list of strings.
+ *
+ * `null` means the value is not the shape this module writes: a value that
+ * cannot be read is not the same as an empty list.
+ */
+function parseStringList(stored: unknown): string[] | null {
   if (!Array.isArray(stored)) {
-    return [];
+    return null;
   }
   const values: string[] = [];
-  for (const item of stored as unknown[]) {
-    if (typeof item === 'string') {
-      values.push(item);
+  for (const item of stored) {
+    if (typeof item !== 'string') {
+      return null;
     }
+    values.push(item);
   }
   return values;
 }
@@ -851,38 +1158,67 @@ interface BoundedState {
   state: PrState;
   droppedFindings: number;
   droppedLines: number;
+  truncatedValues: number;
 }
 
 /** Bound a state so that one pull request cannot fill the store. */
 function boundState(state: PrState): BoundedState {
   const kept = state.failures.slice(0, MAX_STATE_FAILURES);
+  let droppedLines = 0;
+  let truncatedValues = 0;
+  const failures: string[] = [];
+  for (const message of kept) {
+    const lines = message.split('\n');
+    droppedLines += Math.max(0, lines.length - MAX_FAILURE_LINES);
+    const shortened =
+      lines.length <= MAX_FAILURE_LINES ? message : `${lines.slice(0, MAX_FAILURE_LINES).join('\n')} …`;
+    const cut = truncateBytes(shortened, MAX_FAILURE_BYTES);
+    if (cut.truncated) {
+      truncatedValues += 1;
+    }
+    failures.push(cut.text);
+  }
+  let assigneeHint: string | undefined;
+  if (state.assigneeHint !== undefined) {
+    const cut = truncateBytes(state.assigneeHint, MAX_ASSIGNEE_BYTES);
+    if (cut.truncated) {
+      truncatedValues += 1;
+    }
+    assigneeHint = cut.text;
+  }
   const bounded: PrState = {
     status: state.status,
     commitSha: state.commitSha,
     decidedAt: state.decidedAt,
-    failures: kept.map(boundMessage),
+    failures,
+    ...(assigneeHint !== undefined ? { assigneeHint } : {}),
   };
-  if (state.assigneeHint !== undefined) {
-    bounded.assigneeHint = state.assigneeHint;
-  }
-  let droppedLines = 0;
-  for (const message of kept) {
-    droppedLines += Math.max(0, message.split('\n').length - MAX_FAILURE_LINES);
-  }
   return {
     state: bounded,
     droppedFindings: Math.max(0, state.failures.length - kept.length),
     droppedLines,
+    truncatedValues,
   };
 }
 
-/** Keep the first lines of a finding's message. */
-function boundMessage(message: string): string {
-  const lines = message.split('\n');
-  if (lines.length <= MAX_FAILURE_LINES) {
-    return message;
+/**
+ * Cut a text down to a number of bytes.
+ *
+ * The cut is made on a character boundary, so the text stays readable
+ * instead of ending in half a character.
+ */
+function truncateBytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= maxBytes) {
+    return { text, truncated: false };
   }
-  return `${lines.slice(0, MAX_FAILURE_LINES).join('\n')} …`;
+  let end = maxBytes;
+  // A byte that is a continuation byte belongs to a character that started
+  // earlier: the cut goes before that character, so the text stays whole.
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return { text: bytes.subarray(0, end).toString('utf8'), truncated: true };
 }
 
 /** Whether two states say the same thing, ignoring when the decision was reached. */
@@ -900,115 +1236,190 @@ function sameStrings(left: readonly string[], right: readonly string[]): boolean
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-/** What is stored under the key that remembers the last model run. */
-interface LlmRecord {
-  /** A token that tells this claim apart from another one. */
-  id: string;
-  /** When the run was claimed, in epoch milliseconds. */
-  at: number;
-  /** The commit the run answered for, when the caller said which one. */
-  commitSha: string | null;
-  /** The context the run answered for, when the caller said which one. */
-  contextDigest: string | null;
-}
-
-/** The question a run would answer. */
-interface LlmIdentity {
-  commitSha: string | null;
-  contextDigest: string | null;
-}
-
-/**
- * Whether the last run already answered the question this run would answer.
- *
- * Both halves have to be known: a run against the same commit but a changed
- * context is a different question, and the audit cache is keyed by both.
- */
-function answersTheSameQuestion(record: LlmRecord, identity: LlmIdentity, now: number): boolean {
-  if (record.commitSha === null || record.contextDigest === null) {
-    return false;
-  }
-  if (identity.commitSha === null || identity.contextDigest === null) {
-    return false;
-  }
-  if (record.commitSha !== identity.commitSha || record.contextDigest !== identity.contextDigest) {
-    return false;
-  }
-  // The answer is only still there while the cache keeps it.
-  return now - record.at < CACHE_TTL_MS;
-}
-
-/** The answer to a claim that another handler holds. */
-function heldClaim(other: LlmRecord | null, now: number, cooldown: number): LlmClaim {
-  const retryAfterMs =
-    other === null ? cooldown : Math.max(0, cooldown - Math.max(0, now - other.at));
-  return {
-    allowed: false,
-    reason: 'held',
-    lastRunAt: other?.at ?? null,
-    lastRunCommitSha: other?.commitSha ?? null,
-    lastRunContextDigest: other?.contextDigest ?? null,
-    retryAfterMs,
-  };
-}
-
-/** Read the record of the last model run, when there is one. */
-async function readLlmRecord(repoUuid: string, prId: number | string): Promise<LlmRecord | null> {
-  const stored = await kvs.get<unknown>(prLastLlmRunAtKey(repoUuid, prId));
-  return parseLlmRecord(stored);
-}
-
 /** The stored shape of the last-run record, when it is the right shape. */
-function parseLlmRecord(stored: unknown): LlmRecord | null {
+function parseLlmRun(stored: unknown): LlmRun | null {
   if (typeof stored !== 'object' || stored === null) {
     return null;
   }
-  const candidate = stored as { id?: unknown; at?: unknown; commitSha?: unknown; contextDigest?: unknown };
-  if (typeof candidate.id !== 'string' || typeof candidate.at !== 'number') {
+  const candidate = stored as { id?: unknown; at?: unknown; diffHash?: unknown; contextDigest?: unknown };
+  if (typeof candidate.id !== 'string' || candidate.id.length === 0) {
     return null;
   }
-  if (!Number.isFinite(candidate.at)) {
+  if (typeof candidate.at !== 'number' || !Number.isFinite(candidate.at)) {
     return null;
   }
   return {
     id: candidate.id,
     at: candidate.at,
-    commitSha: typeof candidate.commitSha === 'string' ? candidate.commitSha : null,
-    contextDigest:
-      typeof candidate.contextDigest === 'string' ? candidate.contextDigest : null,
+    diffHash: typeof candidate.diffHash === 'string' ? candidate.diffHash : null,
+    contextDigest: typeof candidate.contextDigest === 'string' ? candidate.contextDigest : null,
   };
 }
 
-/** Write the record of a model run, replacing whatever was there. */
-async function writeLlmRecord(key: string, record: LlmRecord): Promise<void> {
-  await kvs.set(key, record);
-}
+/** The outcome of trying to take the claim. */
+type ClaimOutcome =
+  /** The claim is ours. */
+  | { outcome: 'taken' }
+  /** Somebody else holds a claim that is still warm. */
+  | { outcome: 'other'; other: LlmRun; retryAfterMs: number }
+  /** The store could not be reached. */
+  | { outcome: 'unavailable' };
 
 /**
- * Try to take the claim on the last-run record.
+ * Try to take the claim on the model run.
  *
  * The write asks the platform to fail when the key is already there, which
- * is what makes two claims at once pick a winner. A platform that does not
- * know the option overwrites the record instead; the read back then tells
- * this caller that the claim is not the one that is stored.
+ * is what makes two claims at once pick a winner. A claim that is already
+ * there and still warm means the model is running: the claim is refused.
+ * A claim that has gone cold is taken over.
+ *
+ * A platform that does not know the option overwrites the claim instead;
+ * the read back then tells this caller whether the claim that is stored is
+ * the one it made — except in the moment between the write and the read
+ * back, which is the residual race the module states rather than hides.
  */
-async function tryClaim(key: string, record: LlmRecord): Promise<boolean> {
+async function tryClaim(
+  key: string,
+  record: LlmRun,
+  now: number,
+  cooldown: number,
+): Promise<ClaimOutcome> {
+  const holdMs = Math.max(cooldown, MIN_CLAIM_HOLD_MS);
   try {
     await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
   } catch {
-    const stored = await kvs.get<unknown>(key);
-    const other = parseLlmRecord(stored);
-    if (other === null) {
-      // The record is gone or unreadable: nobody holds the claim.
-      await kvs.set(key, record);
-      const reread = parseLlmRecord(await kvs.get<unknown>(key));
-      return reread !== null && reread.id === record.id;
+    const stored = await readClaim(key);
+    if (stored === null) {
+      return { outcome: 'unavailable' };
     }
+    const other = parseLlmRun(stored);
+    if (other !== null && other.id === record.id) {
+      // Our own claim is stored: the answer was lost on the way back.
+      return { outcome: 'taken' };
+    }
+    if (other === null) {
+      // Nobody holds the claim that is there: it is gone or unreadable.
+      return await takeOver(key, record, now, holdMs);
+    }
+    const age = Math.max(0, now - other.at);
+    if (age < holdMs) {
+      return { outcome: 'other', other, retryAfterMs: holdMs - age };
+    }
+    return await takeOver(key, record, now, holdMs);
+  }
+  const stored = await readClaim(key);
+  if (stored === null) {
+    return { outcome: 'unavailable' };
+  }
+  const mine = parseLlmRun(stored);
+  if (mine !== null && mine.id === record.id) {
+    return { outcome: 'taken' };
+  }
+  if (mine === null) {
+    return { outcome: 'unavailable' };
+  }
+  return {
+    outcome: 'other',
+    other: mine,
+    retryAfterMs: Math.max(0, holdMs - Math.max(0, now - mine.at)),
+  };
+}
+
+/**
+ * Take the claim for a run a person asked for by hand.
+ *
+ * A manual run takes the claim even when somebody else holds it, because the
+ * person asking is waiting for the answer: the write overwrites the claim
+ * and the read back tells this caller whether the claim that is stored is
+ * the one it made.
+ */
+async function forceClaim(key: string, record: LlmRun): Promise<ClaimOutcome> {
+  try {
+    await kvs.set(key, record);
+  } catch {
+    return { outcome: 'unavailable' };
+  }
+  const stored = await readClaim(key);
+  if (stored === null) {
+    return { outcome: 'unavailable' };
+  }
+  const mine = parseLlmRun(stored);
+  if (mine !== null && mine.id === record.id) {
+    return { outcome: 'taken' };
+  }
+  return { outcome: 'unavailable' };
+}
+
+/**
+ * Take a claim that has gone cold.
+ *
+ * The write overwrites the cold claim and the read back tells this caller
+ * whether the claim that is stored is the one it made.
+ */
+async function takeOver(
+  key: string,
+  record: LlmRun,
+  now: number,
+  holdMs: number,
+): Promise<ClaimOutcome> {
+  try {
+    await kvs.set(key, record);
+  } catch {
+    return { outcome: 'unavailable' };
+  }
+  const stored = await readClaim(key);
+  if (stored === null) {
+    return { outcome: 'unavailable' };
+  }
+  const mine = parseLlmRun(stored);
+  if (mine !== null && mine.id === record.id) {
+    return { outcome: 'taken' };
+  }
+  if (mine === null) {
+    return { outcome: 'unavailable' };
+  }
+  return {
+    outcome: 'other',
+    other: mine,
+    retryAfterMs: Math.max(0, holdMs - Math.max(0, now - mine.at)),
+  };
+}
+
+/** Read the claim, when the store can answer. */
+async function readClaim(key: string): Promise<unknown> {
+  try {
+    return await kvs.get<unknown>(key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an answer for this diff and this context is still in the cache.
+ *
+ * The answer has to be there: a claim that says "already audited" without
+ * an answer in the cache would lock a pull request out of the model for a
+ * week on the strength of a run that never finished.
+ */
+async function hasCachedAnswer(
+  diffHash: string,
+  contextDigest: string,
+  now: number,
+): Promise<boolean> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(auditCacheKey(diffHash, contextDigest));
+  } catch {
     return false;
   }
-  const stored = await kvs.get<unknown>(key);
-  const mine = parseLlmRecord(stored);
-  return mine !== null && mine.id === record.id;
+  if (typeof stored !== 'object' || stored === null) {
+    return false;
+  }
+  const envelope = stored as { value?: unknown; writtenAt?: unknown };
+  if (typeof envelope.writtenAt !== 'number' || !('value' in envelope)) {
+    return false;
+  }
+  return now - envelope.writtenAt < CACHE_TTL_MS;
 }
 
 /**
@@ -1016,15 +1427,20 @@ async function tryClaim(key: string, record: LlmRecord): Promise<boolean> {
  *
  * The envelope decides, not the platform: an entry older than its lifetime is
  * a miss even when the platform has not expired the key yet. The caller's
- * check decides whether the value is the shape it expects.
+ * check decides whether the value is the shape it expects. An entry that
+ * lost its envelope is `invalid`, not a miss: it is there, and it cannot be
+ * believed.
  */
 function readEnvelope<T>(stored: unknown, parse: CacheParser<T>, now: number): CacheRead<T> {
-  if (typeof stored !== 'object' || stored === null) {
+  if (stored === undefined || stored === null) {
     return { kind: 'miss' };
+  }
+  if (typeof stored !== 'object') {
+    return { kind: 'invalid', reason: 'the cached value is not an envelope' };
   }
   const envelope = stored as { value?: unknown; writtenAt?: unknown };
   if (typeof envelope.writtenAt !== 'number' || !('value' in envelope)) {
-    return { kind: 'miss' };
+    return { kind: 'invalid', reason: 'the cached value has no envelope' };
   }
   if (now - envelope.writtenAt >= CACHE_TTL_MS) {
     return { kind: 'miss' };
@@ -1062,6 +1478,7 @@ async function setWithExpiry<T>(key: string, value: T): Promise<CacheWrite> {
       throw new KvsStoreError(
         `the store refused the value (${messageOf(error)}); the write without the ` +
           `expiry option failed as well (${messageOf(retryError)})`,
+        'store-refused',
       );
     }
     return { expiryScheduled: false };
@@ -1085,14 +1502,29 @@ async function setWithTtl<T>(key: string, value: T, days: number): Promise<boole
       throw new KvsStoreError(
         `the store refused the value (${messageOf(error)}); the write without the ` +
           `expiry option failed as well (${messageOf(retryError)})`,
+        'store-refused',
       );
     }
     return false;
   }
 }
 
+/**
+ * Write a value, and say what happened when the store refuses it.
+ *
+ * The refusal of the platform is a failure of this module's callers too, so
+ * it is named rather than left as a raw platform error.
+ */
+async function setValue<T>(key: string, value: T): Promise<void> {
+  try {
+    await kvs.set(key, value);
+  } catch (error) {
+    throw new KvsStoreError(`the store refused the value (${messageOf(error)})`, 'store-refused');
+  }
+}
+
 /** The stored shape of an open pull request's entry, when it is the right shape. */
-function parseOpenPrEntry(stored: unknown): OpenPrEntry | null {
+function parseOpenPrEntry(stored: unknown, key: string): OpenPrEntry | null {
   if (typeof stored !== 'object' || stored === null) {
     return null;
   }
@@ -1100,17 +1532,27 @@ function parseOpenPrEntry(stored: unknown): OpenPrEntry | null {
   if (typeof candidate.repoUuid !== 'string' || candidate.repoUuid.length === 0) {
     return null;
   }
-  if (typeof candidate.prId !== 'number' || !Number.isSafeInteger(candidate.prId)) {
+  if (
+    typeof candidate.prId !== 'number' ||
+    !Number.isSafeInteger(candidate.prId) ||
+    candidate.prId <= 0
+  ) {
     return null;
   }
   if (typeof candidate.updatedAt !== 'string') {
     return null;
   }
-  return {
+  const entry: OpenPrEntry = {
     repoUuid: candidate.repoUuid,
     prId: candidate.prId,
     updatedAt: candidate.updatedAt,
   };
+  // The entry has to be the entry of the key it was found under: an entry
+  // that names another pull request would send a watcher to the wrong one.
+  if (key !== openPrKey(entry.repoUuid, entry.prId)) {
+    return null;
+  }
+  return entry;
 }
 
 /**
@@ -1160,26 +1602,41 @@ async function listKeys(
 /**
  * Whether a payload is a pull request event.
  *
- * The event trigger carries an `eventType` of `avi:bitbucket:…` and the
- * repository it happened in. The merge check carries a different payload —
- * `trigger.type` — and the merge check reads, so it is not given a scope.
+ * The event trigger carries an `eventType` of `avi:bitbucket:…:pullrequest`,
+ * the repository it happened in and the pull request it happened to. The
+ * merge check carries a different payload — `trigger.type` — and the merge
+ * check reads, so it is not given a scope.
  */
 function isPullRequestEvent(payload: unknown): boolean {
   if (typeof payload !== 'object' || payload === null) {
     return false;
   }
-  const candidate = payload as { eventType?: unknown; repository?: unknown };
+  const candidate = payload as {
+    eventType?: unknown;
+    repository?: unknown;
+    pullrequest?: unknown;
+  };
   if (typeof candidate.eventType !== 'string') {
     return false;
   }
   if (!candidate.eventType.startsWith('avi:bitbucket:')) {
     return false;
   }
+  if (!candidate.eventType.endsWith(':pullrequest')) {
+    return false;
+  }
   const repository = candidate.repository;
   if (typeof repository !== 'object' || repository === null) {
     return false;
   }
-  return typeof (repository as { uuid?: unknown }).uuid === 'string';
+  if (typeof (repository as { uuid?: unknown }).uuid !== 'string') {
+    return false;
+  }
+  const pullrequest = candidate.pullrequest;
+  if (typeof pullrequest !== 'object' || pullrequest === null) {
+    return false;
+  }
+  return typeof (pullrequest as { id?: unknown }).id === 'number';
 }
 
 /** The field of an action request that names the action, when there is one. */
@@ -1209,7 +1666,7 @@ function newToken(): string {
 /** A moment that can be turned into a timestamp. */
 function requireMoment(now: number): number {
   if (!Number.isFinite(now)) {
-    throw new KvsStoreError(`the moment ${now} is not a moment`);
+    throw new KvsStoreError(`the moment ${now} is not a moment`, 'bad-state');
   }
   return now;
 }
@@ -1219,10 +1676,43 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Refuse a state that is not the shape this module stores. */
+function requireState(state: PrState): void {
+  if (typeof state !== 'object' || state === null) {
+    throw new KvsStoreError('the state is not an object', 'bad-state');
+  }
+  if (!isPullRequestStatus(state.status)) {
+    throw new KvsStoreError(
+      `the status "${String(state.status)}" is not a status this app knows`,
+      'bad-state',
+    );
+  }
+  if (typeof state.commitSha !== 'string' || state.commitSha.length === 0) {
+    throw new KvsStoreError('the state has no commit', 'bad-state');
+  }
+  if (typeof state.decidedAt !== 'string' || state.decidedAt.length === 0) {
+    throw new KvsStoreError('the state has no moment', 'bad-state');
+  }
+  if (!Array.isArray(state.failures)) {
+    throw new KvsStoreError('the state has no list of findings', 'bad-state');
+  }
+  for (const failure of state.failures) {
+    if (typeof failure !== 'string') {
+      throw new KvsStoreError('a finding is not a line of text', 'bad-state');
+    }
+  }
+  if (state.assigneeHint !== undefined && typeof state.assigneeHint !== 'string') {
+    throw new KvsStoreError('the assignee hint is not text', 'bad-state');
+  }
+}
+
 /** Refuse a write that has no scope at all. */
 function requireWriteScope(scope: unknown): void {
   if (typeof scope !== 'object' || scope === null || !issuedScopes.has(scope)) {
-    throw new KvsStoreError('a KVS write needs a scope; a render path may only read');
+    throw new KvsStoreError(
+      'This screen can only read — the check runs from the pull request event.',
+      'no-scope',
+    );
   }
 }
 
@@ -1230,6 +1720,9 @@ function requireWriteScope(scope: unknown): void {
 function requireEventScope(scope: unknown): void {
   requireWriteScope(scope);
   if ((scope as WriteScope).kind !== 'event') {
-    throw new KvsStoreError('this write belongs to an event handler, not to a person asking');
+    throw new KvsStoreError(
+      'This write belongs to the pull request event, not to a person asking.',
+      'not-an-event-scope',
+    );
   }
 }
