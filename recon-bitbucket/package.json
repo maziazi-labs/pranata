@@ -1,0 +1,15 @@
+{
+  "name": "pranata-recon-bitbucket",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Bitbucket half of the Day-0 recon probe for Pranata (issue #1). A separate throwaway Forge app; never install it outside a development workspace.",
+  "license": "MIT",
+  "dependencies": {
+    "@forge/api": "^8.5.1",
+    "@forge/bridge": "^7.4.0",
+    "@forge/kvs": "^2.1.3",
+    "@forge/react": "^12.6.0",
+    "@forge/resolver": "^2.0.2",
+    "react": "^18.2.0"
+  }
+}

@@ -1,0 +1,108 @@
+# Pranata Day-0 recon probe (issue #1).
+#
+# This is a separate throwaway Forge app. It exists to measure the platform on a
+# development site and is not part of the product: nothing in src/ imports it.
+# Never install it outside a development site. `forge register` replaces the
+# placeholder app id below with a real one.
+#
+# It is the site half (Jira, Confluence, Teamwork Graph and the LLM probe) of a
+# recon that is split in two apps. The Bitbucket half lives in
+# ../recon-bitbucket, because the platform rejects a manifest that declares
+# Bitbucket scopes together with site scopes.
+app:
+  id: ari:cloud:ecosystem::app/ad9a7a3e-3360-4667-aec1-db0e2f6a4b1c
+  runtime:
+    name: nodejs22.x
+
+modules:
+  # Enable Forge LLMs and Forge SQL, so that `forge lint`, `forge deploy` and the
+  # install consent flow can be checked for both modules. SQL is declared but not
+  # exercised at runtime: that belongs to the schema PR.
+  llm:
+    - key: recon-llm
+      model:
+        - claude
+  sql:
+    - key: recon-sql
+      engine: mysql
+
+  function:
+    # The Jira admin page's resolver, and the only function that defines the
+    # LLM probe. The page is shown to administrators only.
+    - key: recon-admin-resolver
+      handler: handlers/adminResolver.adminHandler
+    - key: recon-action-ping-fn
+      handler: handlers/actions.actionPing
+    - key: recon-action-twg-fn
+      handler: handlers/actions.actionTwg
+
+  # The only surface bound to the resolver that can spend credits.
+  jira:adminPage:
+    - key: recon-jira-admin-page
+      resource: recon-ui
+      render: native
+      resolver:
+        function: recon-admin-resolver
+      title: Pranata Recon
+
+  # The Bitbucket half of the recon (the pull request panel and its resolver,
+  # the merge check and the pull request trigger) lives in ../recon-bitbucket.
+  # The platform rejects a manifest that declares Bitbucket scopes together
+  # with site scopes ("Workspace scopes can not be used with site scopes",
+  # `forge lint`, 2026-11-30), so the two halves cannot share one app.
+
+  # Actions for Rovo. Every action must be referenced by a Rovo module, so the
+  # agent below uses both. `recon-twg` repeats the graph probe from a Rovo
+  # action, where a permission error has been reported.
+  action:
+    - key: recon-ping
+      name: Recon ping
+      function: recon-action-ping-fn
+      actionVerb: GET
+      description: Returns a fixed acknowledgement. Exists only to show that Rovo can
+        call a Pranata action.
+    - key: recon-twg
+      name: Recon Teamwork Graph lookup
+      function: recon-action-twg-fn
+      actionVerb: GET
+      description: Looks up one Jira work item through the Teamwork Graph API and
+        returns the raw outcome.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key to look up, for example PROJ-1.
+
+  rovo:agent:
+    - key: recon-agent
+      name: Pranata Recon
+      description: Day-0 probe that confirms a Rovo agent can call a Pranata action.
+      prompt: |
+        You are a verification probe. When asked to ping, call the recon-ping action. When asked to
+        look up an issue, call the recon-twg action with the issue key you were given. Report exactly
+        what the action returned.
+      conversationStarters:
+        - Call the recon ping action
+      actions:
+        - recon-ping
+        - recon-twg
+
+  rovo:mcp:
+    - key: recon-mcp
+      name: Pranata Recon
+      tools:
+        - recon-ping
+
+resources:
+  - key: recon-ui
+    path: src/frontend/index.tsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - read:confluence-content.summary
+    - read:page:confluence
+    - read:graph:issue:jira
+    - read:graph:team:atlassian
+    - storage:app

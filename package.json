@@ -5,7 +5,10 @@
   "description": "Pranata — PR Context Engineering for Atlassian",
   "license": "MIT",
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "npm run typecheck:app && npm run typecheck:recon && npm run typecheck:recon-bitbucket",
+    "typecheck:app": "tsc --noEmit",
+    "typecheck:recon": "tsc -p recon/tsconfig.json --noEmit",
+    "typecheck:recon-bitbucket": "tsc -p recon-bitbucket/tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
