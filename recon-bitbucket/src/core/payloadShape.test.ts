@@ -117,4 +117,60 @@ describe('summarizePayload', () => {
     expect(summary.entries).toBe(0);
     expect(summary.sample).toBe('');
   });
+
+  it('records an empty body as empty rather than as text', () => {
+    expect(summarizePayload('').kind).toBe('empty');
+    expect(summarizePayload('   ').kind).toBe('empty');
+  });
+
+  it('does not mistake a removed line for a file header', () => {
+    const diff = [
+      'diff --git a/src/a.js b/src/a.js',
+      '--- a/src/a.js',
+      '+++ b/src/a.js',
+      '@@ -1,2 +1,2 @@',
+      '--- this line was removed and begins with two dashes',
+      '+added line',
+    ].join('\n');
+
+    const summary = summarizePayload(diff);
+    expect(summary.sample).not.toContain('this line was removed');
+    expect(summary.sample).toContain('2 content lines omitted');
+  });
+
+  it('keeps the counters when the header lines fill the sample', () => {
+    const headers = Array.from({ length: 12 }, (_, index) => `diff --git a/file-${index}.js b/file-${index}.js`);
+    const diff = [...headers, '@@ -1 +1 @@', '+a content line'].join('\n');
+
+    const summary = summarizePayload(diff);
+    expect(summary.sample).toContain('1 content line omitted');
+  });
+
+  it('says how many header lines it dropped', () => {
+    const headers = Array.from({ length: 15 }, (_, index) => `diff --git a/file-${index}.js b/file-${index}.js`);
+    const summary = summarizePayload(headers.join('\n'));
+    expect(summary.sample).toContain('…3 more header lines…');
+  });
+
+  it('caps a sample that would be too long by dropping whole fields', () => {
+    const wide: Record<string, unknown> = {};
+    for (let index = 0; index < 300; index += 1) wide[`field_${index}`] = 'value';
+    const summary = summarizePayload(JSON.stringify([wide]));
+
+    expect(summary.sample.length).toBeLessThanOrEqual(1500);
+    expect(summary.sample).toContain('more fields');
+
+    // Every field name that survived is whole: none was cut in half.
+    const kept = JSON.parse(summary.sample) as Record<string, unknown>;
+    for (const key of Object.keys(kept)) {
+      expect(key === '…more fields…' || /^field_\d+$/.test(key)).toBe(true);
+    }
+  });
+
+  it('does not keep the patch of a body sent as one JSON string', () => {
+    const diff = 'diff --git a/a.js b/a.js\n+secret content';
+    const summary = summarizePayload(JSON.stringify(diff));
+    expect(summary.kind).toBe('scalar');
+    expect(summary.sample).not.toContain('secret content');
+  });
 });

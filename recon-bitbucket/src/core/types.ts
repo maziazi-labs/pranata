@@ -17,13 +17,14 @@ export interface ProbeError {
 
 /**
  * What a response body turned out to be: a list of entries, an object, text
- * that is not JSON, or a bare JSON scalar. Null when no body was read.
+ * that is not JSON, a bare JSON scalar, or nothing at all. Null when no body
+ * was read.
  *
  * The kind is measured, never assumed: the pull request diff and diffstat
  * endpoints are documented to redirect to repository-level endpoints whose
  * answers are a paginated object and a raw diff respectively.
  */
-export type PayloadKind = 'array' | 'object' | 'text' | 'scalar';
+export type PayloadKind = 'array' | 'object' | 'text' | 'scalar' | 'empty';
 
 /** Where the entries of a body came from: the body itself, or the list it carries. */
 export type PayloadEntriesFrom = 'body' | 'values';
@@ -32,7 +33,10 @@ export type PayloadEntriesFrom = 'body' | 'values';
 export interface PayloadSummary {
   /** What the body was. */
   kind: PayloadKind;
-  /** The keys the body carries: for a list, the union of its entries' keys. */
+  /**
+   * The keys the body carries: for a list, the union of the keys of the
+   * entries that were inspected — the first five, not every one.
+   */
   keys: string[];
   /** A short sample of the body's structure. */
   sample: string;
@@ -67,6 +71,12 @@ export interface RestProbeResult {
   kind: PayloadKind | null;
   keys: string[];
   sample: string;
+  /**
+   * The top-level keys of the object that carried the list, when the body was
+   * a paginated object. They tell a client that the list is one page of a
+   * larger one.
+   */
+  envelopeKeys?: string[];
   /** How many entries the list held; absent when the body held no list. */
   entries?: number;
   /** Which list the entry count came from. */
