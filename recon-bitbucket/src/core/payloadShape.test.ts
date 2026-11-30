@@ -238,6 +238,21 @@ describe('summarizePayload', () => {
     expect(summary.sample).toContain('…7 more items…');
   });
 
+  it('writes out a short list of plain values that is too deep to follow', () => {
+    const summary = summarizePayload(
+      JSON.stringify({
+        type: 'error',
+        error: {
+          message: 'Your credentials lack one or more required privilege scopes.',
+          detail: { required: ['read:repository:bitbucket'], granted: ['read:pullrequest:bitbucket'] },
+        },
+      }),
+    );
+
+    expect(summary.sample).toContain('read:repository:bitbucket');
+    expect(summary.sample).toContain('read:pullrequest:bitbucket');
+  });
+
   it('keeps the name of a field whose value does not fit', () => {
     const wide: Record<string, unknown> = {};
     for (let index = 0; index < 200; index += 1) wide[`path_${index}`] = 'value';

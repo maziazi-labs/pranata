@@ -89,6 +89,11 @@ resources:
 permissions:
   scopes:
     - read:pullrequest:bitbucket
+    # The pull request diff and diffstat endpoints answer with a 302 redirect
+    # to the repository-level endpoints, and those read the repository. Without
+    # this scope the panel answers 403 "Your credentials lack one or more
+    # required privilege scopes" (measured 2026-11-30, PR #2 of pranata-demo).
+    - read:repository:bitbucket
     - read:graph:issue:jira
     - read:graph:team:atlassian
     - storage:app
