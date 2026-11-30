@@ -116,10 +116,17 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('docs/api.spec.md')).toBe('documentation');
     expect(classifyChangedFile('docs/summary.test.md')).toBe('documentation');
     expect(classifyChangedFile('docs/test_summary.md')).toBe('documentation');
+    expect(classifyChangedFile('api.spec.md')).toBe('documentation');
   });
 
   it('calls a configuration file that carries a test marker configuration', () => {
     expect(classifyChangedFile('api.spec.json')).toBe('configuration');
+  });
+
+  it('calls a test file that is neither code nor a document a test', () => {
+    // A Cucumber feature file carries the marker and is neither
+    // documentation nor configuration.
+    expect(classifyChangedFile('features/login.spec.feature')).toBe('test');
   });
 
   it('calls the code an end-to-end test runs on sample data', () => {
@@ -142,6 +149,13 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('packages/api/samples/x.ts')).toBe('ignored');
     expect(classifyChangedFile('src/examples/demo.tsx')).toBe('ignored');
     expect(classifyChangedFile('src/sample/demo.ts')).toBe('ignored');
+  });
+
+  it('calls test data what it is at any depth', () => {
+    expect(classifyChangedFile('pkg/testdata/gen.go')).toBe('ignored');
+    expect(classifyChangedFile('internal/testdata/thing.go')).toBe('ignored');
+    // Unless a package root sits above it, as in Java.
+    expect(classifyChangedFile('src/main/java/com/example/testdata/Thing.java')).toBe('source');
   });
 
   it('calls a JVM test a test even when no directory of its path says so', () => {
@@ -192,6 +206,24 @@ describe('corresponds', () => {
     expect(corresponds('src/login.e2e.ts', 'src/login.ts')).toBe(true);
     expect(corresponds('e2e/login.cy.spec.ts', 'src/login.ts')).toBe(true);
     expect(corresponds('e2e/summary.test.cy.ts', 'src/summary.ts')).toBe(true);
+  });
+
+  it('does not count a document or a configuration file as a test', () => {
+    expect(corresponds('docs/api.spec.md', 'src/api.ts')).toBe(false);
+    expect(corresponds('docs/summary.test.md', 'src/summary.ts')).toBe(false);
+    expect(corresponds('api.spec.json', 'src/api.ts')).toBe(false);
+    expect(corresponds('src/summary.test.json', 'src/summary.ts')).toBe(false);
+  });
+
+  it('counts a feature file as the test of the file it exercises', () => {
+    expect(corresponds('features/login.spec.feature', 'src/login.ts')).toBe(true);
+  });
+
+  it('keeps the first segment of a test name', () => {
+    // `e2e.spec.ts` tests `e2e.ts`, not `spec.ts`.
+    expect(corresponds('tests/e2e.spec.ts', 'src/spec.ts')).toBe(false);
+    expect(corresponds('tests/e2e.spec.ts', 'src/e2e.ts')).toBe(true);
+    expect(corresponds('tests/cy.spec.ts', 'src/cy.ts')).toBe(true);
   });
 
   it('counts a JVM test in a support directory as the test it is', () => {

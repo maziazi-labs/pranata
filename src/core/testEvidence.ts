@@ -24,9 +24,14 @@
  *
  * Support code covers nothing: a helper, a mock, a fixture, and any file
  * that lives in a support directory (`support`, `helpers`, `fixtures`,
- * `mocks`, `testdata`, `plugins`, `utils`) are the code the tests run on,
- * not the test of a source file. A file in such a directory that carries a
- * test marker of its own is still a test.
+ * `__fixtures__`, `mocks`, `__mocks__`, `testdata`, `test-data`, `plugins`,
+ * `utils`) are the code the tests run on, not the test of a source file. A
+ * file in such a directory that carries a test marker of its own is still a
+ * test.
+ *
+ * A document and a configuration file are never the evidence of a source
+ * file, whatever their name says: `docs/summary.test.md` is documentation
+ * and `api.spec.json` is configuration.
  *
  * The directory is deliberately not part of the rule: a test may live next
  * to its source, under `tests/`, or under `spec/`, and all three are the
@@ -55,7 +60,7 @@
  * that are excluded are the ones that hold tooling rather than product code
  * — `script/`, `scripts/`, `tool/`, `tools/`, `bin/`, `fixture/`,
  * `fixtures/`, `benchmark/`, `benchmarks/`, `migration/`, `migrations/`,
- * `mocks/`, `__mocks__/`, `stories/`, `__stories__/`, `testdata/`
+ * `mocks/`, `__mocks__/`, `stories/`, `__stories__/`
  * at any depth, and `demo/`, `demos/`, `docs/`, `doc/`, `config/`,
  * `configs/`, `public/`, `static/`, `wwwroot/` at the top level — together
  * with a handful of file names that are build machinery whatever their
@@ -63,11 +68,11 @@
  *
  * The directories whose names are ordinary words are read at the top level
  * only, because a Java package path `com/example/` is not an examples
- * directory. The exception is `example`/`examples`/`sample`/`samples`: they
- * are read at any depth *unless* a package root (`com`, `org`, `net`, `io`,
- * `javax`, `edu`) sits above them, so `packages/ui/examples/` is tooling
- * while `src/main/java/com/example/` and `src/main/java/com/example/sample/`
- * are product code.
+ * directory. The exception is `example`/`examples`/`sample`/`samples`/
+ * `testdata`: they are read at any depth *unless* a package root (`com`,
+ * `org`, `net`, `io`, `javax`, `edu`) sits above them, so
+ * `packages/ui/examples/` is tooling while `src/main/java/com/example/` and
+ * `src/main/java/com/example/sample/` are product code.
  *
  * ## What could not be decided
  *
@@ -170,8 +175,6 @@ const NON_PRODUCT_DIRECTORIES = new Set([
   '__mocks__',
   'stories',
   '__stories__',
-  'testdata',
-  'test-data',
 ]);
 
 /**
@@ -203,7 +206,14 @@ const NON_PRODUCT_TOP_DIRECTORIES = new Set([
  * package-root exception below keeps `com/example/` — an ordinary Java
  * package path — product code.
  */
-const SAMPLE_CODE_DIRECTORIES = new Set(['example', 'examples', 'sample', 'samples']);
+const SAMPLE_CODE_DIRECTORIES = new Set([
+  'example',
+  'examples',
+  'sample',
+  'samples',
+  'testdata',
+  'test-data',
+]);
 
 /**
  * The directory names that are the root of a package rather than a folder.
@@ -466,14 +476,8 @@ export function classifyChangedFile(path: string): ChangedFileKind {
 
   if (isTestFile(directories, fileName)) return 'test';
 
-  if (DOCUMENTATION_EXTENSIONS.has(extension)) return 'documentation';
-  if (directories.includes('docs')) return 'documentation';
-  if (isDocumentationName(fileName)) return 'documentation';
-
-  if (CONFIGURATION_EXTENSIONS.has(extension)) return 'configuration';
-  if (CONFIGURATION_NAMES.has(fileName.toLowerCase())) return 'configuration';
-  if (fileName.toLowerCase().includes('.config.')) return 'configuration';
-  if (extension === 'json') return 'configuration';
+  if (isDocumentationFile(directories, fileName)) return 'documentation';
+  if (isConfigurationFile(fileName)) return 'configuration';
 
   if (ASSET_EXTENSIONS.has(extension)) return 'asset';
   if (directories.includes('assets')) return 'asset';
@@ -481,6 +485,32 @@ export function classifyChangedFile(path: string): ChangedFileKind {
   if (isSourceFile(directories, fileName, extension)) return 'source';
 
   return 'ignored';
+}
+
+/**
+ * Whether a file is documentation, whatever directory it sits in.
+ */
+function isDocumentationFile(directories: string[], fileName: string): boolean {
+  if (DOCUMENTATION_EXTENSIONS.has(extensionOf(fileName))) return true;
+  if (isDocumentationName(fileName)) return true;
+
+  return directories.some((directory) => {
+    const lower = directory.toLowerCase();
+    return lower === 'docs' || lower === 'doc';
+  });
+}
+
+/**
+ * Whether a file is configuration, whatever directory it sits in.
+ */
+function isConfigurationFile(fileName: string): boolean {
+  if (CONFIGURATION_EXTENSIONS.has(extensionOf(fileName))) return true;
+  if (extensionOf(fileName) === 'json') return true;
+
+  const lower = fileName.toLowerCase();
+  if (CONFIGURATION_NAMES.has(lower)) return true;
+
+  return lower.includes('.config.');
 }
 
 /**
@@ -518,6 +548,11 @@ const SUPPORT_FILE_SUFFIXES = [
  */
 export function corresponds(testPath: string, sourcePath: string): boolean {
   if (isSupportFile(testPath)) return false;
+  // Only a file this module calls a test can be the evidence of a source
+  // file: a document and a configuration file are not, whatever their name
+  // says.
+  if (classifyChangedFile(testPath) !== 'test') return false;
+
   return baseNameOfTest(testPath) === baseNameOfSource(sourcePath);
 }
 
@@ -535,7 +570,7 @@ function isSupportFile(testPath: string): boolean {
 
   // A file that carries a test marker is a test, wherever it sits; the
   // others are the code that supports the suite.
-  return !carriesTestMarker(fileName);
+  return !carriesTestMarker(testPath);
 }
 
 /**
@@ -563,7 +598,8 @@ const SUPPORT_DIRECTORIES = new Set([
  * The markers are the same ones `isTestFile` reads, so that the two never
  * disagree: a file that is called a test is never called support code.
  */
-function carriesTestMarker(fileName: string): boolean {
+function carriesTestMarker(path: string): boolean {
+  const { fileName } = splitPath(path);
   const stem = stripExtension(fileName).toLowerCase();
 
   if (TEST_NAME_SUFFIXES.some((suffix) => stem.endsWith(suffix))) return true;
@@ -595,11 +631,13 @@ function baseNameOfTest(path: string): string {
   let stem = stripExtension(fileName);
 
   // The end-to-end marker is part of the test marker, not part of the name:
-  // `login.cy.ts` tests `login.ts`, and so does `login.cy.spec.ts`.
+  // `login.cy.ts` tests `login.ts`, and so does `login.cy.spec.ts`. The
+  // first segment is kept, so that a file called `e2e.spec.ts` still tests
+  // `e2e.ts` rather than `spec.ts`.
   const withoutEndToEnd = stem
     .split('.')
-    .filter((segment) => !END_TO_END_NAME_SEGMENTS.has(segment.toLowerCase()));
-  if (withoutEndToEnd.length > 0 && withoutEndToEnd.length < stem.split('.').length) {
+    .filter((segment, index) => index === 0 || !END_TO_END_NAME_SEGMENTS.has(segment.toLowerCase()));
+  if (withoutEndToEnd.length < stem.split('.').length) {
     stem = withoutEndToEnd.join('.');
   }
 
@@ -692,12 +730,13 @@ function isTestFile(directories: string[], fileName: string): boolean {
   const lowerDirectories = directories.map((directory) => directory.toLowerCase());
   const stem = stripExtension(fileName).toLowerCase();
 
-  // The end-to-end marker is read only in code: `docs/guide.e2e.md` is
-  // documentation, not a test.
-  const extension = extensionOf(fileName);
-  const isCode = SOURCE_EXTENSIONS.has(extension);
+  // A name marker is read only in a file that could be code or a test: a
+  // document (`docs/api.spec.md`) and a configuration file (`api.spec.json`)
+  // are neither, and are not the evidence of a source file.
+  const carriesMarker =
+    !isDocumentationFile(directories, fileName) && !isConfigurationFile(fileName);
 
-  if (isCode && hasEndToEndMarker(stem)) return true;
+  if (carriesMarker && hasEndToEndMarker(stem)) return true;
 
   const holdsSampleData = lowerDirectories.some((directory) => SAMPLE_DATA_DIRECTORIES.has(directory));
   if (!holdsSampleData && lowerDirectories.some((directory) => END_TO_END_DIRECTORIES.has(directory))) {
@@ -708,23 +747,16 @@ function isTestFile(directories: string[], fileName: string): boolean {
     return true;
   }
 
-  const lower = fileName.toLowerCase();
+  if (!carriesMarker) return false;
 
-  // The name markers are read only in code: `docs/api.spec.md` is
-  // documentation, and a documentation file is not the evidence of a
-  // source file.
-  if (isCode) {
-    if (
-      TEST_NAME_SUFFIXES.some(
-        (suffix) => lower.endsWith(`${suffix}.${extension}`) || stem.endsWith(suffix),
-      ) ||
-      TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))
-    ) {
-      return true;
-    }
+  if (
+    TEST_NAME_SUFFIXES.some((suffix) => stem.endsWith(suffix)) ||
+    TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))
+  ) {
+    return true;
   }
 
-  if (!JVM_EXTENSIONS.has(extension)) return false;
+  if (!JVM_EXTENSIONS.has(extensionOf(fileName))) return false;
 
   const originalStem = stripExtension(fileName);
   return JVM_TEST_INFIXES.some(
