@@ -8,7 +8,7 @@
  * - **Tier 1 — every file, weighted.** Every changed file that carries diff
  *   content stays in the text. The budget is shared out between them in
  *   proportion to how risky they are, and a file is never cut short while a
- *   file that ranks above it keeps more of the change. A file that only the
+ *   file that ranks above it holds more characters. A file that only the
  *   diffstat knows about has no content to keep, and the packer says so
  *   rather than letting it pass for a file that is in the text.
  * - **Tier 2 — the diffstat and the riskiest files.** The whole diffstat is
@@ -52,6 +52,9 @@ export const DEFAULT_TOKEN_BUDGET = 2000;
 
 /** The most files whose content Tier 2 keeps. */
 export const MAX_TIER_2_FILES = 5;
+
+/** The most passes the repair of the risk order may take. */
+const MAX_REPAIR_PASSES = 8;
 
 /** One changed file and the diff lines of it. */
 export interface PackerFile {
@@ -523,7 +526,54 @@ function correctOrder(
     if (!changed) break;
   }
 
+  repairOrder(entries, granted);
   shrinkToBudget(entries, granted, budget);
+}
+
+/**
+ * Repairs the risk order where the correction could not.
+ *
+ * The correction moves content up, and a move can undo the move before it:
+ * a file that takes characters from the file below it may end up holding
+ * more than the file above it. Where that happens, the file below gives up
+ * what it holds above the file above it, and the characters are not given
+ * back — the order is worth more than the room.
+ *
+ * A file whose first line is longer than the file above holds keeps that
+ * line: a file with no line at all is a file the text does not cover, and
+ * that is Tier 2's job, not Tier 1's.
+ *
+ * @param entries the files, in reading order
+ * @param granted how many characters each file may use, changed in place
+ */
+function repairOrder(entries: Entry[], granted: Map<string, number>): void {
+  for (let pass = 0; pass < MAX_REPAIR_PASSES; pass += 1) {
+    let changed = false;
+
+    for (let index = 1; index < entries.length; index += 1) {
+      const above = entries[index - 1];
+      const below = entries[index];
+      if (above === undefined || below === undefined) continue;
+
+      const aboveChars = fitLines(above, granted.get(above.path) ?? 0).chars;
+      const belowChars = fitLines(below, granted.get(below.path) ?? 0).chars;
+
+      // The file above is whole, so it cannot take any more.
+      if (aboveChars >= above.need) continue;
+      // The file below holds no more than the file above: the order holds.
+      if (belowChars <= aboveChars) continue;
+
+      // The file below gives up what it holds above the file above it, but
+      // it keeps its first line.
+      const belowAllowance = granted.get(below.path) ?? 0;
+      const capped = Math.min(belowAllowance, aboveChars);
+      if (capped <= 0) continue;
+      granted.set(below.path, capped);
+      changed = true;
+    }
+
+    if (!changed) break;
+  }
 }
 
 /**
@@ -672,7 +722,7 @@ function packTierOne(
   const parts: string[] = [];
   if (elidedFiles.length > 0) {
     parts.push(
-      `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; the riskiest files keep at least as much of their change as the files below them.`,
+      `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; no file holds more characters than the file above it.`,
     );
   }
   if (compacted.length > 0) {

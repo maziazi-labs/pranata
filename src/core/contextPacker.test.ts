@@ -200,6 +200,30 @@ describe('packContext — a pull request that does not fit', () => {
     );
   });
 
+  it('holds the risk order in the characters that are left', () => {
+    // Six files of the same churn, so the ranking orders them by path, and
+    // lines of very different lengths. Before the repair of the order, the
+    // second file kept more characters than the first.
+    const lengths = [195, 105, 60, 300, 195, 105];
+    const files = lengths.map((length, index) => ({
+      path: `src/file-${index}.ts`,
+      lines: Array.from({ length: 80 }, () => `+${'x'.repeat(length - 1)}`),
+    }));
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked: rankedFor(files),
+      budget: 900,
+    });
+
+    expect(packed.tier).toBe(1);
+    const held = files.map((file) => charsHeld(packed.text, file.path));
+    for (let index = 1; index < held.length; index++) {
+      expect(held[index - 1]).toBeGreaterThanOrEqual(held[index] ?? 0);
+    }
+  });
+
   it('keeps the budget busy while it shortens the files', () => {
     const files = Array.from({ length: 3 }, (_unused, index) => ({
       path: `src/file-${index}.ts`,
