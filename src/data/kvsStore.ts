@@ -285,8 +285,8 @@ const issuedScopes = new WeakSet<object>();
 export function eventScope(payload: unknown): EventScope {
   if (!isPullRequestEvent(payload)) {
     throw new KvsStoreError(
-      'an event scope needs a pull request event: an eventType of avi:bitbucket:…, ' +
-        'a repository with a uuid and a pull request with an id',
+      'an event scope needs a pull request event: an eventType of avi:bitbucket:… ' +
+        'and a repository with a uuid',
     );
   }
   const scope: EventScope = { kind: 'event' };
@@ -686,18 +686,20 @@ export async function readOpenPrIndex(): Promise<OpenPrIndex> {
  *
  * The entry expires on its own after a month, so an entry whose pull request
  * was closed without an event does not stay in the store forever.
+ *
+ * Returns whether the platform will expire the entry on its own.
  */
 export async function upsertOpenPr(
   scope: EventScope,
   repoUuid: string,
   prId: number | string,
   now: number = Date.now(),
-): Promise<void> {
+): Promise<boolean> {
   requireEventScope(scope);
   const id = normalizePrId(prId);
   const at = requireMoment(now);
   const bare = unwrapUuid(repoUuid);
-  await setWithTtl(
+  return setWithTtl(
     openPrKey(bare, id),
     {
       repoUuid: bare,
@@ -1155,24 +1157,22 @@ async function listKeys(
   }
 }
 
-/** Whether a payload is a pull request event. */
+/**
+ * Whether a payload is a pull request event.
+ *
+ * The event trigger carries an `eventType` of `avi:bitbucket:…` and the
+ * repository it happened in. The merge check carries a different payload —
+ * `trigger.type` — and the merge check reads, so it is not given a scope.
+ */
 function isPullRequestEvent(payload: unknown): boolean {
   if (typeof payload !== 'object' || payload === null) {
     return false;
   }
-  const candidate = payload as { eventType?: unknown; pullrequest?: unknown; repository?: unknown };
+  const candidate = payload as { eventType?: unknown; repository?: unknown };
   if (typeof candidate.eventType !== 'string') {
     return false;
   }
   if (!candidate.eventType.startsWith('avi:bitbucket:')) {
-    return false;
-  }
-  const pullRequest = candidate.pullrequest;
-  if (typeof pullRequest !== 'object' || pullRequest === null) {
-    return false;
-  }
-  const id = (pullRequest as { id?: unknown }).id;
-  if (typeof id !== 'number' && typeof id !== 'string') {
     return false;
   }
   const repository = candidate.repository;

@@ -370,6 +370,17 @@ describe('kvsStore — the scopes that allow a write', () => {
     expect(() => eventScope(undefined)).toThrow(KvsStoreError);
   });
 
+  it('refuses an event scope for the payload of a merge check', () => {
+    const mergeCheck = {
+      workspace: { uuid: BARE_REPO },
+      repository: { uuid: REPO },
+      pullrequest: { id: 7 },
+      trigger: { type: 'avi:bitbucket:created:pullrequest' },
+    };
+
+    expect(() => eventScope(mergeCheck)).toThrow(KvsStoreError);
+  });
+
   it('takes an event scope for a pull request event', () => {
     expect(eventScope(EVENT).kind).toBe('event');
   });
@@ -748,8 +759,9 @@ describe('kvsStore — the open pull-request index', () => {
   });
 
   it('asks the platform to expire the entry, so a forgotten entry goes away', async () => {
-    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    const expiryScheduled = await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
 
+    expect(expiryScheduled).toBe(true);
     expect(fake.setOptions.get(openPrKey(REPO, 7))?.ttl).toEqual({
       value: OPEN_PR_TTL_DAYS,
       unit: 'DAYS',
