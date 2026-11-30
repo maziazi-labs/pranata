@@ -14,7 +14,9 @@
  * - **`delivery_event`** — one row per decision the app records. Every
  *   number on the dashboard is an aggregate over this table **read at read
  *   time**: no metric is stored pre-computed, because a stored metric is a
- *   metric nobody can audit.
+ *   metric nobody can audit. The instant of a decision is held with the
+ *   thousandth of a second, because the key of a row is the decision
+ *   itself, and two decisions taken in the same second are two decisions.
  * - **`file_bug_history`** — one row per file that has been blamed: how many
  *   bugs it carried and when the last one happened. This is the closed loop
  *   with the Check module: the risk ranking reads it, so a file that has been
@@ -154,7 +156,7 @@ export const SCHEMA_STATEMENTS: readonly SchemaStatement[] = [
   pr_key VARCHAR(${COLUMN_LIMITS.prKey}) NOT NULL,
   event_type VARCHAR(${COLUMN_LIMITS.eventType}) NOT NULL,
   actor_id VARCHAR(${COLUMN_LIMITS.actorId}) NOT NULL DEFAULT '',
-  occurred_at DATETIME NOT NULL,
+  occurred_at DATETIME(3) NOT NULL,
   detail VARCHAR(${COLUMN_LIMITS.detail}) NOT NULL DEFAULT '',
   PRIMARY KEY (id),
   UNIQUE KEY uniq_${DELIVERY_EVENT_TABLE} (pr_key, event_type, occurred_at, actor_id),

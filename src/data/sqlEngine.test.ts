@@ -23,6 +23,11 @@ import { SCHEMA_STATEMENTS } from './sqlSchema';
  * understands the same statements; a MySQL 8 server is the closest thing
  * to it that runs on a laptop.
  *
+ * **The test empties the tables it uses.** It drops the four tables of
+ * the schema at the start and deletes their rows at the end, so that it
+ * can be run again and always answer the same. Point it at a database
+ * that holds something you want to keep, and the test will take it away.
+ *
  * ```
  * docker run -d --name pranata-mysql -p 3307:3306 \
  *   -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=pranata mysql:8
@@ -30,7 +35,7 @@ import { SCHEMA_STATEMENTS } from './sqlSchema';
  * ```
  */
 
-const URL = process.env['PRANATA_SQL_URL'];
+const ENGINE_URL = process.env['PRANATA_SQL_URL'];
 
 /**
  * The rows an answer holds.
@@ -46,15 +51,32 @@ function rowsOf(answer: unknown): Record<string, unknown>[] {
   return Array.isArray(rows) ? rows : [];
 }
 
-/** The engine, or nothing when there is none to talk to. */
+/**
+ * The engine, or nothing when there is none to talk to.
+ *
+ * The connection is made with `dateStrings`, so that a `DATETIME` comes
+ * back as the text that was written. The driver would otherwise hand it
+ * over as a `Date` read in the time zone of the machine, and the round
+ * trip could not be checked at all.
+ */
 async function engine(): Promise<Connection> {
   const mysql = await import('mysql2/promise');
-  return await mysql.createConnection(URL ?? 'mysql://root@127.0.0.1:3306/pranata');
+  const url = new globalThis.URL(
+    ENGINE_URL ?? 'mysql://root@127.0.0.1:3306/pranata',
+  );
+  return await mysql.createConnection({
+    host: url.hostname,
+    port: Number(url.port || 3306),
+    user: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password),
+    database: url.pathname.replace(/^\//, ''),
+    dateStrings: true,
+  });
 }
 
 // The test is skipped, not passed, when there is no engine to talk to: a
 // check that did not run must not look like a check that passed.
-describe.skipIf(URL === undefined)('the statements, against a real engine', () => {
+describe.skipIf(ENGINE_URL === undefined)('the statements, against a real engine', () => {
   it('applies the schema and runs every statement', async () => {
     const connection = await engine();
 
@@ -90,6 +112,14 @@ describe.skipIf(URL === undefined)('the statements, against a real engine', () =
         'Adds the timezone handling to the invoice export.',
       ]);
 
+      // The instant is written in UTC and read back in UTC: the text that
+      // comes back is the text that went in.
+      const owned = await connection.execute(
+        'SELECT merged_at FROM pr_ownership WHERE pr_key = ?',
+        [prKey],
+      );
+      expect(rowsOf(owned)[0]?.merged_at).toBe('2026-12-01 10:00:00');
+
       const files = ownershipFilesStatement(prKey, ['src/core/invoice.ts', 'tests/invoice.test.ts']);
       await connection.execute(files.query, files.params);
 
@@ -97,7 +127,7 @@ describe.skipIf(URL === undefined)('the statements, against a real engine', () =
         prKey,
         'CHECK_PASS',
         'author-1',
-        '2026-12-01 10:00:00',
+        '2026-12-01 10:00:00.000',
         '{"reason":"nothing was wrong"}',
       ]);
 
@@ -105,7 +135,7 @@ describe.skipIf(URL === undefined)('the statements, against a real engine', () =
         {
           filePath: './src/core/invoice.ts',
           bugCountDelta: 1,
-          lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+          lastBugAt: new Date('2026-12-01T08:00:00.000Z'),
           lastPrKey: prKey,
         },
       ]);
@@ -114,10 +144,19 @@ describe.skipIf(URL === undefined)('the statements, against a real engine', () =
       const read = bugHistoryReadStatement(['src/core/invoice.ts']);
       const historyRows = await connection.execute(read.query, read.params);
       expect(rowsOf(historyRows)).toHaveLength(1);
+      // The bug history carries its instant too.
+      expect(rowsOf(historyRows)[0]?.last_bug_at).toBe('2026-12-01 08:00:00');
+      expect(rowsOf(historyRows)[0]?.bug_count).toBe(1);
 
       const attribution = attributionStatement(['src/core/invoice.ts'], ['src/core']);
       const attributionRows = await connection.execute(attribution.query, attribution.params);
       expect(rowsOf(attributionRows)).toHaveLength(1);
+
+      // A lookup that names only files is an ordinary one, and the
+      // statement that answers it is a statement the engine can run.
+      const filesOnly = attributionStatement(['src/core/invoice.ts'], []);
+      const filesOnlyRows = await connection.execute(filesOnly.query, filesOnly.params);
+      expect(rowsOf(filesOnlyRows)).toHaveLength(1);
 
       const page = await connection.execute(STATEMENTS.readDeliveryEvents, [20, 0]);
       expect(rowsOf(page)).toHaveLength(1);
@@ -134,28 +173,55 @@ describe.skipIf(URL === undefined)('the statements, against a real engine', () =
         prKey,
         'CHECK_PASS',
         'author-1',
-        '2026-12-01 10:00:00',
+        '2026-12-01 10:00:00.000',
         '{"reason":"nothing was wrong"}',
       ]);
       const totalAgain = await connection.execute(STATEMENTS.countDeliveryEvents, []);
       expect(rowsOf(totalAgain)[0]?.total).toBe(1);
 
-      // The bug count is added, and the newest bug wins the date.
+      // Two decisions of the same kind, taken in the same second, are two
+      // decisions: the key holds the thousandth of the second.
+      await connection.execute(STATEMENTS.recordDeliveryEvent, [
+        prKey,
+        'CHECK_PASS',
+        'author-1',
+        '2026-12-01 10:00:00.500',
+        '{"reason":"a second check passed"}',
+      ]);
+      const totalThird = await connection.execute(STATEMENTS.countDeliveryEvents, []);
+      expect(rowsOf(totalThird)[0]?.total).toBe(2);
+
+      // The bug count is added. An older bug does not take the date, and
+      // it does not take the pull request that belongs to the newer date:
+      // the two have to belong to the same bug.
       const later = bugHistoryStatement([
         {
           filePath: 'src/core/invoice.ts',
           bugCountDelta: 2,
-          lastBugAt: new Date('2026-12-01T08:00:00.000Z'),
-          lastPrKey: prKey,
+          lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+          lastPrKey: 'repo-uuid:7',
         },
       ]);
       await connection.execute(later.query, later.params);
       const historyAgain = await connection.execute(read.query, read.params);
       expect(rowsOf(historyAgain)[0]?.bug_count).toBe(3);
+      expect(rowsOf(historyAgain)[0]?.last_bug_at).toBe('2026-12-01 08:00:00');
+
+      const paired = await connection.execute(
+        'SELECT last_bug_at, last_pr_key FROM file_bug_history WHERE file_path = ?',
+        ['src/core/invoice.ts'],
+      );
+      expect(rowsOf(paired)[0]?.last_bug_at).toBe('2026-12-01 08:00:00');
+      expect(rowsOf(paired)[0]?.last_pr_key).toBe(prKey);
 
       await connection.execute(STATEMENTS.deleteOwnershipFiles, [prKey]);
       await connection.execute(STATEMENTS.deleteOwnership, [prKey]);
     } finally {
+      // The tables are left as they were found: empty.
+      await connection.query('DELETE FROM delivery_event');
+      await connection.query('DELETE FROM file_bug_history');
+      await connection.query('DELETE FROM pr_ownership_file');
+      await connection.query('DELETE FROM pr_ownership');
       await connection.end();
     }
   });

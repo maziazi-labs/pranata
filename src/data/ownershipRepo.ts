@@ -31,6 +31,11 @@
  *   delivery log outlives the deployments that wrote it, so a decision a
  *   later release added is skipped and counted instead of costing the
  *   dashboard the whole page.
+ * - **A decision is written with the instant of the decision.** The
+ *   delivery log holds a key of its own, so a trigger that is retried
+ *   writes one decision and not two — but only if the retry writes the
+ *   same instant. A row written with the time of the write is a second
+ *   decision, and the dashboard would count the same decision twice.
  * - **The row is bounded.** A value is checked against the width of the
  *   column it goes into before it is written, so what the engine would
  *   refuse is refused here first, with a reason, instead of failing in the
@@ -78,6 +83,18 @@ export const FILES_PER_STATEMENT = 100;
 
 /** How many rows the bug attribution lookup may return. */
 export const BUG_ATTRIBUTION_LIMIT = 10;
+
+/**
+ * How many files, and how many modules, one attribution lookup may name.
+ *
+ * The lookup is one statement, so its lists are bound into one statement:
+ * a bug report that named thousands of files would make a statement that
+ * has to be parsed, sent and answered inside five seconds. The list is
+ * refused rather than truncated, because a lookup that quietly drops half
+ * of the files would answer a different question than the one that was
+ * asked.
+ */
+export const MAX_ATTRIBUTION_ITEMS = 100;
 
 /** How many rows one page of the dashboard may hold. */
 export const MAX_PAGE_SIZE = 100;
@@ -138,7 +155,16 @@ export interface DeliveryEventRecord {
   eventType: DeliveryEventType;
   /** Who decided it. */
   actorId: string;
-  /** When it was decided. */
+  /**
+   * When it was decided.
+   *
+   * **This has to be the instant of the decision, not the moment the row
+   * was written.** The delivery log holds a key of its own, so a trigger
+   * that is retried writes one decision and not two — but only if the retry
+   * writes the same instant. A row written with the time of the write
+   * would be a second decision, and the dashboard would count the same
+   * decision twice.
+   */
   occurredAt: Date;
   /** A small JSON object with the detail of the decision. */
   detail: string;
@@ -206,6 +232,16 @@ export interface DeliveryEventPage {
   rows: DeliveryEventRow[];
   /** How many rows were skipped because their decision is not one this version knows. */
   unknownTypeCount: number;
+  /**
+   * Whether the log holds rows past this page.
+   *
+   * A page that comes back short is not the end of the log: the rows of a
+   * decision this version cannot name are skipped, so a page of twenty can
+   * come back with fifteen rows while the log holds a hundred more. The
+   * page says whether there is more, so the dashboard does not have to
+   * guess.
+   */
+  hasMore: boolean;
 }
 
 /** How many times each decision has been recorded. */
@@ -316,26 +352,39 @@ ON DUPLICATE KEY UPDATE detail = VALUES(detail)`,
    * same bug: a row that carries yesterday's date and last week's pull
    * request says the wrong thing about both.
    *
+   * **The pull request is assigned first, on purpose.** The assignments of
+   * an upsert are made in order, and each one sees what the ones before it
+   * have already written. The pull request is compared against the date
+   * that is *stored*, so it has to be decided before the date is
+   * overwritten; the other order would compare the new date against itself
+   * and always say yes.
+   *
    * `VALUES()` is how the row that would have been inserted is named. The
    * engine is TiDB, which supports it.
    */
   updateFileBugHistory: `ON DUPLICATE KEY UPDATE
   bug_count = bug_count + VALUES(bug_count),
-  last_bug_at = GREATEST(COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_bug_at)),
-  last_pr_key = IF(VALUES(last_bug_at) >= COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_pr_key), last_pr_key)`,
+  last_pr_key = IF(VALUES(last_bug_at) >= COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_pr_key), last_pr_key),
+  last_bug_at = GREATEST(COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_bug_at))`,
   readBugHistory: `SELECT file_path, bug_count, last_bug_at FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path IN `,
   /**
    * The attribution lookup.
    *
    * The two lists are marked, because a bug report names files *and* the
-   * modules around them, and both are worth looking for. The marks are
-   * replaced by the placeholders of the two lists when the statement is
-   * run, so the statement stays one statement.
+   * modules around them, and both are worth looking for. The mark is
+   * replaced by the conditions of the lists that are not empty when the
+   * statement is run, so the statement stays one statement.
+   *
+   * **A list that is empty is left out of the statement.** An `IN ()` with
+   * nothing in it is not valid SQL, and a bug report that names only files
+   * — or only a module — is an ordinary report, not a broken one. The
+   * condition that is left out is the condition that had nothing to look
+   * for.
    */
   topBugAttribution: `SELECT o.pr_key, o.author_id, o.reviewer_id, o.jira_keys, o.merged_at, o.summary
 FROM ${PR_OWNERSHIP_FILE_TABLE} f
 JOIN ${PR_OWNERSHIP_TABLE} o ON o.pr_key = f.pr_key
-WHERE f.file_path IN (__PATHS__) OR f.module_prefix IN (__MODULES__)
+WHERE __WHERE__
 ORDER BY o.merged_at DESC
 LIMIT ${BUG_ATTRIBUTION_LIMIT}`,
   readDeliveryEvents: `SELECT id, pr_key, event_type, actor_id, occurred_at, detail
@@ -394,6 +443,15 @@ export interface BoundStatement {
 /**
  * The statement that writes the files of a pull request.
  *
+ * The paths are normalised here, not by the caller: this statement is
+ * exported, so the boundary has to be safe on its own. A file that is
+ * written as `./src/a.ts` and looked for as `src/a.ts` is two rows of the
+ * same file, and a file counted twice is a file that looks riskier than it
+ * is.
+ *
+ * A list with nothing in it is refused: a statement with no rows is not a
+ * statement the engine can run.
+ *
  * @param prKey the pull request, as `{repoUuid}:{prId}`
  * @param files the paths it changed
  * @returns the statement and the values bound to it
@@ -402,10 +460,14 @@ export function ownershipFilesStatement(
   prKey: string,
   files: readonly string[],
 ): BoundStatement {
+  if (files.length === 0) {
+    throw new SqlDataError('refused', 'A pull request cannot change no files.');
+  }
   const placeholders = files.map(() => '(?, ?, ?)').join(', ');
   const params: Array<string | number | null> = [];
   for (const file of files) {
-    params.push(prKey, file, modulePrefixOf(file));
+    const path = normalizePath(file);
+    params.push(prKey, path, modulePrefixOf(path));
   }
   return {
     query: `${STATEMENTS.insertOwnershipFiles}${placeholders} ${STATEMENTS.updateOwnershipFile}`,
@@ -416,10 +478,16 @@ export function ownershipFilesStatement(
 /**
  * The statement that writes the bug history of some files.
  *
+ * The paths are normalised here, for the same reason as the files of a pull
+ * request: the boundary is safe on its own.
+ *
  * @param entries the files that have been blamed
  * @returns the statement and the values bound to it
  */
 export function bugHistoryStatement(entries: readonly BugHistoryEntryToSave[]): BoundStatement {
+  if (entries.length === 0) {
+    throw new SqlDataError('refused', 'A bug history cannot hold no files.');
+  }
   const placeholders = entries.map(() => '(?, ?, ?, ?)').join(', ');
   const params: Array<string | number | null> = [];
   for (const entry of entries) {
@@ -439,10 +507,16 @@ export function bugHistoryStatement(entries: readonly BugHistoryEntryToSave[]): 
 /**
  * The statement that reads the bug history of some paths.
  *
+ * The paths are normalised here, so that the file is looked for under the
+ * spelling it was stored under.
+ *
  * @param paths the paths to read
  * @returns the statement and the values bound to it
  */
 export function bugHistoryReadStatement(paths: readonly string[]): BoundStatement {
+  if (paths.length === 0) {
+    throw new SqlDataError('refused', 'A bug history cannot be read for no paths.');
+  }
   const placeholders = paths.map(() => '?').join(', ');
   return {
     query: `${STATEMENTS.readBugHistory}(${placeholders})`,
@@ -454,6 +528,10 @@ export function bugHistoryReadStatement(paths: readonly string[]): BoundStatemen
  * The statement that looks for the pull requests that touched some files
  * or modules.
  *
+ * A list that is empty is left out of the statement, because an `IN ()`
+ * with nothing in it is not valid SQL — and a bug report that names only
+ * files, or only a module, is an ordinary report.
+ *
  * @param paths the paths of the files to look for
  * @param modulePrefixes the modules to look for
  * @returns the statement and the values bound to it
@@ -464,11 +542,24 @@ export function attributionStatement(
 ): BoundStatement {
   const normalizedPaths = paths.map((path) => normalizePath(path));
   const normalizedModules = modulePrefixes.map((prefix) => normalizePath(prefix));
+
+  const conditions: string[] = [];
+  const params: Array<string | number | null> = [];
+  if (normalizedPaths.length > 0) {
+    conditions.push(`f.file_path IN (${normalizedPaths.map(() => '?').join(', ')})`);
+    params.push(...normalizedPaths);
+  }
+  if (normalizedModules.length > 0) {
+    conditions.push(`f.module_prefix IN (${normalizedModules.map(() => '?').join(', ')})`);
+    params.push(...normalizedModules);
+  }
+  if (conditions.length === 0) {
+    throw new SqlDataError('refused', 'An attribution lookup cannot look for nothing.');
+  }
+
   return {
-    query: STATEMENTS.topBugAttribution
-      .replace('__PATHS__', normalizedPaths.map(() => '?').join(', '))
-      .replace('__MODULES__', normalizedModules.map(() => '?').join(', ')),
-    params: [...normalizedPaths, ...normalizedModules],
+    query: STATEMENTS.topBugAttribution.replace('__WHERE__', conditions.join(' OR ')),
+    params,
   };
 }
 
@@ -513,7 +604,11 @@ function asCount(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value;
   }
-  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+  // A count may arrive as a number, as an integer spelling, or as a
+  // spelling with a fractional part that is zero: `3`, `'3'` and `'3.0'`
+  // are the same count, and a count is never refused because of the way it
+  // was written.
+  if (typeof value === 'string' && /^-?\d+(?:\.0+)?$/.test(value.trim())) {
     return Number(value.trim());
   }
   return null;
@@ -535,6 +630,25 @@ export function toSqlDateTime(value: Date): string {
     throw new SqlDataError('invalid', 'The instant is not an instant.');
   }
   return value.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/**
+ * The instant, as the engine stores it — with the thousandth of a second.
+ *
+ * The delivery log holds a key of its own, so a trigger that is retried
+ * writes one decision and not two. A key with the second in it would fold
+ * two decisions taken in the same second into one row and lose the reason
+ * of the first; the thousandth of a second is what the key needs to tell
+ * one decision from another.
+ *
+ * @param value the instant to write
+ * @returns the instant in the engine's format
+ */
+export function toSqlDateTimeMillis(value: Date): string {
+  if (Number.isNaN(value.getTime())) {
+    throw new SqlDataError('invalid', 'The instant is not an instant.');
+  }
+  return value.toISOString().slice(0, 23).replace('T', ' ');
 }
 
 /**
@@ -792,7 +906,7 @@ export async function recordDeliveryEvent(event: DeliveryEventRecord): Promise<v
       event.prKey,
       event.eventType,
       event.actorId,
-      toSqlDateTime(event.occurredAt),
+      toSqlDateTimeMillis(event.occurredAt),
       event.detail,
     ],
     `the decision ${event.eventType} of ${event.prKey}`,
@@ -903,6 +1017,18 @@ export async function topBugAttribution(
   if (query.paths.length === 0 && query.modulePrefixes.length === 0) {
     return [];
   }
+  if (query.paths.length > MAX_ATTRIBUTION_ITEMS) {
+    throw new SqlDataError(
+      'too-large',
+      `An attribution lookup cannot name more than ${MAX_ATTRIBUTION_ITEMS} files.`,
+    );
+  }
+  if (query.modulePrefixes.length > MAX_ATTRIBUTION_ITEMS) {
+    throw new SqlDataError(
+      'too-large',
+      `An attribution lookup cannot name more than ${MAX_ATTRIBUTION_ITEMS} modules.`,
+    );
+  }
 
   await ensureSchema();
   const statement = attributionStatement(query.paths, query.modulePrefixes);
@@ -949,8 +1075,13 @@ export async function topBugAttribution(
  * one decision of a kind this version cannot name must not cost the
  * dashboard the whole page.
  *
+ * **A short page is not the end of the log.** The rows that are skipped
+ * make a page shorter than it asked for, so the page says whether the log
+ * holds rows past it: `hasMore` is the answer.
+ *
  * @param page the page to read
- * @returns the rows of that page, and how many were skipped
+ * @returns the rows of that page, how many were skipped, and whether the
+ *   log holds rows past it
  */
 export async function readDeliveryEvents(page: {
   limit: number;
@@ -963,19 +1094,29 @@ export async function readDeliveryEvents(page: {
   const offset = Math.min(Math.max(Math.trunc(page.offset), 0), MAX_PAGE_OFFSET);
 
   await ensureSchema();
+  // One row more than the page holds, so that the page can say whether
+  // the log holds rows past it. A row that comes back after the page is
+  // the sign, and it is not read.
   const rows = await selectRows<DeliveryEventRowRaw>(
     STATEMENTS.readDeliveryEvents,
-    [limit, offset],
+    [limit + 1, offset],
     'the delivery log',
   );
+  const hasMore = rows.length > limit;
+  const pageRows = rows.slice(0, limit);
 
   const known: DeliveryEventRow[] = [];
   let unknownTypeCount = 0;
-  for (const row of rows) {
+  for (const row of pageRows) {
     const id = asCount(row.id);
     const occurredAt = fromSqlDateTime(row.occurred_at);
     if (
       id === null ||
+      // The number of a row is a `BIGINT`, and a number past the safe
+      // range cannot be held exactly by a JavaScript number. Such a row
+      // is refused rather than read as a number that is not the one that
+      // is stored.
+      !Number.isSafeInteger(id) ||
       typeof row.pr_key !== 'string' ||
       typeof row.actor_id !== 'string' ||
       typeof row.detail !== 'string' ||
@@ -1000,7 +1141,7 @@ export async function readDeliveryEvents(page: {
     });
   }
 
-  return { rows: known, unknownTypeCount };
+  return { rows: known, unknownTypeCount, hasMore };
 }
 
 /**

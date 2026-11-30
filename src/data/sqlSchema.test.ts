@@ -124,7 +124,7 @@ describe('the schema statements', () => {
     expect(events?.statement).toContain('pr_key VARCHAR(128) NOT NULL');
     expect(events?.statement).toContain('event_type VARCHAR(64) NOT NULL');
     expect(events?.statement).toContain('actor_id VARCHAR(128) NOT NULL');
-    expect(events?.statement).toContain('occurred_at DATETIME NOT NULL');
+    expect(events?.statement).toContain('occurred_at DATETIME(3) NOT NULL');
     expect(events?.statement).toContain('detail VARCHAR(1024) NOT NULL');
 
     const bugs = SCHEMA_STATEMENTS.find((migration) => migration.name === '004_file_bug_history');
@@ -166,6 +166,14 @@ describe('the schema statements', () => {
     expect(events?.statement).toContain(
       'UNIQUE KEY uniq_delivery_event (pr_key, event_type, occurred_at, actor_id)',
     );
+  });
+
+  it('holds the instant of a decision with the thousandth of a second', () => {
+    // The key of a row is the decision itself. A key with the second in
+    // it would fold two decisions taken in the same second into one row,
+    // and the reason of the first would be lost.
+    const events = SCHEMA_STATEMENTS.find((migration) => migration.name === '003_delivery_event');
+    expect(events?.statement).toContain('occurred_at DATETIME(3) NOT NULL');
   });
 
   it('gives the file table a primary key of the pull request and the file', () => {
