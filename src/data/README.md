@@ -117,3 +117,101 @@ the whole truth.
 An install without the query API can only see the keys this module writes,
 so `listingComplete` is `false` there and a key another part of the app
 wrote under the same prefix may have survived unseen.
+
+---
+
+# The SQL contract
+
+`src/data/sqlSchema.ts` and `src/data/ownershipRepo.ts` are the only two
+places in `src/` that talk to `@forge/sql`. This part of the file is the
+contract they keep, in the repository rather than in a plan document, so a
+reviewer can check a caller against it without leaving the pull request.
+
+The design rules and the reasons behind them are in the module headers;
+this part is the reference: the tables, the statements, the bounds and what
+a caller sees when the store cannot answer.
+
+## The tables
+
+| Table | One row is | Written by | Read by |
+|---|---|---|---|
+| `pr_ownership` | one merged pull request | the Trace module | the Trace card, the dashboard |
+| `pr_ownership_file` | one changed file of one pull request | the Trace module | the bug attribution lookup |
+| `delivery_event` | one decision the app took | every module that decides something | the dashboard |
+| `file_bug_history` | one file that has been blamed | the Trace module | the Check risk ranking |
+
+`pr_ownership` is the index: `pr_key`, `author_id`, `reviewer_id`,
+`jira_keys`, `merged_at`, `summary`. `pr_ownership_file` is the lookup
+path: `pr_key`, `file_path`, `module_prefix`. `delivery_event` is the
+metrics source: `id`, `pr_key`, `event_type`, `actor_id`, `occurred_at`,
+`detail`. `file_bug_history` is the closed loop with the Check module:
+`file_path`, `bug_count`, `last_bug_at`, `last_pr_key`.
+
+There are **no foreign keys** — the engine does not support them — so a
+delete removes the rows of `pr_ownership_file` first and the row of
+`pr_ownership` after. The reverse order would leave files behind that
+point at nothing.
+
+Every table is created by a **named migration**. The names are stable, and
+the platform's runner remembers the names it has applied, so applying the
+schema again is a no-op rather than an error. `applySchema()` returns the
+names it applied; `ensureSchema()` applies it once per invocation and
+remembers that it did.
+
+## The statements
+
+Every string the repository runs is **one statement**. The platform does
+not accept two statements in one query, and a query that grows a second
+statement is a query that fails.
+
+| Statement | Shape |
+|---|---|
+| `saveOwnership` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a pull request that is recorded twice is updated rather than refused |
+| `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files |
+| `deleteOwnershipFiles`, `deleteOwnership` | one `DELETE` each, the files first |
+| `recordDeliveryEvent` | one `INSERT` |
+| `upsertFileBugHistory` | one `INSERT` with `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date |
+| `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
+| `topBugAttribution` | one `SELECT` with a `JOIN` and `LIMIT 10` |
+| `readDeliveryEvents` | one `SELECT` with `LIMIT ? OFFSET ?` |
+| `countDeliveryEvents` | one `SELECT COUNT(*)` |
+| `countDeliveryEventsByType` | one `SELECT … GROUP BY event_type` |
+
+Every read that can grow is limited and paged: a `SELECT` has to finish
+inside five seconds, and one that asks for the whole table does not.
+
+## What is bounded
+
+| What | How much |
+|---|---|
+| Bytes of one ownership row | 1024 |
+| Bytes of the detail of one decision | 1024 |
+| Changed files of one pull request | 500 |
+| Files in one `INSERT` | 100 |
+| Rows of one page of the delivery log | 100 |
+| How far the delivery log may be paged | 10 000 |
+
+What does not fit is **refused** with `SqlDataError('too-large')`, never
+truncated: a truncated row is a row that lies.
+
+## What a caller sees
+
+| What happened | What the caller gets |
+|---|---|
+| The write or the read worked | the rows, or nothing at all for an empty table |
+| The store could not be reached | `SqlDataError` with the code `unavailable` |
+| A row does not make sense | `SqlDataError` with the code `invalid` |
+| A value does not fit | `SqlDataError` with the code `too-large` |
+| A value the module will not accept | `SqlDataError` with the code `refused` |
+
+A failure is never an empty list. An empty list is what the dashboard
+would draw as "nothing has happened yet", and a store that cannot answer
+must not look like a store that found nothing.
+
+## The dashboard reads, it does not store
+
+Every number on the dashboard is an aggregate over `delivery_event`
+computed **at read time** — `countDeliveryEvents()` and
+`countDeliveryEventsByType()`. No metric is written as a number, because a
+stored metric is a metric nobody can audit. The decisions themselves are
+the vocabulary in `src/core/types.ts`: `DELIVERY_EVENT_TYPES`.
