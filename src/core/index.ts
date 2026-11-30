@@ -73,9 +73,11 @@ export {
   isCheckResult,
   isCheckVerdict,
   isDegradation,
+  isHeuristicFinding,
   isHeuristicOutcome,
   isHeuristicResult,
   isPrRef,
+  toChangedFileStatus,
 } from './guards';
 export {
   classifyChangedFile,

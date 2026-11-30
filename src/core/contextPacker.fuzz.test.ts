@@ -31,6 +31,7 @@ function pullRequest(seed: number): {
   });
   const diffstat: DiffstatEntry[] = files.map((file) => ({
     path: file.path,
+    status: 'modified',
     linesAdded: file.lines.length,
     linesRemoved: 0,
   }));

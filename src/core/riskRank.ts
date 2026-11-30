@@ -34,12 +34,15 @@ import type { ChangedFile } from './types';
 /**
  * One line of the diffstat: a changed file and how much of it changed.
  *
- * It is the domain's {@link ChangedFile} without the status: the risk rank
- * ranks churn, and what happened to the file is not part of that. Writing
- * it as a projection of the one shape keeps a single definition of a
- * changed file in the app.
+ * It is the domain's {@link ChangedFile}, under the name the diffstat gives
+ * it. The ranking reads the churn of a file and nothing else, but the shape
+ * is the one shape the app has for a changed file: the path is the file's
+ * new path — or its old path when the file was removed — and the status
+ * says what happened to it. Keeping the status means the row still says
+ * when the old path applies, and it keeps a single definition of a changed
+ * file in the app.
  */
-export type DiffstatEntry = Omit<ChangedFile, 'status'>;
+export type DiffstatEntry = ChangedFile;
 
 /** How many days a past bug keeps its full weight. */
 export const RECENT_BUG_DAYS = 30;
@@ -152,7 +155,10 @@ export interface RiskRankOptions {
 
 /** One file in the ranking. */
 export interface RankedFile {
-  /** The path of the file, as the diffstat spells it. */
+  /**
+   * The path of the file — its new path, or its old path when the file was
+   * removed.
+   */
   path: string;
   /** The risk score of the file. */
   score: number;

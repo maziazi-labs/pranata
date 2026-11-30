@@ -6,9 +6,11 @@ import {
   isCheckResult,
   isCheckVerdict,
   isDegradation,
+  isHeuristicFinding,
   isHeuristicOutcome,
   isHeuristicResult,
   isPrRef,
+  toChangedFileStatus,
 } from './guards';
 
 const ROVO_UNAVAILABLE = "Couldn't check this one — Rovo isn't enabled on this site.";
@@ -85,6 +87,21 @@ describe('isChangedFile', () => {
   it('refuses a value that is not an object', () => {
     expect(isChangedFile(null)).toBe(false);
     expect(isChangedFile('src/summary.js')).toBe(false);
+  });
+});
+
+describe('toChangedFileStatus', () => {
+  it('keeps a status the app models', () => {
+    expect(toChangedFileStatus('added')).toBe('added');
+    expect(toChangedFileStatus('modified')).toBe('modified');
+    expect(toChangedFileStatus('removed')).toBe('removed');
+    expect(toChangedFileStatus('renamed')).toBe('renamed');
+    expect(toChangedFileStatus('unknown')).toBe('unknown');
+  });
+
+  it('maps a status the app does not model to unknown', () => {
+    expect(toChangedFileStatus('copied')).toBe('unknown');
+    expect(toChangedFileStatus('')).toBe('unknown');
   });
 });
 
@@ -176,6 +193,30 @@ describe('isCheckFinding', () => {
   });
 });
 
+describe('isHeuristicFinding', () => {
+  it('accepts a finding that never blocks a merge', () => {
+    expect(
+      isHeuristicFinding({
+        kind: 'mixed-intent-title',
+        blocking: false,
+        changedFiles: [],
+        message: 'This PR looks like a bugfix *and* a refactor.',
+      }),
+    ).toBe(true);
+  });
+
+  it('refuses a finding that says it blocks a merge', () => {
+    expect(
+      isHeuristicFinding({
+        kind: 'mixed-intent-title',
+        blocking: true,
+        changedFiles: [],
+        message: 'This PR looks like a bugfix *and* a refactor.',
+      }),
+    ).toBe(false);
+  });
+});
+
 describe('isCheckResult', () => {
   it('accepts what a deterministic check concluded', () => {
     expect(
@@ -205,6 +246,39 @@ describe('isCheckResult', () => {
       }),
     ).toBe(false);
   });
+
+  it('refuses a result that says pass and carries a degradation', () => {
+    expect(
+      isCheckResult({
+        check: 'test-evidence',
+        outcome: 'pass',
+        findings: [],
+        degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE },
+      }),
+    ).toBe(false);
+  });
+
+  it('refuses a result whose degradation disagrees with its outcome', () => {
+    expect(
+      isCheckResult({
+        check: 'test-evidence',
+        outcome: 'unknown',
+        findings: [],
+        degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' },
+      }),
+    ).toBe(false);
+  });
+
+  it('accepts a failure that carries a degradation', () => {
+    expect(
+      isCheckResult({
+        check: 'test-evidence',
+        outcome: 'fail',
+        findings: [],
+        degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' },
+      }),
+    ).toBe(true);
+  });
 });
 
 describe('isHeuristicResult', () => {
@@ -225,6 +299,24 @@ describe('isHeuristicResult', () => {
         heuristic: 'mixed-intent',
         outcome: 'fail',
         findings: [],
+        degraded: null,
+      }),
+    ).toBe(false);
+  });
+
+  it('refuses a heuristic result whose finding blocks a merge', () => {
+    expect(
+      isHeuristicResult({
+        heuristic: 'mixed-intent',
+        outcome: 'flagged',
+        findings: [
+          {
+            kind: 'mixed-intent-title',
+            blocking: true,
+            changedFiles: [],
+            message: 'This PR looks like a bugfix *and* a refactor.',
+          },
+        ],
         degraded: null,
       }),
     ).toBe(false);
@@ -250,5 +342,28 @@ describe('isCheckVerdict', () => {
   it('refuses a verdict whose contributors are broken', () => {
     expect(isCheckVerdict({ ...verdict, checks: [{ check: 'test-evidence' }] })).toBe(false);
     expect(isCheckVerdict({ ...verdict, heuristics: 'none' })).toBe(false);
+  });
+
+  it('refuses a verdict whose heuristic carries a blocking finding', () => {
+    expect(
+      isCheckVerdict({
+        ...verdict,
+        heuristics: [
+          {
+            heuristic: 'mixed-intent',
+            outcome: 'flagged',
+            findings: [
+              {
+                kind: 'mixed-intent-title',
+                blocking: true,
+                changedFiles: [],
+                message: 'This PR looks like a bugfix *and* a refactor.',
+              },
+            ],
+            degraded: null,
+          },
+        ],
+      }),
+    ).toBe(false);
   });
 });

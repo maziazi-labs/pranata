@@ -30,6 +30,26 @@ describe('degradationOf', () => {
     });
   });
 
+  it('keeps every sentence when the check could not decide about several files', () => {
+    const findings = [
+      {
+        kind: 'test-coverage-unknown',
+        blocking: false,
+        changedFiles: ['src/a.js'],
+        message: 'Could not tell whether `src/a.js` has a test.',
+      },
+      {
+        kind: 'test-coverage-unknown',
+        blocking: false,
+        changedFiles: ['src/b.js'],
+        message: 'Could not tell whether `src/b.js` has a test.',
+      },
+    ];
+    expect(degradationOf('unknown', findings)?.reason).toBe(
+      'Could not tell whether `src/a.js` has a test. Could not tell whether `src/b.js` has a test.',
+    );
+  });
+
   it('is nothing when a result that did not answer produced no sentence', () => {
     expect(degradationOf('unknown', [])).toBeNull();
     expect(

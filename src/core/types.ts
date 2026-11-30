@@ -211,9 +211,10 @@ export interface Contribution<F extends CoreFinding = CheckFinding> {
    * Set when it could not give a full answer.
    *
    * The **state** of the degradation is the outcome itself (`unknown` or
-   * `skipped`); this field carries the reason for it. A result whose outcome
-   * is `pass` and which carries a degradation has not answered, and the
-   * degradation is read before the outcome in that case.
+   * `skipped`); this field carries the reason for it. A result that carries
+   * a degradation has not answered, so the degradation is read instead of
+   * the outcome — except for a failure, which is read first and is never
+   * softened by anything.
    */
   degraded: Degradation | null;
 }
@@ -221,10 +222,16 @@ export interface Contribution<F extends CoreFinding = CheckFinding> {
 /**
  * What one deterministic check concluded about a pull request.
  *
- * The invariant a caller can rely on: a result that did not answer has an
- * outcome of `unknown` or `skipped`, and a result that answered has an
- * outcome of `pass` or `fail`. A failure is never softened — not by a
- * degradation attached to the same result, and not by anything else.
+ * The invariant, in one sentence: **a result that answered has an outcome of
+ * `pass` or `fail` and carries no degradation; a result that did not answer
+ * has an outcome of `unknown` or `skipped`, and its degradation — when it
+ * has one — says which of the two it was.**
+ *
+ * The rule that reads a result is `effectiveCheckOutcome()`, which holds
+ * even when a caller breaks the invariant: a failure is never softened, and
+ * a degradation that disagrees with the outcome is read as `unknown`, the
+ * conservative answer. `isCheckResult()` refuses the broken combinations at
+ * a boundary, so a value that arrives from outside cannot carry them.
  */
 export interface CheckResult extends Contribution<CheckFinding> {
   /** The name of the check that ran, for example `test-evidence`. */

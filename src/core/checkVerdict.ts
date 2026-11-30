@@ -16,7 +16,8 @@
  *   that could not answer is `unknown` and holds nothing (R9).
  * - **A check that could not answer is never a pass.** A result that says
  *   `pass` and carries a degradation has not answered, so the degradation is
- *   read before the outcome in that case.
+ *   read instead of the outcome. A failure is never softened this way: it is
+ *   read first.
  * - **Nothing that ran is nothing.** A verdict whose deterministic checks
  *   never ran is `unknown`, not `pass`: a check nobody performed is not a
  *   check that passed.
@@ -41,18 +42,25 @@ import type {
  * The outcome a deterministic check contributes to the verdict.
  *
  * A failure is never softened: if the check found something, the verdict has
- * to be able to say so, whatever else the result carries. Otherwise the
- * outcome is the answer — `unknown` and `skipped` are answers of their own —
- * except for the one contradiction that matters: a result that says `pass`
- * and carries a degradation has not answered, and the degradation is read
- * instead.
+ * to be able to say so, whatever else the result carries. So the failure is
+ * read first.
+ *
+ * Otherwise the outcome is the answer — `unknown` and `skipped` are answers
+ * of their own — with one correction. A result that says `pass` and carries
+ * a degradation has not answered, so the degradation is read instead. And a
+ * result whose degradation disagrees with its outcome is a contradiction:
+ * the conservative answer is `unknown`, because "could not tell" is what a
+ * person has to read (R9).
  */
 export function effectiveCheckOutcome(result: CheckResult): CheckOutcome {
   if (result.outcome === 'fail') {
     return 'fail';
   }
-  if (result.outcome === 'pass' && result.degraded !== null) {
-    return result.degraded.status;
+  if (result.degraded !== null) {
+    if (result.outcome === 'pass') {
+      return result.degraded.status;
+    }
+    return result.degraded.status === result.outcome ? result.outcome : 'unknown';
   }
   return result.outcome;
 }
@@ -63,14 +71,15 @@ export function effectiveCheckOutcome(result: CheckResult): CheckOutcome {
  * `clean` and `flagged` both contribute `pass`: a flag is advisory and its
  * findings carry `blocking: false`, so it never holds a pull request. A
  * heuristic that could not tell contributes `unknown`, because "couldn't
- * check" is what a person has to read (R9).
+ * check" is what a person has to read (R9). A heuristic that did not apply
+ * contributes `skipped`.
  */
 export function effectiveHeuristicOutcome(result: HeuristicResult): CheckOutcome {
   if (result.outcome === 'unknown') {
     return 'unknown';
   }
   if (result.degraded !== null) {
-    return result.degraded.status;
+    return result.degraded.status === 'skipped' ? 'skipped' : 'unknown';
   }
   return 'pass';
 }
@@ -78,25 +87,32 @@ export function effectiveHeuristicOutcome(result: HeuristicResult): CheckOutcome
 /**
  * What the check concluded about the pull request, as a whole.
  *
+ * The verdict is read from the deterministic checks. A heuristic never
+ * decides it: a flag is advisory, and a heuristic that could not tell
+ * contributes at most `unknown` — it can hold the verdict back from being
+ * a pass, but it can never make it a failure and it can never turn a
+ * verdict of skipped checks into a pass.
+ *
  * The order is deliberate: a failure wins over everything, an unknown comes
- * next, and a verdict made only of skipped checks is `skipped` rather than
- * `pass`. A verdict with no deterministic check at all is `unknown` — the
- * checks that were supposed to run did not, and nothing was decided.
+ * next, and a verdict whose deterministic checks were all skipped is
+ * `skipped` rather than `pass`. A verdict with no deterministic check at
+ * all is `unknown` — the checks that were supposed to run did not, and
+ * nothing was decided.
  */
 export function verdictOutcome(verdict: CheckVerdict): CheckOutcome {
   if (verdict.checks.length === 0) {
     return 'unknown';
   }
 
-  const outcomes = [
-    ...verdict.checks.map(effectiveCheckOutcome),
-    ...verdict.heuristics.map(effectiveHeuristicOutcome),
-  ];
+  const outcomes = verdict.checks.map(effectiveCheckOutcome);
 
   if (outcomes.includes('fail')) {
     return 'fail';
   }
   if (outcomes.includes('unknown')) {
+    return 'unknown';
+  }
+  if (verdict.heuristics.some((heuristic) => effectiveHeuristicOutcome(heuristic) === 'unknown')) {
     return 'unknown';
   }
   if (outcomes.every((outcome) => outcome === 'skipped')) {
@@ -106,15 +122,21 @@ export function verdictOutcome(verdict: CheckVerdict): CheckOutcome {
 }
 
 /**
- * The findings of every contributor, in the order the contributors ran.
+ * The findings of every contributor, with the blocking ones first.
  *
- * The heuristic findings come last: they are advisory, and a reader who
- * stops at the first finding should have read the blocking ones first.
+ * The order inside each group is the order the contributors produced them.
+ * The blocking findings come first because a reader who stops at the first
+ * finding should have read the ones that hold the pull request; the
+ * advisory ones come after them.
  */
 export function verdictFindings(verdict: CheckVerdict): CheckFinding[] {
-  return [
+  const findings = [
     ...verdict.checks.flatMap((check) => check.findings),
     ...verdict.heuristics.flatMap((heuristic) => heuristic.findings),
+  ];
+  return [
+    ...findings.filter((finding) => finding.blocking),
+    ...findings.filter((finding) => !finding.blocking),
   ];
 }
 

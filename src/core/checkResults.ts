@@ -28,9 +28,14 @@ import type {
  *
  * The reason is the sentence the result already produced: a check that could
  * not answer says so in a finding, and that sentence is what a person reads
- * in the panel. A result that did not answer and produced no finding has no
- * sentence to give, so it carries no degradation — its outcome still says
- * `unknown` or `skipped`, and the verdict still refuses to call it a pass.
+ * in the panel. A check that could not decide about several files says so
+ * once per file, and **every** one of those sentences is kept: a reason that
+ * named only the first file would quietly drop the files the check did not
+ * decide about.
+ *
+ * A result that did not answer and produced no finding has no sentence to
+ * give, so it carries no degradation — its outcome still says `unknown` or
+ * `skipped`, and the verdict still refuses to call it a pass.
  */
 export function degradationOf(
   outcome: CheckOutcome | HeuristicOutcome,
@@ -39,8 +44,11 @@ export function degradationOf(
   if (outcome !== 'unknown' && outcome !== 'skipped') {
     return null;
   }
-  const reason = findings[0]?.message;
-  if (reason === undefined || reason.trim().length === 0) {
+  const reason = findings
+    .map((finding) => finding.message.trim())
+    .filter((message) => message.length > 0)
+    .join(' ');
+  if (reason.length === 0) {
     return null;
   }
   return { status: outcome, reason };

@@ -95,6 +95,20 @@ describe('effectiveCheckOutcome', () => {
     });
     expect(effectiveCheckOutcome(degraded)).toBe('fail');
   });
+
+  it('says unknown when the degradation and the outcome disagree', () => {
+    const contradiction = check({
+      outcome: 'skipped',
+      degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE },
+    });
+    expect(effectiveCheckOutcome(contradiction)).toBe('unknown');
+
+    const other = check({
+      outcome: 'unknown',
+      degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' },
+    });
+    expect(effectiveCheckOutcome(other)).toBe('unknown');
+  });
 });
 
 describe('effectiveHeuristicOutcome', () => {
@@ -160,6 +174,26 @@ describe('verdictOutcome', () => {
     expect(verdictOutcome(skipped)).toBe('skipped');
   });
 
+  it('is still skipped when a heuristic ran and every check did not apply', () => {
+    const skipped = verdict({
+      checks: [
+        check({ outcome: 'skipped', degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' } }),
+      ],
+      heuristics: [heuristic({ outcome: 'clean' })],
+    });
+    expect(verdictOutcome(skipped)).toBe('skipped');
+  });
+
+  it('is unknown when a heuristic could not tell and every check did not apply', () => {
+    const unknown = verdict({
+      checks: [
+        check({ outcome: 'skipped', degraded: { status: 'skipped', reason: 'There is no Confluence on this site.' } }),
+      ],
+      heuristics: [heuristic({ outcome: 'unknown' })],
+    });
+    expect(verdictOutcome(unknown)).toBe('unknown');
+  });
+
   it('passes when one check was skipped and the others passed', () => {
     const mixed = verdict({
       checks: [
@@ -191,6 +225,25 @@ describe('verdictFindings', () => {
     });
     expect(verdictFindings(subject).map((entry) => entry.kind)).toEqual([
       'missing-test',
+      'mixed-intent-title',
+    ]);
+  });
+
+  it('puts the blocking findings first', () => {
+    const subject = verdict({
+      checks: [
+        check({
+          findings: [
+            finding({ kind: 'note', blocking: false }),
+            finding({ kind: 'missing-test' }),
+          ],
+        }),
+      ],
+      heuristics: [heuristic({ findings: [heuristicFinding({ kind: 'mixed-intent-title' })] })],
+    });
+    expect(verdictFindings(subject).map((entry) => entry.kind)).toEqual([
+      'missing-test',
+      'note',
       'mixed-intent-title',
     ]);
   });

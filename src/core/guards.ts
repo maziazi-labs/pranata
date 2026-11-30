@@ -20,11 +20,13 @@ import {
 } from './types';
 import type {
   ChangedFile,
+  ChangedFileStatus,
   CheckFinding,
   CheckOutcome,
   CheckResult,
   CheckVerdict,
   Degradation,
+  HeuristicFinding,
   HeuristicOutcome,
   HeuristicResult,
   PrRef,
@@ -69,11 +71,34 @@ export function isPrRef(value: unknown): value is PrRef {
 }
 
 /**
+ * The status of a changed file, as the app names it.
+ *
+ * A status the platform reported that this app does not model becomes
+ * `unknown`: the file is still a changed file, and dropping it because its
+ * status was new would lose it from the check for no reason.
+ *
+ * The mapping happens here, at the boundary, before the value is checked:
+ * the boundary reads the platform's diffstat and calls this for each status
+ * it reports, so that everything above the boundary only ever sees the
+ * words this app uses.
+ *
+ * @param status the status the platform reported
+ * @returns the status in this app's vocabulary
+ */
+export function toChangedFileStatus(status: string): ChangedFileStatus {
+  return (CHANGED_FILE_STATUSES as readonly string[]).includes(status)
+    ? (status as ChangedFileStatus)
+    : 'unknown';
+}
+
+/**
  * Whether the value is a changed file.
  *
- * The status has to be one this app knows: a status the platform reported
- * that the app does not model yet is mapped to `unknown` by the boundary
- * rather than refused here, so that the file is not lost.
+ * The status has to be one this app knows. A status the platform reported
+ * that the app does not model is mapped to `unknown` by
+ * `toChangedFileStatus()` before the value reaches this guard, so a value
+ * that arrives here with a word the app does not use is refused rather
+ * than believed.
  */
 export function isChangedFile(value: unknown): value is ChangedFile {
   if (typeof value !== 'object' || value === null) {
@@ -155,34 +180,72 @@ export function isCheckFinding(value: unknown): value is CheckFinding {
 /**
  * Whether the value is what a contributor to the check produced.
  *
- * The findings have to be findings and the degradation has to be a
- * degradation or nothing: a value that carries a broken finding is not a
- * result, and a caller that believes it would show a broken sentence in a
- * panel.
+ * The findings have to be findings of the right kind and the degradation has
+ * to be a degradation or nothing: a value that carries a broken finding is
+ * not a result, and a caller that believes it would show a broken sentence
+ * in a panel.
+ *
+ * The findings are checked with the guard of their own kind, so that a
+ * heuristic result cannot carry a finding that blocks a merge.
+ *
+ * @param value the value to check
+ * @param isFinding the guard for the kind of finding the contributor carries
+ * @returns whether the value is a contribution
  */
-function isContribution(value: unknown): boolean {
+function isContribution(value: unknown, isFinding: (entry: unknown) => boolean): boolean {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
   const candidate = value as { findings?: unknown; degraded?: unknown };
   return (
     Array.isArray(candidate.findings) &&
-    candidate.findings.every((entry) => isCheckFinding(entry)) &&
+    candidate.findings.every((entry) => isFinding(entry)) &&
     (candidate.degraded === null || isDegradation(candidate.degraded))
   );
 }
 
-/** Whether the value is what a deterministic check concluded. */
+/**
+ * Whether the value is what a heuristic found.
+ *
+ * The finding of a heuristic never blocks a merge, so `blocking` has to be
+ * `false`: the type narrows it to `false` as well, and a value that says
+ * otherwise is refused rather than narrowed into something it is not.
+ */
+export function isHeuristicFinding(value: unknown): value is HeuristicFinding {
+  return isCheckFinding(value) && (value as { blocking: unknown }).blocking === false;
+}
+
+/**
+ * Whether the value is what a deterministic check concluded.
+ *
+ * The result has to agree with itself: a result that answered carries no
+ * degradation, and a result that did not answer has a degradation that says
+ * which of the two it was. A result that says `pass` and carries a
+ * degradation is refused, because "pass" and "could not tell" cannot both be
+ * true of the same check.
+ */
 export function isCheckResult(value: unknown): value is CheckResult {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const candidate = value as { check?: unknown; outcome?: unknown };
-  return (
-    isText(candidate.check) &&
-    isCheckOutcome(candidate.outcome) &&
-    isContribution(value)
-  );
+  const candidate = value as { check?: unknown; outcome?: unknown; degraded?: unknown };
+  if (!isText(candidate.check) || !isCheckOutcome(candidate.outcome)) {
+    return false;
+  }
+  if (!isContribution(value, isCheckFinding)) {
+    return false;
+  }
+  if (candidate.degraded === null) {
+    return true;
+  }
+  if (candidate.outcome === 'pass' || candidate.outcome === 'fail') {
+    // A failure may carry a degradation — it is never softened by one — but
+    // a pass may not: a result that answered and a degradation cannot both
+    // be true.
+    return candidate.outcome === 'fail';
+  }
+  const degradation = candidate.degraded as Degradation;
+  return degradation.status === candidate.outcome;
 }
 
 /** Whether the value is what a heuristic concluded. */
@@ -194,7 +257,7 @@ export function isHeuristicResult(value: unknown): value is HeuristicResult {
   return (
     isText(candidate.heuristic) &&
     isHeuristicOutcome(candidate.outcome) &&
-    isContribution(value)
+    isContribution(value, isHeuristicFinding)
   );
 }
 
