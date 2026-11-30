@@ -46,9 +46,11 @@
  * `packages/` and `services/` would call all of that "no source file" and
  * quietly pass a pull request that carries no test at all. The directories
  * that are excluded are the ones that hold tooling rather than product code
- * — `scripts/`, `tools/`, `bin/`, `examples/`, `fixtures/`, `benchmarks/`,
- * `migrations/` — and a handful of file names that are build machinery
- * whatever their extension says (`Dockerfile`, `Makefile`, `setup.py`).
+ * — `scripts/`, `tools/`, `bin/`, `fixtures/`, `benchmarks/`, `migrations/`,
+ * `mocks/`, `stories/`, and `examples/`, `demo/`, `docs/`, `config/` at the
+ * top level — together with a handful of file names that are build
+ * machinery whatever their extension says (`Dockerfile`, `Makefile`,
+ * `setup.py`, `jest.setup.ts`).
  *
  * ## What could not be decided
  *
@@ -111,19 +113,27 @@ export interface TestEvidenceResult {
   sourceFiles: string[];
   /** The changed source files a changed test file corresponds to. */
   coveredFiles: string[];
-  /** The changed source files no changed test file corresponds to. */
+  /**
+   * The changed source files no changed test file corresponds to.
+   *
+   * Empty when the outcome is `unknown`: the coverage of those files was
+   * never decided, and they are listed in `undetermined` instead. A caller
+   * that wants to block on an uncovered file must read this field *and*
+   * check the outcome.
+   */
   uncoveredFiles: string[];
   /** The changed source files whose coverage could not be decided. */
   undetermined: string[];
 }
 
 /**
- * The directories whose files are tooling rather than product code.
+ * The directories whose files are tooling rather than product code, at any
+ * depth.
  *
- * A file in one of these is not expected to carry a test: it is a script, an
- * example, a fixture or a migration. The list is short on purpose — the
- * directories a repository keeps its product code in differ from project to
- * project, so the rule cannot enumerate them.
+ * A file in one of these is not expected to carry a test: it is a script, a
+ * fixture or a migration. The names here are unambiguous wherever they
+ * appear — `packages/api/scripts/migrate.ts` is tooling even though it is
+ * three levels down — which is why the list is separate from the one below.
  */
 const NON_PRODUCT_DIRECTORIES = new Set([
   'script',
@@ -131,16 +141,36 @@ const NON_PRODUCT_DIRECTORIES = new Set([
   'tool',
   'tools',
   'bin',
-  'example',
-  'examples',
-  'sample',
-  'samples',
   'fixture',
   'fixtures',
   'benchmark',
   'benchmarks',
   'migration',
   'migrations',
+  'mocks',
+  '__mocks__',
+  'stories',
+  '__stories__',
+]);
+
+/**
+ * The directories whose files are tooling rather than product code, at the
+ * top level only.
+ *
+ * These names are ordinary words that appear in ordinary package paths — a
+ * Java package `com/example` is not an examples directory — so they are only
+ * read as tooling when they are the first segment of the path.
+ */
+const NON_PRODUCT_TOP_DIRECTORIES = new Set([
+  'example',
+  'examples',
+  'sample',
+  'samples',
+  'demo',
+  'demos',
+  'wwwroot',
+  'public',
+  'static',
   'doc',
   'docs',
   'config',
@@ -567,6 +597,15 @@ const NON_SOURCE_NAMES = new Set([
 ]);
 
 /**
+ * The file names that are test scaffolding rather than product code.
+ *
+ * `jest.setup.ts`, `vitest.setup.ts` and `setup-jest.ts` configure the test
+ * runner; they carry no behaviour of their own and are not expected to
+ * carry a test of their own.
+ */
+const SETUP_NAME_PATTERN = /(^|[.\-_])setup([.\-_]|$)/;
+
+/**
  * Whether a path holds the product code of the repository.
  *
  * A source file is code — it carries a source extension — and it does not
@@ -574,17 +613,21 @@ const NON_SOURCE_NAMES = new Set([
  * product code, and is not expected to carry a test; a Go file under `pkg/`
  * is product code, and is.
  *
- * Only the **top-level** directory is read. A directory further down may
- * carry any name — `com/example/` is an ordinary package path — and a rule
- * that read every segment would call a Java source file under
- * `com/example/` tooling.
+ * The unambiguous tooling directories are read at any depth
+ * (`packages/api/scripts/migrate.ts` is tooling), while the ones whose names
+ * are ordinary words are read only at the top level — a Java package path
+ * `com/example/` is not an examples directory.
  */
 function isSourceFile(directories: string[], fileName: string, extension: string): boolean {
   if (!SOURCE_EXTENSIONS.has(extension)) return false;
   if (NON_SOURCE_NAMES.has(fileName.toLowerCase())) return false;
+  if (SETUP_NAME_PATTERN.test(fileName.toLowerCase())) return false;
 
-  const topLevel = directories[0]?.toLowerCase();
-  if (topLevel !== undefined && NON_PRODUCT_DIRECTORIES.has(topLevel)) return false;
+  const lowerDirectories = directories.map((directory) => directory.toLowerCase());
+  if (lowerDirectories.some((directory) => NON_PRODUCT_DIRECTORIES.has(directory))) return false;
+
+  const topLevel = lowerDirectories[0];
+  if (topLevel !== undefined && NON_PRODUCT_TOP_DIRECTORIES.has(topLevel)) return false;
 
   return true;
 }

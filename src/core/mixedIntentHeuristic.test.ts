@@ -68,6 +68,16 @@ describe('evaluateMixedIntent — Rule A, the title', () => {
     expect(result.intents).toEqual(['feat']);
   });
 
+  it('reads the prefix after a work item key that is not bracketed', () => {
+    const result = evaluateMixedIntent({
+      commitTitles: ['ABC-123: feat(parser): accept empty input'],
+      changedFiles: ['src/summary.js'],
+    });
+
+    expect(result.findings).toEqual([]);
+    expect(result.intents).toEqual(['feat']);
+  });
+
   it('reads a prefix that carries a scope', () => {
     const result = evaluateMixedIntent({
       commitTitles: ['feat(parser): accept empty input'],
@@ -88,7 +98,7 @@ describe('evaluateMixedIntent — Rule B, the cross-module spread', () => {
   it('leaves a pull request that stays below the threshold alone', () => {
     const result = evaluateMixedIntent({
       commitTitles: ['feat(parser): accept empty input'],
-      changedFiles: modulesAt(CROSS_MODULE_THRESHOLD - 1),
+      changedFiles: modulesAt(2),
     });
 
     expect(result.outcome).toBe('clean');
@@ -98,26 +108,30 @@ describe('evaluateMixedIntent — Rule B, the cross-module spread', () => {
   it('leaves a pull request that sits exactly at the threshold alone', () => {
     const result = evaluateMixedIntent({
       commitTitles: ['feat(parser): accept empty input'],
-      changedFiles: modulesAt(CROSS_MODULE_THRESHOLD),
+      changedFiles: modulesAt(3),
     });
 
     expect(result.outcome).toBe('clean');
     expect(result.findings).toEqual([]);
-    expect(result.modules).toHaveLength(CROSS_MODULE_THRESHOLD);
+    expect(result.modules).toHaveLength(3);
   });
 
   it('flags a pull request that reaches one module above the threshold', () => {
     const result = evaluateMixedIntent({
       commitTitles: ['feat(parser): accept empty input'],
-      changedFiles: modulesAt(CROSS_MODULE_THRESHOLD + 1),
+      changedFiles: modulesAt(4),
     });
 
     expect(result.outcome).toBe('flagged');
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.kind).toBe('cross-module-spread');
-    expect(result.findings[0]?.message).toContain(
-      `${CROSS_MODULE_THRESHOLD + 1} top-level directories`,
-    );
+    expect(result.findings[0]?.message).toContain('4 top-level directories');
+  });
+
+  it('reads the threshold it applies from the exported constant', () => {
+    // The three tests above pin the behaviour at 2, 3 and 4 directories; this
+    // one ties those numbers to the constant the module ships.
+    expect(CROSS_MODULE_THRESHOLD).toBe(3);
   });
 
   it('counts the modules of the changed files', () => {
@@ -203,6 +217,17 @@ describe('evaluateMixedIntent — the advisory contract', () => {
     expect(result.outcome).toBe('flagged');
     expect(result.findings[0]?.message).toBe(
       'This PR looks like two bugfixes. Split it, or say why it belongs together.',
+    );
+  });
+
+  it('names two different kinds of change in the same grammatical shape', () => {
+    const result = evaluateMixedIntent({
+      commitTitles: ['docs: describe the flag and feat(parser): add it'],
+      changedFiles: ['src/summary.js'],
+    });
+
+    expect(result.findings[0]?.message).toBe(
+      'This PR looks like a documentation change and a new feature. Split it, or say why it belongs together.',
     );
   });
 });

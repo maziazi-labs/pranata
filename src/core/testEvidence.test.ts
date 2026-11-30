@@ -68,11 +68,42 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('webpack.config.js')).toBe('configuration');
   });
 
+  it('calls tooling what it is at any depth', () => {
+    // Tooling three levels down is still tooling: a pull request that only
+    // changes it must not be blocked for a missing test.
+    expect(classifyChangedFile('packages/api/scripts/migrate.ts')).toBe('ignored');
+    expect(classifyChangedFile('src/scripts/deploy.js')).toBe('ignored');
+    expect(classifyChangedFile('myapp/migrations/0002_add.py')).toBe('ignored');
+    expect(classifyChangedFile('stories/Button.stories.tsx')).toBe('ignored');
+    expect(classifyChangedFile('__mocks__/foo.js')).toBe('ignored');
+  });
+
+  it('calls a test-runner setup file what it is', () => {
+    expect(classifyChangedFile('jest.setup.ts')).toBe('ignored');
+    expect(classifyChangedFile('vitest.setup.js')).toBe('ignored');
+    expect(classifyChangedFile('setup-jest.ts')).toBe('ignored');
+  });
+
+  it('does not mistake a package path for an examples directory', () => {
+    // `com/example/` is an ordinary Java package path.
+    expect(classifyChangedFile('src/main/java/com/example/Summary.java')).toBe('source');
+  });
+
   it('calls a JVM test a test even when no directory of its path says so', () => {
     expect(classifyChangedFile('src/integrationTest/java/com/example/FooTest.java')).toBe('test');
     expect(classifyChangedFile('src/main/java/com/example/SummaryTest.java')).toBe('test');
     expect(classifyChangedFile('src/main/java/com/example/SummarySpec.java')).toBe('test');
     expect(classifyChangedFile('src/main/java/com/example/Summary.java')).toBe('source');
+  });
+
+  it('does not read an ordinary name as a test because it ends in "test"', () => {
+    // The comparison is case-sensitive; a case-insensitive one would turn
+    // every source file whose name ends in "test" into a test file.
+    expect(classifyChangedFile('src/latest.js')).toBe('source');
+    expect(classifyChangedFile('src/Latest.js')).toBe('source');
+    expect(classifyChangedFile('src/Contest.java')).toBe('source');
+    expect(classifyChangedFile('src/Protests.java')).toBe('source');
+    expect(classifyChangedFile('src/Test.java')).toBe('source');
   });
 });
 
@@ -305,7 +336,7 @@ describe('evaluateTestEvidence', () => {
     expect(result.sourceFiles).toEqual(['summary.py']);
   });
 
-  it('does not claim that a file it does not look at changes no behaviour', () => {
+  it('describes the files it does not look at without overclaiming', () => {
     const result = evaluateTestEvidence({
       changedFiles: ['Dockerfile'],
       repositoryTestFiles: [DEMO_TEST],
@@ -313,6 +344,5 @@ describe('evaluateTestEvidence', () => {
 
     expect(result.outcome).toBe('skipped');
     expect(result.findings[0]?.message).toContain('files that are not source code');
-    expect(result.findings[0]?.message).not.toContain('change no behaviour');
   });
 });

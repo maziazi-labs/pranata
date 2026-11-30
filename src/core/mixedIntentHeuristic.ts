@@ -18,12 +18,12 @@
  * prefix outside it names no intent this module understands, so it is
  * ignored rather than guessed at. A prefix counts when it starts a clause —
  * at the start of the subject line, after a work item key (`[ABC-123]
- * feat(parser): ...`), after a separator, or after the word "and" — and when
- * a colon follows it. A prefix that is only *mentioned* inside a sentence
- * ("docs: show an example of `feat:` usage") is not read as an intent: that
- * title is one documentation change. Only the subject line is read: the body
- * of a commit message may quote a `docs:` line without the commit being a
- * documentation change.
+ * feat(parser): ...` or `ABC-123: feat(parser): ...`), after a separator, or
+ * after the word "and" — and when a colon follows it. A prefix that is only
+ * *mentioned* inside a sentence ("docs: show an example of `feat:` usage") is
+ * not read as an intent: that title is one documentation change. Only the
+ * subject line is read: the body of a commit message may quote a `docs:` line
+ * without the commit being a documentation change.
  *
  * ## Rule B — extreme cross-module spread
  *
@@ -192,7 +192,7 @@ function prefixesInTitle(title: string): string[] {
   const found: string[] = [];
 
   const pattern = new RegExp(
-    `(?:^|[;,+(/\\]]\\s*|\\s+(?:and|also|plus)\\s+)(${CONVENTIONAL_PREFIXES.join('|')})(?:\\([^)]*\\))?!?:`,
+    `(?:^|[;,+\\/\\]:]\\s*|\\s+(?:and|also|plus)\\s+)(${CONVENTIONAL_PREFIXES.join('|')})(?:\\([^)]*\\))?!?:`,
     'gi',
   );
 
@@ -372,14 +372,14 @@ function decideOutcome(findings: MixedIntentFinding[]): MixedIntentOutcome {
 const PREFIX_WORDS: Record<string, string> = {
   feat: 'a new feature',
   fix: 'a bugfix',
-  docs: 'documentation changes',
-  style: 'styling changes',
+  docs: 'a documentation change',
+  style: 'a styling change',
   refactor: 'a refactor',
   perf: 'a performance change',
-  test: 'test changes',
+  test: 'a test change',
   build: 'a build change',
-  ci: 'CI changes',
-  chore: 'chores',
+  ci: 'a CI change',
+  chore: 'a chore',
   revert: 'a revert',
   deps: 'a dependency change',
 };
