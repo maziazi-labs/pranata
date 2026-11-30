@@ -4,8 +4,13 @@
 # development site and is not part of the product: nothing in src/ imports it.
 # Never install it outside a development site. `forge register` replaces the
 # placeholder app id below with a real one.
+#
+# It is the site half (Jira, Confluence, Teamwork Graph and the LLM probe) of a
+# recon that is split in two apps. The Bitbucket half lives in
+# ../recon-bitbucket, because the platform rejects a manifest that declares
+# Bitbucket scopes together with site scopes.
 app:
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  id: ari:cloud:ecosystem::app/ad9a7a3e-3360-4667-aec1-db0e2f6a4b1c
   runtime:
     name: nodejs22.x
 
@@ -22,21 +27,10 @@ modules:
       engine: mysql
 
   function:
-    # The pull request panel's resolver. It defines no probe that spends credits.
-    - key: recon-resolver
-      handler: handlers/panelResolver.handler
     # The Jira admin page's resolver, and the only function that defines the
-    # LLM probe. The page is shown to administrators only, and the panel's
-    # resolver has no `llmProbe` to call.
+    # LLM probe. The page is shown to administrators only.
     - key: recon-admin-resolver
       handler: handlers/adminResolver.adminHandler
-    # 25 seconds is the most the `forge lint` bundled with CLI 15.1.0 allows a
-    # merge check function to declare (read from its rule source).
-    - key: recon-merge-check-fn
-      handler: handlers/mergeCheck.mergeCheck
-      timeoutSeconds: 25
-    - key: recon-pr-event-fn
-      handler: handlers/prEvent.capturePrEvent
     - key: recon-action-ping-fn
       handler: handlers/actions.actionPing
     - key: recon-action-twg-fn
@@ -51,33 +45,11 @@ modules:
         function: recon-admin-resolver
       title: Pranata Recon
 
-  # The same page on a pull request, to show what context a Bitbucket panel
-  # receives and whether the graph is reachable from there. Its resolver has no
-  # LLM probe, so nothing here can spend credits.
-  bitbucket:repoPullRequestOverviewPanel:
-    - key: recon-pr-panel
-      resource: recon-ui
-      render: native
-      resolver:
-        function: recon-resolver
-      title: Pranata Recon
-
-  # Blocks only while configured to, so that one check can show both outcomes.
-  bitbucket:mergeCheck:
-    - key: recon-merge-check
-      function: recon-merge-check-fn
-      name: Pranata Recon Probe
-      description: Day-0 probe. Blocks only while configured to, to verify that the check fires and how long it may run.
-      triggers:
-        - on-code-pushed
-        - on-merge
-
-  # Records the real shape of one pull request event.
-  trigger:
-    - key: recon-pr-events
-      function: recon-pr-event-fn
-      events:
-        - avi:bitbucket:created:pullrequest
+  # The Bitbucket half of the recon (the pull request panel and its resolver,
+  # the merge check and the pull request trigger) lives in ../recon-bitbucket.
+  # The platform rejects a manifest that declares Bitbucket scopes together
+  # with site scopes ("Workspace scopes can not be used with site scopes",
+  # `forge lint`, 2026-11-30), so the two halves cannot share one app.
 
   # Actions for Rovo. Every action must be referenced by a Rovo module, so the
   # agent below uses both. `recon-twg` repeats the graph probe from a Rovo
@@ -87,12 +59,14 @@ modules:
       name: Recon ping
       function: recon-action-ping-fn
       actionVerb: GET
-      description: Returns a fixed acknowledgement. Exists only to show that Rovo can call a Pranata action.
+      description: Returns a fixed acknowledgement. Exists only to show that Rovo can
+        call a Pranata action.
     - key: recon-twg
       name: Recon Teamwork Graph lookup
       function: recon-action-twg-fn
       actionVerb: GET
-      description: Looks up one Jira work item through the Teamwork Graph API and returns the raw outcome.
+      description: Looks up one Jira work item through the Teamwork Graph API and
+        returns the raw outcome.
       inputs:
         issueKey:
           title: Issue key
@@ -126,9 +100,9 @@ resources:
 
 permissions:
   scopes:
-    - read:pullrequest:bitbucket
     - read:jira-work
     - read:confluence-content.summary
+    - read:page:confluence
     - read:graph:issue:jira
     - read:graph:team:atlassian
     - storage:app

@@ -53,22 +53,6 @@ export function parseIssueKey(value: unknown): string | undefined {
   return typeof value === 'string' && ISSUE_KEY_PATTERN.test(value.trim()) ? value.trim() : undefined;
 }
 
-/**
- * `workspace/repo-slug`. Each segment may contain letters, digits, `_`, `-` and
- * `.` but must start with a letter, digit or `_`, so `..` can never become a path segment.
- */
-const REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
-
-export function parseRepoFullName(
-  value: unknown,
-): { workspace: string; repoSlug: string } | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!REPO_FULL_NAME_PATTERN.test(trimmed)) return undefined;
-  const [workspace = '', repoSlug = ''] = trimmed.split('/');
-  return { workspace, repoSlug };
-}
-
 const POSITIVE_INT = /^\d+$/;
 
 /** Accepts a positive integer given as a number or as digits; anything else, including `12abc`, is rejected. */

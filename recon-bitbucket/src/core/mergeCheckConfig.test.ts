@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MERGE_CHECK_CONFIG,
-  isUsableDelayInput,
+  isStorableDelayInput,
   MAX_DELAY_MS,
-  mergeCheckConfigPayload,
+  mergeCheckFormPayload,
   parseMergeCheckConfig,
 } from './mergeCheckConfig';
 
@@ -44,43 +44,44 @@ describe('parseMergeCheckConfig', () => {
   });
 });
 
-describe('mergeCheckConfigPayload', () => {
-  // The page sends what these presets build; the backend stores what the parser reads.
-  it('makes the delayed preset actually delay', () => {
-    expect(parseMergeCheckConfig(mergeCheckConfigPayload('delayed', '15000'))).toEqual({
+describe('mergeCheckFormPayload', () => {
+  // The page sends what this builds; the backend stores what the parser reads.
+  it('makes the stored form actually delay', () => {
+    expect(parseMergeCheckConfig(mergeCheckFormPayload('15000', false))).toEqual({
       delayMs: 15_000,
       block: false,
     });
-    expect(parseMergeCheckConfig(mergeCheckConfigPayload('delayed', ''))).toEqual({
-      delayMs: 0,
-      block: false,
+    expect(parseMergeCheckConfig(mergeCheckFormPayload(' 20000 ', true))).toEqual({
+      delayMs: 20_000,
+      block: true,
     });
   });
 
-  it('makes the block preset block and the pass preset pass', () => {
-    expect(parseMergeCheckConfig(mergeCheckConfigPayload('block', '15000'))).toEqual({
-      delayMs: 0,
-      block: true,
-    });
-    expect(parseMergeCheckConfig(mergeCheckConfigPayload('pass', '15000'))).toEqual({
+  it('stores no delay, and each block state, as typed', () => {
+    expect(parseMergeCheckConfig(mergeCheckFormPayload('0', false))).toEqual({
       delayMs: 0,
       block: false,
+    });
+    expect(parseMergeCheckConfig(mergeCheckFormPayload('0', true))).toEqual({
+      delayMs: 0,
+      block: true,
     });
   });
 });
 
-describe('isUsableDelayInput', () => {
-  // The page refuses to send the delayed preset unless this holds.
-  it('accepts a whole number of milliseconds inside the range the probe will sleep', () => {
-    expect(isUsableDelayInput('5000')).toBe(true);
-    expect(isUsableDelayInput(' 24000 ')).toBe(true);
+describe('isStorableDelayInput', () => {
+  // The page refuses to store a delay unless this holds.
+  it('accepts a whole number of milliseconds from none up to the longest sleep', () => {
+    expect(isStorableDelayInput('0')).toBe(true);
+    expect(isStorableDelayInput('5000')).toBe(true);
+    expect(isStorableDelayInput(' 24000 ')).toBe(true);
   });
 
-  it('rejects a blank, mistyped, zero or oversized field', () => {
-    expect(isUsableDelayInput('')).toBe(false);
-    expect(isUsableDelayInput('5s')).toBe(false);
-    expect(isUsableDelayInput('-5')).toBe(false);
-    expect(isUsableDelayInput('0')).toBe(false);
-    expect(isUsableDelayInput('24001')).toBe(false);
+  it('rejects a blank, mistyped or oversized field', () => {
+    expect(isStorableDelayInput('')).toBe(false);
+    expect(isStorableDelayInput('5s')).toBe(false);
+    expect(isStorableDelayInput('-5')).toBe(false);
+    expect(isStorableDelayInput('1.5')).toBe(false);
+    expect(isStorableDelayInput('24001')).toBe(false);
   });
 });

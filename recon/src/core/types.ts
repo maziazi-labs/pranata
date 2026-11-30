@@ -86,7 +86,6 @@ export interface RestProbeResult {
 
 export interface CrossProductResult {
   jira: RestProbeResult;
-  bitbucket: RestProbeResult;
   confluence: RestProbeResult;
 }
 
@@ -107,9 +106,12 @@ export interface TwgResult {
   error?: ProbeError;
 }
 
-export interface MergeCheckConfig {
-  /** How long the probe sleeps before answering, to find where the check times out. */
-  delayMs: number;
-  /** When true the probe answers `success: false`, to prove that a failing check is shown and blocks. */
-  block: boolean;
+/** The outcome of one invocation of the graph probe, which runs both query shapes. */
+export interface TwgProbeOutcome {
+  /** True when either query returned its object. */
+  ok: boolean;
+  /** The documented direct object fetch, keyed by the work item's ARI. */
+  direct: TwgResult;
+  /** The relationship query the live schema exposes in its place. */
+  assignedWorkItems: TwgResult;
 }

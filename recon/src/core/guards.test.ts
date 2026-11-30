@@ -4,7 +4,6 @@ import {
   parseCloudId,
   parseIssueKey,
   parsePositiveInt,
-  parseRepoFullName,
   safeStringify,
   toErrorInfo,
   topLevelKeys,
@@ -66,20 +65,6 @@ describe('input guards', () => {
     expect(parseIssueKey('PROJ-')).toBeUndefined();
     expect(parseIssueKey('PROJ-1/../../x')).toBeUndefined();
     expect(parseIssueKey(1)).toBeUndefined();
-  });
-
-  it('accepts only workspace/repo-slug pairs', () => {
-    expect(parseRepoFullName('my-team/repo.slug-1')).toEqual({
-      workspace: 'my-team',
-      repoSlug: 'repo.slug-1',
-    });
-    expect(parseRepoFullName('a/b/c')).toBeUndefined();
-    expect(parseRepoFullName('../x')).toBeUndefined();
-    expect(parseRepoFullName('a/..')).toBeUndefined();
-    expect(parseRepoFullName('a/b c')).toBeUndefined();
-    expect(parseRepoFullName('/b')).toBeUndefined();
-    expect(parseRepoFullName('-team/repo')).toBeUndefined();
-    expect(parseRepoFullName(12)).toBeUndefined();
   });
 
   it('accepts only positive integers', () => {

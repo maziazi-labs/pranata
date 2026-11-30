@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assignedWorkItemsQuery,
   isJiraIssueId,
+  parseAccountId,
   pickSiteId,
+  readAccountId,
+  readAssignedWorkItemsResponse,
   readSiteId,
   readWorkItemResponse,
+  TWG_ASSIGNED_OPERATION_NAME,
   TWG_OPERATION_NAME,
   workItemQuery,
 } from './twg';
@@ -138,5 +143,68 @@ describe('isJiraIssueId', () => {
     expect(isJiraIssueId('10001')).toBe(true);
     expect(isJiraIssueId('10001a')).toBe(false);
     expect(isJiraIssueId(10001)).toBe(false);
+  });
+});
+
+describe('assignedWorkItemsQuery', () => {
+  const ACCOUNT = '712020:47f88e01-3411-409d-91b4-14d959902ca2';
+
+  it('names the operation with the pranata_ prefix and inlines the validated user ARI', () => {
+    expect(assignedWorkItemsQuery(ACCOUNT)).toBe(
+      `query ${TWG_ASSIGNED_OPERATION_NAME} { atlassianUserAssignedJiraWorkItems(userId: "ari:cloud:identity::user/${ACCOUNT}", first: 5) { edges { node { ... on JiraWorkItem { id key summary webUrl } } } pageInfo { hasNextPage endCursor } } }`,
+    );
+  });
+
+  it('refuses an account id that was not validated', () => {
+    expect(() => assignedWorkItemsQuery('712020:x") { x } #')).toThrow('unvalidated');
+    expect(() => assignedWorkItemsQuery('')).toThrow('unvalidated');
+  });
+});
+
+describe('readAssignedWorkItemsResponse', () => {
+  const answer = (status: number, body: unknown) => {
+    // JSON.stringify returns undefined, not a string, for undefined input.
+    const text = JSON.stringify(body) ?? '';
+    return readAssignedWorkItemsResponse(
+      { status, ok: status >= 200 && status < 300, bodyText: text, elapsedMs: 12 },
+      'invocationContext',
+    );
+  };
+
+  it('is ok when the relationship query returns its object, even with no items', () => {
+    const result = answer(200, { data: { atlassianUserAssignedJiraWorkItems: { edges: [] } } });
+
+    expect(result.ok).toBe(true);
+    expect(result.operationName).toBe(TWG_ASSIGNED_OPERATION_NAME);
+    expect(result.error).toBeUndefined();
+  });
+
+  it('reports the same failure shapes as the direct fetch', () => {
+    expect(answer(200, { errors: [{ message: 'nope' }], data: null }).error?.name).toBe('GraphQLErrors');
+    expect(
+      answer(200, { data: { atlassianUserAssignedJiraWorkItems: null } }).error?.name,
+    ).toBe('NotFoundOrNoPermission');
+    expect(answer(200, { data: { atlassianUserAssignedJiraWorkItems: 'text' } }).error?.name).toBe(
+      'UnexpectedBody',
+    );
+    expect(answer(403, { message: 'forbidden' }).error?.name).toBe('HttpError');
+  });
+});
+
+describe('parseAccountId and readAccountId', () => {
+  const ACCOUNT = '712020:47f88e01-3411-409d-91b4-14d959902ca2';
+
+  it('accepts the cloud account id shape only', () => {
+    expect(parseAccountId(ACCOUNT)).toBe(ACCOUNT);
+    expect(parseAccountId('x:47f88e01-3411-409d-91b4-14d959902ca2')).toBeUndefined();
+    expect(parseAccountId('712020:47f88e01')).toBeUndefined();
+    expect(parseAccountId(712020)).toBeUndefined();
+  });
+
+  it('reads the account id from the invocation context top level, and never a guess', () => {
+    expect(readAccountId({ accountId: ACCOUNT })).toBe(ACCOUNT);
+    expect(readAccountId({ accountId: 'junk' })).toBeUndefined();
+    expect(readAccountId({})).toBeUndefined();
+    expect(readAccountId(undefined)).toBeUndefined();
   });
 });

@@ -53,9 +53,10 @@ const NEGATIVE_CONTROLS = [
     expect: /claude|model/i,
   },
   {
-    name: 'merge check without its required function reference',
-    fix: (yaml) => yaml.replace('      function: recon-merge-check-fn\n      name:', '      name:'),
-    expect: /function/i,
+    // The merge check this control once broke is the Bitbucket half's, in ../recon-bitbucket.
+    name: 'admin page without its resource',
+    fix: (yaml) => yaml.replace('      resource: recon-ui\n', ''),
+    expect: /required properties/i,
   },
 ];
 

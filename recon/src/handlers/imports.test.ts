@@ -8,8 +8,12 @@ import { describe, expect, it } from 'vitest';
  * names. These tests start from the manifest, so rebinding a module to another
  * function is covered as well, and fail as soon as the app's own source behind
  * a module imports a package that module must not import. What the packages
- * themselves pull in is not examined: `@forge/kvs` depends on `@forge/api`, so
- * "reads KVS only" is a statement about the merge check's code, not its bundle.
+ * themselves pull in is not examined: this is a statement about the app's own
+ * code, not its bundle.
+ *
+ * This is the site half of the recon. Its Bitbucket half (merge check, event
+ * capture, pull request panel) is the separate Forge app in
+ * `../recon-bitbucket`, which has its own copy of this test.
  */
 
 const RECON = fileURLToPath(new URL('../..', import.meta.url));
@@ -28,7 +32,7 @@ function handlersByKey(): Map<string, string> {
 /** The entry file of the module with this key. Its block in the manifest names the function it is bound to. */
 function entryOfModule(moduleKey: string): string {
   const lines = MANIFEST.split('\n');
-  // The whole line, so that `recon-merge-check` does not also match `recon-merge-check-fn`.
+  // The whole line, so that a key cannot also match a longer key that starts with it.
   const literalKey = moduleKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const keyLine = new RegExp(`^\\s*- key: ${literalKey}\\s*$`);
   const start = lines.findIndex((line) => keyLine.test(line));
@@ -90,20 +94,6 @@ function reachableForgePackages(file: string): Set<string> {
 }
 
 describe('what each manifest module can import', () => {
-  it('lets the merge check import the key-value store and nothing else', () => {
-    expect(reachableForgePackages(entryOfModule('recon-merge-check'))).toEqual(new Set(['@forge/kvs']));
-  });
-
-  it('lets the event capture import the key-value store and nothing else', () => {
-    expect(reachableForgePackages(entryOfModule('recon-pr-events'))).toEqual(new Set(['@forge/kvs']));
-  });
-
-  it('lets the pull request panel import the API client, the key-value store and the resolver, and nothing else', () => {
-    expect(reachableForgePackages(entryOfModule('recon-pr-panel'))).toEqual(
-      new Set(['@forge/api', '@forge/kvs', '@forge/resolver']),
-    );
-  });
-
   it('keeps the LLM SDK in the admin page', () => {
     expect(reachableForgePackages(entryOfModule('recon-jira-admin-page')).has('@forge/llm')).toBe(true);
   });
@@ -114,7 +104,7 @@ describe('what each manifest module can import', () => {
 
   it('reads the manifest, so a module key that is not bound is an error rather than a pass', () => {
     expect(() => entryOfModule('recon-not-a-module')).toThrow('is not in the manifest');
-    // A function key that merely starts like the module key is its own entry, and binds nothing.
-    expect(() => entryOfModule('recon-merge-check-fn')).toThrow('is bound to no function');
+    // A function key that is not a module key is its own entry, and binds nothing.
+    expect(() => entryOfModule('recon-admin-resolver')).toThrow('is bound to no function');
   });
 });

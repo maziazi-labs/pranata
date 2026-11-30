@@ -1,82 +1,45 @@
-import Resolver from '@forge/resolver';
+import type Resolver from '@forge/resolver';
 import api, { route } from '@forge/api';
 import type { APIResponse } from '@forge/api';
-import { kvs } from '@forge/kvs';
-import {
-  parseCapturedPrEvent,
-  parseIssueKey,
-  parseJson,
-  parseMergeCheckConfig,
-  parsePositiveInt,
-  parseRepoFullName,
-  toErrorInfo,
-  topLevelKeys,
-  truncate,
-} from '../core';
-import type {
-  CapturedPrEvent,
-  CrossProductResult,
-  MergeCheckConfig,
-  RestProbeResult,
-  TwgResult,
-} from '../core';
-import { LAST_PR_EVENT_KEY, MERGE_CHECK_CONFIG_KEY } from './keys';
+import { parseIssueKey, parseJson, parsePositiveInt, toErrorInfo, topLevelKeys, truncate } from '../core';
+import type { CrossProductResult, RestProbeResult, TwgProbeOutcome } from '../core';
 import type { ProbeInput } from './probeInput';
 import { queryWorkItem } from './twg';
 
 /**
- * The probes that cost nothing and change nothing outside two KVS keys. They
- * are defined on both resolver functions. The one definition that spends
- * credits, `llmProbe`, lives in `./llmProbe` and is defined only on the admin
- * page's resolver, so the pull request panel cannot reach it.
+ * The probes that cost nothing and change nothing. The one definition that
+ * spends credits, `llmProbe`, lives in `./llmProbe` and is defined only on the
+ * admin page's resolver, next to these.
+ *
+ * This is the site half of the recon. The Bitbucket half (the pull request
+ * panel and its resolver, the merge check and the pull request trigger) lives
+ * in `../recon-bitbucket`, because the platform rejects a manifest that
+ * declares Bitbucket scopes together with site scopes ("Workspace scopes can
+ * not be used with site scopes", `forge lint`, 2026-11-30). Each Forge app
+ * bundles only its own directory, so nothing here can import it.
  */
 export function defineSharedProbes(resolver: Resolver): void {
   resolver.define<ProbeInput, CrossProductResult>('crossProductProbe', async ({ payload }) => {
     const issueKey = parseIssueKey(payload?.issueKey);
-    const repo = parseRepoFullName(payload?.repoFullName);
-    const prId = parsePositiveInt(payload?.prId);
     const pageId = parsePositiveInt(payload?.pageId);
 
-    // Three independent reads, issued together. A product that is missing or
-    // refused must show up on its own rather than hide the other two.
-    const [jira, bitbucket, confluence] = await Promise.all([
+    // Two independent reads, issued together. A product that is missing or
+    // refused must show up on its own rather than hide the other.
+    const [jira, confluence] = await Promise.all([
       issueKey === undefined
         ? skipped('No Jira issue key supplied.')
         : timed(() =>
             api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary,description`),
           ),
-      repo === undefined || prId === undefined
-        ? skipped('No repository (workspace/repo-slug) or pull request id supplied.')
-        : timed(() =>
-            api
-              .asApp()
-              .requestBitbucket(
-                route`/2.0/repositories/${repo.workspace}/${repo.repoSlug}/pullrequests/${prId}/diffstat`,
-              ),
-          ),
       pageId === undefined
         ? skipped('No Confluence page id supplied.')
         : timed(() => api.asApp().requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`)),
     ]);
-    return { jira, bitbucket, confluence };
+    return { jira, confluence };
   });
 
-  resolver.define<ProbeInput, TwgResult>('twgProbe', async ({ payload, context }) =>
+  resolver.define<ProbeInput, TwgProbeOutcome>('twgProbe', async ({ payload, context }) =>
     queryWorkItem(payload?.issueKey, context, payload?.cloudId),
-  );
-
-  resolver.define<undefined, MergeCheckConfig>('getMergeCheckConfig', async () =>
-    parseMergeCheckConfig(await kvs.get(MERGE_CHECK_CONFIG_KEY)),
-  );
-
-  resolver.define<ProbeInput, MergeCheckConfig>('setMergeCheckConfig', async ({ payload }) => {
-    const config = parseMergeCheckConfig({ delayMs: payload?.delayMs, block: payload?.block });
-    await kvs.set(MERGE_CHECK_CONFIG_KEY, config);
-    return config;
-  });
-
-  resolver.define<undefined, CapturedPrEvent | null>('getCapturedPrEvent', async () =>
-    parseCapturedPrEvent(await kvs.get(LAST_PR_EVENT_KEY)),
   );
 }
 
@@ -120,8 +83,3 @@ function skipped(message: string): RestProbeResult {
     error: { name: 'Skipped', message },
   };
 }
-
-/** The resolver of the pull request panel. It has no definition that spends credits. */
-const resolver = new Resolver();
-defineSharedProbes(resolver);
-export const handler = resolver.getDefinitions();
