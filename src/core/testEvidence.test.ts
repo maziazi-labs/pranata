@@ -1,0 +1,233 @@
+import { describe, expect, it } from 'vitest';
+import { classifyChangedFile, corresponds, evaluateTestEvidence } from './testEvidence';
+
+/**
+ * The paths below are the layout of the demo repository Pranata is judged
+ * against: product code under `src/`, tests under `tests/`, generated output
+ * under `build/`, vendored code under `vendor/`, assets under `assets/`, and
+ * a lockfile at the root. They are written out here rather than read from
+ * disk so that the core stays free of I/O.
+ */
+const DEMO_SOURCE = 'src/summary.js';
+const DEMO_TEST = 'tests/summary.test.js';
+
+describe('classifyChangedFile', () => {
+  it('calls product code a source file and its test a test file', () => {
+    expect(classifyChangedFile('src/summary.js')).toBe('source');
+    expect(classifyChangedFile('src/pr-title.js')).toBe('source');
+    expect(classifyChangedFile('tests/summary.test.js')).toBe('test');
+    expect(classifyChangedFile('src/summary.test.ts')).toBe('test');
+    expect(classifyChangedFile('src/__tests__/summary.spec.ts')).toBe('test');
+    expect(classifyChangedFile('test/summary_test.go')).toBe('test');
+    expect(classifyChangedFile('spec/summary_spec.rb')).toBe('test');
+  });
+
+  it('calls documentation, configuration and assets what they are', () => {
+    expect(classifyChangedFile('README.md')).toBe('documentation');
+    expect(classifyChangedFile('docs/architecture.md')).toBe('documentation');
+    expect(classifyChangedFile('.editorconfig')).toBe('configuration');
+    expect(classifyChangedFile('config/app.yml')).toBe('configuration');
+    expect(classifyChangedFile('pyproject.toml')).toBe('configuration');
+    expect(classifyChangedFile('package.json')).toBe('configuration');
+    expect(classifyChangedFile('assets/mark.png')).toBe('asset');
+  });
+
+  it('calls a lockfile noise rather than configuration', () => {
+    expect(classifyChangedFile('package-lock.json')).toBe('ignored');
+    expect(classifyChangedFile('yarn.lock')).toBe('ignored');
+    expect(classifyChangedFile('Cargo.lock')).toBe('ignored');
+  });
+
+  it('ignores generated and vendored code', () => {
+    expect(classifyChangedFile('build/flags.generated.js')).toBe('ignored');
+    expect(classifyChangedFile('vendor/mini-lru.js')).toBe('ignored');
+    expect(classifyChangedFile('node_modules/left-pad/index.js')).toBe('ignored');
+  });
+});
+
+describe('corresponds', () => {
+  it('matches a test to its source by base name', () => {
+    expect(corresponds('tests/summary.test.js', 'src/summary.js')).toBe(true);
+    expect(corresponds('src/summary.test.ts', 'src/summary.js')).toBe(true);
+    expect(corresponds('src/__tests__/summary.spec.ts', 'src/summary.js')).toBe(true);
+    expect(corresponds('test/summary_test.go', 'src/summary.js')).toBe(true);
+    expect(corresponds('src/summary_test.py', 'src/summary.js')).toBe(true);
+    expect(corresponds('spec/summary_spec.rb', 'src/summary.js')).toBe(true);
+  });
+
+  it('does not match a test to a different source', () => {
+    expect(corresponds('tests/pr-title.test.js', 'src/summary.js')).toBe(false);
+    expect(corresponds('tests/summary.test.js', 'src/locales.js')).toBe(false);
+  });
+});
+
+describe('evaluateTestEvidence', () => {
+  it('passes when the source file and its test changed together', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: [DEMO_SOURCE, DEMO_TEST],
+      repositoryTestFiles: [DEMO_TEST, 'tests/pr-title.test.js'],
+    });
+
+    expect(result.outcome).toBe('pass');
+    expect(result.findings).toEqual([]);
+    expect(result.sourceFiles).toEqual([DEMO_SOURCE]);
+    expect(result.coveredFiles).toEqual([DEMO_SOURCE]);
+    expect(result.uncoveredFiles).toEqual([]);
+    expect(result.undetermined).toEqual([]);
+  });
+
+  it('fails and names the source file whose test was left behind', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: [DEMO_SOURCE],
+      repositoryTestFiles: [DEMO_TEST, 'tests/pr-title.test.js'],
+    });
+
+    expect(result.outcome).toBe('fail');
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.kind).toBe('missing-test');
+    expect(result.findings[0]?.blocking).toBe(true);
+    expect(result.findings[0]?.changedFiles).toEqual([DEMO_SOURCE]);
+    expect(result.findings[0]?.message).toContain('src/summary.js');
+    expect(result.findings[0]?.message).toContain('tests/summary.test.js');
+    expect(result.uncoveredFiles).toEqual([DEMO_SOURCE]);
+  });
+
+  it('fails for a source file the repository has no test for', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/locales.js'],
+      repositoryTestFiles: [DEMO_TEST, 'tests/pr-title.test.js'],
+    });
+
+    expect(result.outcome).toBe('fail');
+    expect(result.findings[0]?.kind).toBe('missing-test');
+    expect(result.findings[0]?.changedFiles).toEqual(['src/locales.js']);
+    expect(result.findings[0]?.message).toContain('src/locales.js');
+  });
+
+  it('exempts a pull request that changes only documentation', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['README.md', 'docs/architecture.md'],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.kind).toBe('no-source-changes');
+    expect(result.findings[0]?.blocking).toBe(false);
+    expect(result.sourceFiles).toEqual([]);
+  });
+
+  it('exempts a pull request that changes only configuration', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['.editorconfig', 'config/app.yml', 'package.json'],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings[0]?.kind).toBe('no-source-changes');
+    expect(result.findings[0]?.message).toContain('configuration');
+  });
+
+  it('exempts a pull request that changes only assets, a lockfile and generated code', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['assets/mark.png', 'package-lock.json', 'build/flags.generated.js'],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings[0]?.kind).toBe('no-source-changes');
+  });
+
+  it('accepts a test that lives in a different directory layout', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/summary.js', 'spec/summary_spec.rb'],
+      repositoryTestFiles: ['spec/summary_spec.rb'],
+    });
+
+    expect(result.outcome).toBe('pass');
+    expect(result.coveredFiles).toEqual(['src/summary.js']);
+  });
+
+  it('reports a change set that holds no source file as skipped', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['README.md', 'package-lock.json'],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.sourceFiles).toEqual([]);
+    expect(result.findings[0]?.kind).toBe('no-source-changes');
+  });
+
+  it('reports an empty change set as skipped rather than as a pass', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: [],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings[0]?.kind).toBe('no-source-changes');
+    expect(result.findings[0]?.blocking).toBe(false);
+    expect(result.sourceFiles).toEqual([]);
+  });
+
+  it('says it could not decide when the repository test files are unknown', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/summary.js'],
+    });
+
+    expect(result.outcome).toBe('unknown');
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.kind).toBe('test-coverage-unknown');
+    expect(result.findings[0]?.blocking).toBe(false);
+    expect(result.findings[0]?.changedFiles).toEqual(['src/summary.js']);
+    expect(result.undetermined).toEqual(['src/summary.js']);
+    expect(result.uncoveredFiles).toEqual(['src/summary.js']);
+  });
+
+  it('does not report an unknown coverage as a pass', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/summary.js'],
+      repositoryTestFiles: undefined,
+    });
+
+    expect(result.outcome).not.toBe('pass');
+  });
+
+  it('skips the check in a repository that has no tests at all', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/summary.js'],
+      repositoryTestFiles: [],
+    });
+
+    expect(result.outcome).toBe('skipped');
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.kind).toBe('repository-has-no-tests');
+    expect(result.findings[0]?.blocking).toBe(false);
+    expect(result.findings[0]?.message).toContain('src/summary.js');
+  });
+
+  it('separates the covered source files from the uncovered ones', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/summary.js', 'src/locales.js', DEMO_TEST],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.outcome).toBe('fail');
+    expect(result.sourceFiles).toEqual(['src/summary.js', 'src/locales.js']);
+    expect(result.coveredFiles).toEqual(['src/summary.js']);
+    expect(result.uncoveredFiles).toEqual(['src/locales.js']);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.changedFiles).toEqual(['src/locales.js']);
+  });
+
+  it('counts a duplicate path once', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: [DEMO_SOURCE, DEMO_SOURCE],
+      repositoryTestFiles: [DEMO_TEST],
+    });
+
+    expect(result.sourceFiles).toEqual([DEMO_SOURCE]);
+    expect(result.findings).toHaveLength(1);
+  });
+});

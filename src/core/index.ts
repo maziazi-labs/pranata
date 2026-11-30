@@ -30,4 +30,28 @@ export type {
   SlicedContext,
   SlicedSection,
 } from './contextSlice';
-export type { CheckOutcome, ModuleName, PullRequestStatus } from './types';
+export type { CheckOutcome, CoreFinding, ModuleName, PullRequestStatus } from './types';
+export {
+  classifyChangedFile,
+  corresponds,
+  evaluateTestEvidence,
+} from './testEvidence';
+export type {
+  ChangedFileKind,
+  TestEvidenceFinding,
+  TestEvidenceFindingKind,
+  TestEvidenceInput,
+  TestEvidenceResult,
+} from './testEvidence';
+export {
+  CONVENTIONAL_PREFIXES,
+  CROSS_MODULE_THRESHOLD,
+  evaluateMixedIntent,
+} from './mixedIntentHeuristic';
+export type {
+  MixedIntentFinding,
+  MixedIntentFindingKind,
+  MixedIntentInput,
+  MixedIntentOutcome,
+  MixedIntentResult,
+} from './mixedIntentHeuristic';
