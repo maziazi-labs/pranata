@@ -70,12 +70,14 @@ export type {
   DiffstatEntry,
   RankedFile,
   RiskRankInput,
+  RiskRankOptions,
 } from './riskRank';
+export { comparePaths, normalizePath } from './pathOrder';
 export {
   CHAR_PER_TOKEN,
   compactedMarker,
   DEFAULT_TOKEN_BUDGET,
-  elidedMarker,
+  elidedLinesMarker,
   estimateTokens,
   MAX_TIER_2_FILES,
   packContext,

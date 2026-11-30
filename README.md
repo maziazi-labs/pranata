@@ -60,7 +60,8 @@ Current repository skeleton and planned module layout:
 src/
 ├── core/                  # Pure deterministic TypeScript (zero @forge/* imports)
 │                          # contextPacker.ts, contextSlice.ts, filterCleanDiff.ts,
-│                          # diffHash.ts, testEvidence.ts, mixedIntentHeuristic.ts, riskRank.ts, uuid.ts
+│                          # diffHash.ts, testEvidence.ts, mixedIntentHeuristic.ts,
+│                          # riskRank.ts, pathOrder.ts, uuid.ts
 ├── llm/                   # @forge/llm prompts (static-first), forced tool schemas, grounding validator
 ├── data/                  # kvsStore.ts, sqlSchema.ts, ownershipRepo.ts, twgClient.ts
 ├── modules/

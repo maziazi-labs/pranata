@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
+  CHAR_PER_TOKEN,
   DEFAULT_TOKEN_BUDGET,
   estimateTokens,
+  MAX_TIER_2_FILES,
   packContext,
   type PackerFile,
 } from './contextPacker';
+import { filterCleanDiff } from './filterCleanDiff';
 import { rankByRisk, type DiffstatEntry, type RankedFile } from './riskRank';
 
 /** Builds a file whose diff lines are all additions. */
@@ -210,7 +213,20 @@ describe('packContext — a pull request that does not fit', () => {
     });
 
     expect(packed.tier).toBe(1);
-    expect(packed.tokens).toBeGreaterThan(DEFAULT_TOKEN_BUDGET * 0.7);
+    // No file holds more than the file above it in the risk order, and no
+    // file is cut to nothing.
+    expect(linesHeld(packed.text, 'src/file-0.ts')).toBeGreaterThanOrEqual(
+      linesHeld(packed.text, 'src/file-1.ts'),
+    );
+    expect(linesHeld(packed.text, 'src/file-1.ts')).toBeGreaterThanOrEqual(
+      linesHeld(packed.text, 'src/file-2.ts'),
+    );
+    expect(linesHeld(packed.text, 'src/file-2.ts')).toBeGreaterThan(0);
+    // What the budget cannot buy is shorter than the longest line, and a
+    // line is never split to fit.
+    expect(packed.tokens * CHAR_PER_TOKEN).toBeGreaterThan(
+      DEFAULT_TOKEN_BUDGET * CHAR_PER_TOKEN - 1001,
+    );
   });
 
   it('gives a file with no churn in the diffstat its content', () => {
@@ -228,6 +244,22 @@ describe('packContext — a pull request that does not fit', () => {
 
     expect(packed.tier).toBe(1);
     expect(packed.includedFiles).toContain('src/zero.ts');
+  });
+
+  it('says that a file only the diffstat knows about is not in the text', () => {
+    const files = [makeFile('src/a.ts', 5)];
+    const diffstat = [
+      ...diffstatFor(files),
+      { path: 'src/only-stat.ts', linesAdded: 3, linesRemoved: 1 },
+    ];
+
+    const packed = packContext({ files, diffstat, ranked: rankedFor(files) });
+
+    expect(packed.tier).toBe(1);
+    expect(packed.includedFiles).toEqual(['src/a.ts']);
+    expect(packed.compactedFiles).toEqual(['src/only-stat.ts']);
+    expect(packed.state).toBe('compacted');
+    expect(packed.note).toContain('1 changed files');
   });
 
   it('counts a file that appears twice once, and keeps its content', () => {
@@ -274,8 +306,14 @@ describe('packContext — a pull request with more files than a prompt can hold'
     expect(packed.text).toContain('### Diffstat');
     expect(packed.text).toContain('[COMPACTED:');
     expect(packed.text).toContain('summarized in diffstat');
-    expect(packed.includedFiles.length).toBeGreaterThan(0);
-    expect(packed.includedFiles.length).toBeLessThanOrEqual(5);
+    expect(packed.includedFiles).toEqual([
+      'src/file-000.ts',
+      'src/file-001.ts',
+      'src/file-002.ts',
+      'src/file-003.ts',
+      'src/file-004.ts',
+    ]);
+    expect(packed.includedFiles).toHaveLength(MAX_TIER_2_FILES);
     expect(packed.compactedFiles).toHaveLength(200 - packed.includedFiles.length);
     expect(packed.tokens).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
   });
@@ -424,6 +462,36 @@ describe('packContext — the budget it promises', () => {
     }
   });
 
+  it('falls back to the default budget when the budget is not a number', () => {
+    const files = [makeFile('src/a.ts', 10)];
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked: rankedFor(files),
+      budget: Number.NaN,
+    });
+
+    expect(packed.budget).toBe(DEFAULT_TOKEN_BUDGET);
+    expect(packed.tokens).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
+  });
+
+  it('says that the change is missing when the budget is not a number of tokens', () => {
+    const files = [makeFile('src/a.ts', 10)];
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked: rankedFor(files),
+      budget: -5,
+    });
+
+    expect(packed.budget).toBe(0);
+    expect(packed.tokens).toBe(0);
+    expect(packed.state).toBe('degraded');
+    expect(packed.note).toContain('missing');
+  });
+
   it('packs the same text every time', () => {
     const files = Array.from({ length: 30 }, (_unused, index) =>
       makeFile(`src/file-${index}.ts`, 30),
@@ -469,25 +537,55 @@ describe('packContext — the recorded diff of the demo repository', () => {
     return files;
   }
 
+  /** The diff of every file the pipeline keeps, and the diffstat of them all. */
+  function pipeline(raw: string): {
+    files: PackerFile[];
+    diffstat: DiffstatEntry[];
+    ranked: RankedFile[];
+  } {
+    const everyFile = splitDiff(raw);
+    const diffstat = diffstatFor(everyFile);
+    const filtered = filterCleanDiff(raw);
+    const files = splitDiff(filtered.diff);
+    const ranked = rankByRisk({
+      diffstat,
+      bugHistory: [],
+      now: '2026-11-30T12:00:00.000Z',
+    });
+    return { files, diffstat, ranked };
+  }
+
   it('packs the recorded diff of the demo repository inside the budget', () => {
-    const files = splitDiff(rawDiff);
-    const diffstat = diffstatFor(files);
-    const ranked = rankByRisk({ diffstat, bugHistory: [], now: '2026-11-30T12:00:00.000Z' });
+    const { files, diffstat, ranked } = pipeline(rawDiff);
 
     const packed = packContext({ files, diffstat, ranked });
 
     expect(packed.tokens).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
-    expect(packed.tier).toBeGreaterThanOrEqual(1);
+    // The four files the diff filter keeps do not fit whole, so the packer
+    // falls back to the diffstat and the riskiest files.
+    expect(packed.tier).toBe(2);
+    expect(packed.includedFiles).toEqual(['src/summary.js', 'src/pr-title.js']);
   });
 
   it('keeps the file that changed most at the top', () => {
-    const files = splitDiff(rawDiff);
-    const diffstat = diffstatFor(files);
-    const ranked = rankByRisk({ diffstat, bugHistory: [], now: '2026-11-30T12:00:00.000Z' });
+    const { files, diffstat, ranked } = pipeline(rawDiff);
 
     const packed = packContext({ files, diffstat, ranked });
 
     expect(packed.includedFiles[0]).toBe(ranked[0]?.path);
+  });
+
+  it('says that the files the diff filter left out are not in the text', () => {
+    const { files, diffstat, ranked } = pipeline(rawDiff);
+
+    const packed = packContext({ files, diffstat, ranked });
+
+    const changed = diffstat.map((entry) => entry.path);
+    const notIncluded = changed.filter((path) => !packed.includedFiles.includes(path));
+    expect(notIncluded).toContain('yarn.lock');
+    expect(packed.compactedFiles.slice().sort()).toEqual(notIncluded.slice().sort());
+    expect(packed.state).toBe('compacted');
+    expect(packed.note).toContain('not in the text');
   });
 
   it('counts the tokens of a text the way the budget does', () => {
