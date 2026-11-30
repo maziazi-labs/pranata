@@ -24,6 +24,8 @@ export interface RestProbeResult {
   chars: number | null;
   keys: string[];
   sample: string;
+  /** How many entries an array-shaped body held; absent when the body was not an array. */
+  entries?: number;
   error?: ProbeError;
 }
 

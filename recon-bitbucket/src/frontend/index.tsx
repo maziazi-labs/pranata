@@ -212,6 +212,34 @@ const App = () => {
         >
           Read this pull request as the app
         </Button>
+        <Text>
+          The diff and the diffstat answer with arrays of per-file entries. What is shown is their shape: how many
+          entries, which keys an entry carries, and the first entry as text.
+        </Text>
+        <Button
+          isDisabled={!isIdle}
+          onClick={() =>
+            void call('readPullRequestDiff', {
+              workspace: inputs.workspace,
+              repoSlug: inputs.repoSlug,
+              prId: inputs.prId,
+            })
+          }
+        >
+          Read the pull request diff as the app
+        </Button>
+        <Button
+          isDisabled={!isIdle}
+          onClick={() =>
+            void call('readPullRequestDiffstat', {
+              workspace: inputs.workspace,
+              repoSlug: inputs.repoSlug,
+              prId: inputs.prId,
+            })
+          }
+        >
+          Read the pull request diffstat as the app
+        </Button>
       </Stack>
 
       <Stack space="space.100">

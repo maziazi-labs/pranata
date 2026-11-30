@@ -116,6 +116,7 @@ raw answer of what it called, or the error as text.
 | --- | --- |
 | Show panel context | The whole context. The documented context of this module carries `pullRequest.id`, `repository.uuid` (wrapped in `{}`) and `location`, and the documented `FullContext` carries a `workspaceId`. Record which of these are really there, whether the workspace, repository slug and pull request id fields were prefilled, and whether the context carries a site id (it is expected to carry a workspace id instead) or an account id. |
 | Read this pull request as the app | Record `status`, `elapsedMs`, `chars`, `keys` and the start of `sample`. A `403` may mean the declared scope does not cover the read. This is the first REST answer of this half **under a Bitbucket-only installation**. |
+| Read the pull request diff as the app · Read the pull request diffstat as the app | Both endpoints answer with an **array** of per-file entries, so the probe records that array's shape instead of its content: `status`, `elapsedMs`, `chars`, `entries` (how many files the pull request touches), `keys` (the union of the fields the first five entries carry) and the first entry as `sample`. Record the field names exactly — the plan needs to know which fields a client reads, and which of them are absent for a binary file. The patch text itself is not kept: it is measured in kilobytes. |
 | Query Teamwork Graph as me | Type the numeric id of a Jira issue to run the direct query, and a site id if the context carries none. The probe runs two queries and reports each one: `direct` is the documented object fetch, and `assignedWorkItems` is the relationship query over the signed-in user's work items. For each, record `stage`, `siteIdSource`, `status`, `graphErrors`, `error` and the first lines of `sample`. A `200` that carries an `errors` array is a failure, and so is a `200` whose object is `null`; each is reported under its own `error.name`, never as `ok`. |
 
 This app declares no Jira scope, so it cannot turn an issue key into the
@@ -226,7 +227,7 @@ recon-bitbucket/
     ├── core/                      pure TypeScript, no @forge/* imports, unit-tested
     ├── backend/
     │   ├── resolver.ts            the panel's definitions
-    │   ├── bitbucket.ts           one pull request read as the app
+    │   ├── bitbucket.ts           the pull request, diff and diffstat reads as the app
     │   ├── twg.ts                 Teamwork Graph calls as the current user
     │   ├── mergeCheck.ts          the bitbucket:mergeCheck handler
     │   ├── prEvent.ts             trigger handler

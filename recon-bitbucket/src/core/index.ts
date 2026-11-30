@@ -1,3 +1,4 @@
+export * from './diffProbe';
 export * from './guards';
 export * from './mergeCheckConfig';
 export * from './mergeCheckEvent';
