@@ -3,14 +3,15 @@
  *
  * The Trace module reads and writes the durable index of what has been
  * merged, and the Check module reads the bug history out of it. This module
- * is the only place in `src/` that talks to `@forge/sql`, and it is the
- * only place that knows the shape of the tables.
+ * and `src/data/sqlSchema.ts` are the only two places in `src/` that talk
+ * to `@forge/sql`: the schema module owns the shape of the tables — the DDL
+ * and the widths of the columns — and this one owns the queries.
  *
  * The rules that shape it:
  *
- * - **One statement per query.** Every string in this file is a single
- *   statement. The platform does not accept two statements in one query,
- *   and a query that grows a second statement is a query that fails.
+ * - **One statement per query.** Every string that reaches the engine is a
+ *   single statement. The platform does not accept two statements in one
+ *   query, and a query that grows a second statement is a query that fails.
  * - **No foreign keys, so deletes clean up themselves.** The engine cannot
  *   cascade, so a row in `pr_ownership` and its rows in
  *   `pr_ownership_file` are removed by hand, in that order.
@@ -24,11 +25,12 @@
  *   nothing.
  * - **What comes back is checked.** A row is read into the domain only
  *   after it has been checked, because a row is data and data is checked
- *   before it is believed.
- * - **The row is bounded.** An ownership row is under 1 KB, a delivery
- *   detail is bounded, a pull request has a bounded number of files, and a
- *   page has a bounded size. A value that does not fit is refused with a
- *   reason rather than truncated: a truncated row is a row that lies.
+ *   before it is believed. A value that cannot be read is refused, never
+ *   repaired into an empty string.
+ * - **The row is bounded.** A value is checked against the width of the
+ *   column it goes into before it is written, so what the engine would
+ *   refuse is refused here first, with a reason, instead of failing in the
+ *   engine as something that looks like an outage.
  * - **The dashboard reads, it does not store.** Every number on the
  *   dashboard is an aggregate over `delivery_event` computed here, at read
  *   time. No metric is written as a number.
@@ -43,6 +45,7 @@ import { DELIVERY_EVENT_TYPES, type DeliveryEventType } from '../core/types';
 import type { BugHistoryEntry } from '../core/riskRank';
 import {
   applySchema,
+  COLUMN_LIMITS,
   DELIVERY_EVENT_TABLE,
   FILE_BUG_HISTORY_TABLE,
   PR_OWNERSHIP_FILE_TABLE,
@@ -58,9 +61,6 @@ import {
  * shortened by whoever writes it — not by this module.
  */
 export const MAX_OWNERSHIP_BYTES = 1024;
-
-/** How many bytes the detail of a delivery event may take. */
-export const MAX_DETAIL_BYTES = 1024;
 
 /** How many changed files one pull request may contribute. */
 export const MAX_OWNERSHIP_FILES = 500;
@@ -95,9 +95,10 @@ export class SqlDataError extends Error {
   /**
    * @param code what went wrong
    * @param message the sentence a person reads
+   * @param cause what the engine said, kept for the log and not for the reader
    */
-  constructor(code: SqlDataErrorCode, message: string) {
-    super(message);
+  constructor(code: SqlDataErrorCode, message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'SqlDataError';
     this.code = code;
   }
@@ -139,8 +140,13 @@ export interface DeliveryEventRecord {
 export interface BugHistoryEntryToSave {
   /** The path of the file, as the repository spells it. */
   filePath: string;
-  /** How many bugs it has carried. */
-  bugCount: number;
+  /**
+   * How many bugs to add to the count the file already carries.
+   *
+   * The column holds a total, so this is a delta and not the total: a file
+   * that has carried three bugs and is blamed again is written with `1`.
+   */
+  bugCountDelta: number;
   /** When the last of them happened. */
   lastBugAt: Date;
   /** The pull request that carried the last of them. */
@@ -232,6 +238,11 @@ interface DeliveryEventTotalRow {
  * data access of the app in one place — and so that a test can check them
  * for the rules the platform sets: one statement per query, a limit on
  * every read that can grow, and no foreign key.
+ *
+ * A statement that carries many rows is written as its head and its tail,
+ * with the rows in between: the head is the table and the columns, the
+ * tail is what happens to a row that is already there. The two are joined
+ * with the placeholders of the rows, which is still one statement.
  */
 export const STATEMENTS = {
   saveOwnership: `INSERT INTO ${PR_OWNERSHIP_TABLE} (pr_key, author_id, reviewer_id, jira_keys, merged_at, summary)
@@ -245,14 +256,23 @@ ON DUPLICATE KEY UPDATE
   deleteOwnershipFiles: `DELETE FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key = ?`,
   deleteOwnership: `DELETE FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key = ?`,
   insertOwnershipFiles: `INSERT INTO ${PR_OWNERSHIP_FILE_TABLE} (pr_key, file_path, module_prefix) VALUES `,
+  updateOwnershipFile: `ON DUPLICATE KEY UPDATE module_prefix = VALUES(module_prefix)`,
   recordDeliveryEvent: `INSERT INTO ${DELIVERY_EVENT_TABLE} (pr_key, event_type, actor_id, occurred_at, detail)
 VALUES (?, ?, ?, ?, ?)`,
-  upsertFileBugHistory: `INSERT INTO ${FILE_BUG_HISTORY_TABLE} (file_path, bug_count, last_bug_at, last_pr_key)
-VALUES (?, ?, ?, ?)
-ON DUPLICATE KEY UPDATE
+  insertFileBugHistory: `INSERT INTO ${FILE_BUG_HISTORY_TABLE} (file_path, bug_count, last_bug_at, last_pr_key) VALUES `,
+  /**
+   * The count is added to what is already there, and the newest bug wins
+   * the date — and the pull request, because the two have to belong to the
+   * same bug: a row that carries yesterday's date and last week's pull
+   * request says the wrong thing about both.
+   *
+   * `VALUES()` is how the row that would have been inserted is named. The
+   * engine is TiDB, which supports it.
+   */
+  updateFileBugHistory: `ON DUPLICATE KEY UPDATE
   bug_count = bug_count + VALUES(bug_count),
   last_bug_at = GREATEST(COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_bug_at)),
-  last_pr_key = VALUES(last_pr_key)`,
+  last_pr_key = IF(VALUES(last_bug_at) >= COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_pr_key), last_pr_key)`,
   readBugHistory: `SELECT file_path, bug_count, last_bug_at FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path IN `,
   topBugAttribution: `SELECT o.pr_key, o.author_id, o.reviewer_id, o.jira_keys, o.merged_at, o.summary
 FROM ${PR_OWNERSHIP_FILE_TABLE} f
@@ -269,22 +289,32 @@ LIMIT ? OFFSET ?`,
 } as const;
 
 /**
- * Whether the schema has been applied in this invocation.
+ * Whether the schema has been applied in this module instance.
  *
- * The schema is applied once per invocation, before the first statement:
- * a caller cannot forget it, and applying it twice is a no-op because the
- * runner remembers what it has applied.
+ * A Forge container is warm between invocations, so this memory outlives a
+ * single invocation: the schema is applied once per module instance, and
+ * applying it again is a no-op because the runner remembers what it has
+ * applied.
  */
 let schemaPromise: Promise<void> | null = null;
 
 /**
- * Applies the schema, once per invocation.
+ * Applies the schema, once per module instance.
+ *
+ * A failure is not remembered: the promise is dropped when it rejects, so a
+ * transient failure of the DDL is tried again on the next call instead of
+ * poisoning the container for as long as it lives.
  *
  * @returns nothing; the promise is the same one every time it is called
  */
 export function ensureSchema(): Promise<void> {
   if (schemaPromise === null) {
-    schemaPromise = applySchema().then(() => undefined);
+    schemaPromise = applySchema()
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        schemaPromise = null;
+        throw error;
+      });
   }
   return schemaPromise;
 }
@@ -297,6 +327,23 @@ export function ensureSchema(): Promise<void> {
  */
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
+}
+
+/**
+ * Refuses a value that does not fit the column it goes into.
+ *
+ * The columns count characters, not bytes, so the bound is a number of
+ * characters. Refusing here means the caller gets a reason instead of an
+ * error that looks like the store is down.
+ *
+ * @param value the value to check
+ * @param limit how many characters the column holds
+ * @param what the name of the value, for the sentence a person reads
+ */
+function assertFits(value: string, limit: number, what: string): void {
+  if (value.length > limit) {
+    throw new SqlDataError('too-large', `${what} cannot be longer than ${limit} characters.`);
+  }
 }
 
 /**
@@ -317,6 +364,10 @@ export function toSqlDateTime(value: Date): string {
 /**
  * The instant, as the domain reads it.
  *
+ * A value without a time zone is read as UTC, because that is how it was
+ * written. A value that cannot be read at all comes back as `null`, and
+ * the caller decides whether that is a row it refuses.
+ *
  * @param value the value the engine returned
  * @returns the instant as an ISO 8601 string, or `null` when there is none
  */
@@ -325,12 +376,18 @@ export function fromSqlDateTime(value: unknown): string | null {
     return null;
   }
   if (value instanceof Date) {
-    return value.toISOString();
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
   }
-  if (typeof value !== 'string' || value.trim() === '') {
+  if (typeof value !== 'string') {
     return null;
   }
-  const parsed = Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
+  const text = value.trim();
+  if (text === '') {
+    return null;
+  }
+  const carriesZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  const withZone = carriesZone ? text : `${text.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(withZone);
   return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
 }
 
@@ -357,9 +414,14 @@ export function modulePrefixOf(filePath: string): string {
  *
  * @param query the statement to run
  * @param params the values to bind
+ * @param subject what the statement is about, for the sentence a person reads
  * @returns the rows the statement returned
  */
-async function selectRows<Row>(query: string, params: readonly unknown[]): Promise<Row[]> {
+async function selectRows<Row>(
+  query: string,
+  params: readonly unknown[],
+  subject: string,
+): Promise<Row[]> {
   try {
     const result = await sql.prepare<Row>(query).bindParams(...params).execute();
     // The SDK types the rows of a statement as "the update answer when the
@@ -369,7 +431,8 @@ async function selectRows<Row>(query: string, params: readonly unknown[]): Promi
   } catch (error) {
     throw new SqlDataError(
       'unavailable',
-      `The durable store could not answer: ${error instanceof Error ? error.message : 'the query failed'}`,
+      `The durable store could not answer for ${subject}.`,
+      error,
     );
   }
 }
@@ -379,15 +442,21 @@ async function selectRows<Row>(query: string, params: readonly unknown[]): Promi
  *
  * @param query the statement to run
  * @param params the values to bind
+ * @param subject what the statement is about, for the sentence a person reads
  * @returns nothing
  */
-async function runWrite(query: string, params: readonly unknown[]): Promise<void> {
+async function runWrite(
+  query: string,
+  params: readonly unknown[],
+  subject: string,
+): Promise<void> {
   try {
     await sql.prepare<UpdateQueryResponse>(query).bindParams(...params).execute();
   } catch (error) {
     throw new SqlDataError(
       'unavailable',
-      `The durable store could not be written to: ${error instanceof Error ? error.message : 'the query failed'}`,
+      `The durable store could not be written to for ${subject}.`,
+      error,
     );
   }
 }
@@ -405,14 +474,39 @@ function isDeliveryEventType(value: unknown): value is DeliveryEventType {
 }
 
 /**
+ * Refuses a detail that is not a JSON object.
+ *
+ * The detail is what the dashboard reads to say why a decision was taken,
+ * so it has to be readable as what it says it is.
+ *
+ * @param detail the detail to check
+ */
+function assertJsonObject(detail: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(detail);
+  } catch {
+    throw new SqlDataError('refused', 'The detail of a decision has to be a JSON object.');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new SqlDataError('refused', 'The detail of a decision has to be a JSON object.');
+  }
+}
+
+/**
  * Records a merged pull request.
  *
  * The row is written first and the files after it, so that a failure in
  * between leaves a pull request without its files rather than files
  * without a pull request.
  *
- * A row that would be larger than {@link MAX_OWNERSHIP_BYTES} is refused:
- * the description has to be shortened by whoever wrote it, not here.
+ * A pull request that is recorded twice is updated rather than refused:
+ * the row is written with an upsert, and the files it had before are
+ * removed before the new ones go in, so a pull request that changed fewer
+ * files the second time does not keep the files it no longer has.
+ *
+ * A row that would not fit its column is refused: the description has to
+ * be shortened by whoever wrote it, not here.
  *
  * @param record the merged pull request
  * @returns nothing
@@ -426,6 +520,18 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
   }
 
   const jiraKeys = record.jiraKeys.join(',');
+  assertFits(record.prKey, COLUMN_LIMITS.prKey, 'The key of a pull request');
+  assertFits(record.authorId, COLUMN_LIMITS.authorId, 'The author of a pull request');
+  if (record.reviewerId !== null) {
+    assertFits(record.reviewerId, COLUMN_LIMITS.reviewerId, 'The reviewer of a pull request');
+  }
+  assertFits(jiraKeys, COLUMN_LIMITS.jiraKeys, 'The tickets of a pull request');
+  assertFits(record.summary, COLUMN_LIMITS.summary, 'The summary of a pull request');
+  for (const file of record.files) {
+    assertFits(file, COLUMN_LIMITS.filePath, 'The path of a changed file');
+    assertFits(modulePrefixOf(file), COLUMN_LIMITS.modulePrefix, 'The module of a changed file');
+  }
+
   const row = [
     record.prKey,
     record.authorId,
@@ -443,14 +549,20 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
   }
 
   await ensureSchema();
-  await runWrite(STATEMENTS.saveOwnership, [
-    record.prKey,
-    record.authorId,
-    record.reviewerId,
-    jiraKeys,
-    toSqlDateTime(record.mergedAt),
-    record.summary,
-  ]);
+  await runWrite(
+    STATEMENTS.saveOwnership,
+    [
+      record.prKey,
+      record.authorId,
+      record.reviewerId,
+      jiraKeys,
+      toSqlDateTime(record.mergedAt),
+      record.summary,
+    ],
+    `the pull request ${record.prKey}`,
+  );
+
+  await runWrite(STATEMENTS.deleteOwnershipFiles, [record.prKey], `the files of ${record.prKey}`);
 
   for (const chunk of chunks(record.files, FILES_PER_STATEMENT)) {
     const placeholders = chunk.map(() => '(?, ?, ?)').join(', ');
@@ -458,7 +570,11 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
     for (const file of chunk) {
       params.push(record.prKey, file, modulePrefixOf(file));
     }
-    await runWrite(`${STATEMENTS.insertOwnershipFiles}${placeholders}`, params);
+    await runWrite(
+      `${STATEMENTS.insertOwnershipFiles}${placeholders} ${STATEMENTS.updateOwnershipFile}`,
+      params,
+      `the files of ${record.prKey}`,
+    );
   }
 }
 
@@ -474,8 +590,8 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
  */
 export async function deleteOwnership(prKey: string): Promise<void> {
   await ensureSchema();
-  await runWrite(STATEMENTS.deleteOwnershipFiles, [prKey]);
-  await runWrite(STATEMENTS.deleteOwnership, [prKey]);
+  await runWrite(STATEMENTS.deleteOwnershipFiles, [prKey], `the files of ${prKey}`);
+  await runWrite(STATEMENTS.deleteOwnership, [prKey], `the pull request ${prKey}`);
 }
 
 /**
@@ -488,29 +604,31 @@ export async function recordDeliveryEvent(event: DeliveryEventRecord): Promise<v
   if (!isDeliveryEventType(event.eventType)) {
     throw new SqlDataError('refused', 'The decision is not one the app records.');
   }
-  if (byteLength(event.detail) > MAX_DETAIL_BYTES) {
-    throw new SqlDataError(
-      'too-large',
-      `The detail of a decision cannot be larger than ${MAX_DETAIL_BYTES} bytes.`,
-    );
-  }
+  assertFits(event.prKey, COLUMN_LIMITS.prKey, 'The key of a pull request');
+  assertFits(event.actorId, COLUMN_LIMITS.actorId, 'The actor of a decision');
+  assertFits(event.detail, COLUMN_LIMITS.detail, 'The detail of a decision');
+  assertJsonObject(event.detail);
 
   await ensureSchema();
-  await runWrite(STATEMENTS.recordDeliveryEvent, [
-    event.prKey,
-    event.eventType,
-    event.actorId,
-    toSqlDateTime(event.occurredAt),
-    event.detail,
-  ]);
+  await runWrite(
+    STATEMENTS.recordDeliveryEvent,
+    [
+      event.prKey,
+      event.eventType,
+      event.actorId,
+      toSqlDateTime(event.occurredAt),
+      event.detail,
+    ],
+    `the decision ${event.eventType} of ${event.prKey}`,
+  );
 }
 
 /**
  * Records the bugs a file has carried.
  *
  * The count is added to what is already there, and the newest bug wins the
- * date: a file that was blamed in an old pull request and again yesterday
- * carries both bugs and the date of yesterday.
+ * date and the pull request: a file that was blamed in an old pull request
+ * and again yesterday carries both bugs, and points at yesterday.
  *
  * @param entries the files that have been blamed
  * @returns nothing
@@ -520,14 +638,31 @@ export async function upsertFileBugHistory(entries: BugHistoryEntryToSave[]): Pr
     return;
   }
 
-  await ensureSchema();
   for (const entry of entries) {
-    await runWrite(STATEMENTS.upsertFileBugHistory, [
-      entry.filePath,
-      entry.bugCount,
-      toSqlDateTime(entry.lastBugAt),
-      entry.lastPrKey,
-    ]);
+    assertFits(entry.filePath, COLUMN_LIMITS.filePath, 'The path of a blamed file');
+    assertFits(entry.lastPrKey, COLUMN_LIMITS.prKey, 'The pull request of a blamed file');
+    if (!Number.isInteger(entry.bugCountDelta) || entry.bugCountDelta < 0) {
+      throw new SqlDataError('refused', 'The number of bugs of a file has to be a whole number.');
+    }
+  }
+
+  await ensureSchema();
+  for (const chunk of chunks(entries, FILES_PER_STATEMENT)) {
+    const placeholders = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+    const params: unknown[] = [];
+    for (const entry of chunk) {
+      params.push(
+        entry.filePath,
+        entry.bugCountDelta,
+        toSqlDateTime(entry.lastBugAt),
+        entry.lastPrKey,
+      );
+    }
+    await runWrite(
+      `${STATEMENTS.insertFileBugHistory}${placeholders} ${STATEMENTS.updateFileBugHistory}`,
+      params,
+      'the bug history of the files',
+    );
   }
 }
 
@@ -558,6 +693,7 @@ export async function readBugHistory(paths: readonly string[]): Promise<BugHisto
       ...(await selectRows<BugHistoryRow>(
         `${STATEMENTS.readBugHistory}(${placeholders})`,
         [...chunk],
+        'the bug history of the files',
       )),
     );
   }
@@ -586,31 +722,29 @@ export async function readBugHistory(paths: readonly string[]): Promise<BugHisto
  */
 export async function topBugAttribution(filePath: string): Promise<AttributionCandidate[]> {
   await ensureSchema();
-  const rows = await selectRows<AttributionRow>(STATEMENTS.topBugAttribution, [filePath]);
+  const rows = await selectRows<AttributionRow>(STATEMENTS.topBugAttribution, [filePath], 'the pull requests that touched the file');
 
   return rows.map((row) => {
-    const mergedAt = row.merged_at;
+    const mergedAt = fromSqlDateTime(row.merged_at);
     if (
       typeof row.pr_key !== 'string' ||
       typeof row.author_id !== 'string' ||
-      !(
-        typeof mergedAt === 'string' ||
-        mergedAt instanceof Date ||
-        mergedAt === null
-      )
+      typeof row.jira_keys !== 'string' ||
+      typeof row.summary !== 'string' ||
+      mergedAt === null
     ) {
+      throw new SqlDataError('invalid', 'The ownership row does not make sense.');
+    }
+    if (row.reviewer_id !== null && typeof row.reviewer_id !== 'string') {
       throw new SqlDataError('invalid', 'The ownership row does not make sense.');
     }
     return {
       prKey: row.pr_key,
       authorId: row.author_id,
-      reviewerId: typeof row.reviewer_id === 'string' ? row.reviewer_id : null,
-      jiraKeys:
-        typeof row.jira_keys === 'string' && row.jira_keys.length > 0
-          ? row.jira_keys.split(',')
-          : [],
-      mergedAt: fromSqlDateTime(row.merged_at) ?? '',
-      summary: typeof row.summary === 'string' ? row.summary : '',
+      reviewerId: row.reviewer_id,
+      jiraKeys: row.jira_keys.length > 0 ? row.jira_keys.split(',') : [],
+      mergedAt,
+      summary: row.summary,
     };
   });
 }
@@ -629,17 +763,28 @@ export async function readDeliveryEvents(page: {
   limit: number;
   offset: number;
 }): Promise<DeliveryEventRow[]> {
+  if (!Number.isFinite(page.limit) || !Number.isFinite(page.offset)) {
+    throw new SqlDataError('invalid', 'The page of the delivery log is not a number.');
+  }
   const limit = Math.min(Math.max(Math.trunc(page.limit), 0), MAX_PAGE_SIZE);
   const offset = Math.min(Math.max(Math.trunc(page.offset), 0), MAX_PAGE_OFFSET);
 
   await ensureSchema();
-  const rows = await selectRows<DeliveryEventRowRaw>(STATEMENTS.readDeliveryEvents, [
-    limit,
-    offset,
-  ]);
+  const rows = await selectRows<DeliveryEventRowRaw>(
+    STATEMENTS.readDeliveryEvents,
+    [limit, offset],
+    'the delivery log',
+  );
 
   return rows.map((row) => {
-    if (typeof row.id !== 'number' || typeof row.pr_key !== 'string') {
+    const occurredAt = fromSqlDateTime(row.occurred_at);
+    if (
+      typeof row.id !== 'number' ||
+      typeof row.pr_key !== 'string' ||
+      typeof row.actor_id !== 'string' ||
+      typeof row.detail !== 'string' ||
+      occurredAt === null
+    ) {
       throw new SqlDataError('invalid', 'The delivery row does not make sense.');
     }
     if (!isDeliveryEventType(row.event_type)) {
@@ -649,9 +794,9 @@ export async function readDeliveryEvents(page: {
       id: row.id,
       prKey: row.pr_key,
       eventType: row.event_type,
-      actorId: typeof row.actor_id === 'string' ? row.actor_id : '',
-      occurredAt: fromSqlDateTime(row.occurred_at) ?? '',
-      detail: typeof row.detail === 'string' ? row.detail : '',
+      actorId: row.actor_id,
+      occurredAt,
+      detail: row.detail,
     };
   });
 }
@@ -659,12 +804,23 @@ export async function readDeliveryEvents(page: {
 /**
  * How many decisions the app has recorded.
  *
+ * The count is a scan of the log, which is the one read here that grows
+ * with the app: the log holds one row per decision, and a decision is
+ * something a person has to take for it to be there at all.
+ *
  * @returns the number of rows in the delivery log
  */
 export async function countDeliveryEvents(): Promise<number> {
   await ensureSchema();
-  const rows = await selectRows<DeliveryEventTotalRow>(STATEMENTS.countDeliveryEvents, []);
+  const rows = await selectRows<DeliveryEventTotalRow>(
+    STATEMENTS.countDeliveryEvents,
+    [],
+    'the count of the delivery log',
+  );
   const total = rows[0]?.total;
+  if (total === undefined) {
+    return 0;
+  }
   if (typeof total !== 'number') {
     throw new SqlDataError('invalid', 'The count of the delivery log does not make sense.');
   }
@@ -682,7 +838,11 @@ export async function countDeliveryEvents(): Promise<number> {
  */
 export async function countDeliveryEventsByType(): Promise<DeliveryEventCount[]> {
   await ensureSchema();
-  const rows = await selectRows<DeliveryEventCountRow>(STATEMENTS.countDeliveryEventsByType, []);
+  const rows = await selectRows<DeliveryEventCountRow>(
+    STATEMENTS.countDeliveryEventsByType,
+    [],
+    'the count of the decisions of every kind',
+  );
 
   return rows.map((row) => {
     if (!isDeliveryEventType(row.event_type) || typeof row.total !== 'number') {

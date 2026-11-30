@@ -1,4 +1,6 @@
-# The KVS contract
+# The data contracts
+
+## The KVS contract
 
 `src/data/kvsStore.ts` is the only place in `src/` that talks to `@forge/kvs`.
 This file is the contract it keeps, in the repository rather than in a plan
@@ -9,7 +11,7 @@ The design rules and the reasons behind them are in the module header; this
 file is the reference: the keys, the shapes, the scopes and what a caller
 sees when the store cannot answer.
 
-## The keys
+### The keys
 
 | Key | Value | Lifetime |
 |---|---|---|
@@ -37,7 +39,7 @@ envelope decides the age of the value whatever the platform does with the
 key's expiry, and a value that lost its envelope is reported as `invalid`
 rather than as a miss: a miss is a bill.
 
-## The scopes
+### The scopes
 
 A write needs a scope, and only two things hold one:
 
@@ -55,7 +57,7 @@ scope that was written by hand is refused at runtime — the compiler cannot
 tell an event handler from a resolver. A panel that renders holds neither
 scope and may only read.
 
-## The model run
+### The model run
 
 The run is claimed, not scheduled:
 
@@ -73,7 +75,7 @@ same context were answered **and** that answer is still in the cache. A run
 that failed leaves no answer, so the next run is allowed once the cooldown
 has passed.
 
-## What a caller sees
+### What a caller sees
 
 | Situation | What the caller gets |
 |---|---|
@@ -91,7 +93,7 @@ Nothing here is a silent pass: a value that cannot be read is never reported
 as a value that is empty, and a store that cannot be reached never looks
 like a pull request that holds nothing to block.
 
-## What is bounded
+### What is bounded
 
 | What | How much |
 |---|---|
@@ -105,7 +107,7 @@ like a pull request that holds nothing to block.
 What does not fit is reported: `droppedFindings`, `droppedLines`,
 `truncatedValues`, `droppedPaths`, `rejectedPaths` and `truncatedPaths`.
 
-## The cleanup
+### The cleanup
 
 When a pull request is fulfilled or rejected, every key under
 `pr:{repoUuid}:{prId}:` goes — including a key this module did not write —
@@ -120,7 +122,7 @@ wrote under the same prefix may have survived unseen.
 
 ---
 
-# The SQL contract
+## The SQL contract
 
 `src/data/sqlSchema.ts` and `src/data/ownershipRepo.ts` are the only two
 places in `src/` that talk to `@forge/sql`. This part of the file is the
@@ -131,7 +133,7 @@ The design rules and the reasons behind them are in the module headers;
 this part is the reference: the tables, the statements, the bounds and what
 a caller sees when the store cannot answer.
 
-## The tables
+### The tables
 
 | Table | One row is | Written by | Read by |
 |---|---|---|---|
@@ -155,10 +157,17 @@ point at nothing.
 Every table is created by a **named migration**. The names are stable, and
 the platform's runner remembers the names it has applied, so applying the
 schema again is a no-op rather than an error. `applySchema()` returns the
-names it applied; `ensureSchema()` applies it once per invocation and
-remembers that it did.
+names it applied; `ensureSchema()` applies it once per module instance — a
+warm container outlives an invocation — and remembers that it did. A schema
+that fails to apply is **not** remembered: the failure is tried again on the
+next call rather than poisoning the container.
 
-## The statements
+The indexes are declared **inside** the `CREATE TABLE`. A separate
+`CREATE INDEX` is not idempotent: if the index is created and the runner's
+own bookkeeping then fails, the next run tries to create the index a second
+time and the schema can never be applied again.
+
+### The statements
 
 Every string the repository runs is **one statement**. The platform does
 not accept two statements in one query, and a query that grows a second
@@ -167,10 +176,11 @@ statement is a query that fails.
 | Statement | Shape |
 |---|---|
 | `saveOwnership` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a pull request that is recorded twice is updated rather than refused |
-| `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files |
-| `deleteOwnershipFiles`, `deleteOwnership` | one `DELETE` each, the files first |
+| `deleteOwnershipFiles` | one `DELETE` of the files of the pull request, run before the new ones go in, so a pull request that changed fewer files the second time does not keep the files it no longer has |
+| `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE` so a file that is already there is updated rather than refused |
+| `deleteOwnership` | one `DELETE` of the pull request, after its files |
 | `recordDeliveryEvent` | one `INSERT` |
-| `upsertFileBugHistory` | one `INSERT` with `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date |
+| `insertFileBugHistory` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date **and** the pull request, so the two always belong to the same bug |
 | `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
 | `topBugAttribution` | one `SELECT` with a `JOIN` and `LIMIT 10` |
 | `readDeliveryEvents` | one `SELECT` with `LIMIT ? OFFSET ?` |
@@ -180,21 +190,27 @@ statement is a query that fails.
 Every read that can grow is limited and paged: a `SELECT` has to finish
 inside five seconds, and one that asks for the whole table does not.
 
-## What is bounded
+### What is bounded
 
 | What | How much |
 |---|---|
 | Bytes of one ownership row | 1024 |
-| Bytes of the detail of one decision | 1024 |
+| Characters of one column | the width of that column, checked before the write |
+| Characters of the detail of one decision | 1024 |
 | Changed files of one pull request | 500 |
 | Files in one `INSERT` | 100 |
 | Rows of one page of the delivery log | 100 |
 | How far the delivery log may be paged | 10 000 |
 
 What does not fit is **refused** with `SqlDataError('too-large')`, never
-truncated: a truncated row is a row that lies.
+truncated: a truncated row is a row that lies. A value is checked against
+the width of the column it goes into — the widths live in `COLUMN_LIMITS`
+in `src/data/sqlSchema.ts`, and the DDL is written from them, so the width
+of a column and the bound that protects it cannot drift apart. What the
+engine would refuse is refused here first, with a reason, instead of
+failing in the engine as something that looks like an outage.
 
-## What a caller sees
+### What a caller sees
 
 | What happened | What the caller gets |
 |---|---|
@@ -208,7 +224,13 @@ A failure is never an empty list. An empty list is what the dashboard
 would draw as "nothing has happened yet", and a store that cannot answer
 must not look like a store that found nothing.
 
-## The dashboard reads, it does not store
+A value that cannot be **read** is refused too: a date that does not parse,
+a column that is not the string it should be, is an `invalid` row, not a
+row that is repaired into an empty string. The message of an `unavailable`
+names what the statement was about and keeps the text of the engine in the
+`cause`, for the log and not for the reader.
+
+### The dashboard reads, it does not store
 
 Every number on the dashboard is an aggregate over `delivery_event`
 computed **at read time** — `countDeliveryEvents()` and

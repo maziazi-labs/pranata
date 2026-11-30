@@ -84,10 +84,26 @@ describe('the schema statements', () => {
     );
     expect(creates.map((migration) => migration.name)).toEqual([
       '001_pr_ownership',
-      '003_pr_ownership_file',
-      '006_delivery_event',
-      '010_file_bug_history',
+      '002_pr_ownership_file',
+      '003_delivery_event',
+      '004_file_bug_history',
     ]);
+  });
+
+  it('creates every table with IF NOT EXISTS, so applying it again is a no-op', () => {
+    for (const migration of SCHEMA_STATEMENTS) {
+      expect(migration.statement).toContain('CREATE TABLE IF NOT EXISTS');
+    }
+  });
+
+  it('declares the indexes inside the table, so a half-applied schema can be applied again', () => {
+    // A separate `CREATE INDEX` is not idempotent: if the index is created
+    // and the runner's own bookkeeping then fails, the next run tries to
+    // create the index a second time and the schema can never be applied
+    // again. The indexes therefore hang off the table statement.
+    for (const migration of SCHEMA_STATEMENTS) {
+      expect(migration.statement).not.toContain('CREATE INDEX');
+    }
   });
 
   it('holds the columns the spec writes down', () => {
@@ -99,19 +115,19 @@ describe('the schema statements', () => {
     expect(ownership?.statement).toContain('merged_at DATETIME NOT NULL');
     expect(ownership?.statement).toContain('summary VARCHAR(512) NOT NULL');
 
-    const files = SCHEMA_STATEMENTS.find((migration) => migration.name === '003_pr_ownership_file');
+    const files = SCHEMA_STATEMENTS.find((migration) => migration.name === '002_pr_ownership_file');
     expect(files?.statement).toContain('pr_key VARCHAR(128) NOT NULL');
     expect(files?.statement).toContain('file_path VARCHAR(512) NOT NULL');
     expect(files?.statement).toContain('module_prefix VARCHAR(128) NOT NULL');
 
-    const events = SCHEMA_STATEMENTS.find((migration) => migration.name === '006_delivery_event');
+    const events = SCHEMA_STATEMENTS.find((migration) => migration.name === '003_delivery_event');
     expect(events?.statement).toContain('pr_key VARCHAR(128) NOT NULL');
     expect(events?.statement).toContain('event_type VARCHAR(64) NOT NULL');
     expect(events?.statement).toContain('actor_id VARCHAR(128) NOT NULL');
     expect(events?.statement).toContain('occurred_at DATETIME NOT NULL');
     expect(events?.statement).toContain('detail VARCHAR(1024) NOT NULL');
 
-    const bugs = SCHEMA_STATEMENTS.find((migration) => migration.name === '010_file_bug_history');
+    const bugs = SCHEMA_STATEMENTS.find((migration) => migration.name === '004_file_bug_history');
     expect(bugs?.statement).toContain('file_path VARCHAR(512) NOT NULL');
     expect(bugs?.statement).toContain('bug_count INT NOT NULL');
     expect(bugs?.statement).toContain('last_bug_at DATETIME NULL');
@@ -119,28 +135,34 @@ describe('the schema statements', () => {
   });
 
   it('indexes the columns the lookups search', () => {
-    const indexes = SCHEMA_STATEMENTS.filter((migration) =>
-      migration.statement.startsWith('CREATE INDEX'),
-    ).map((migration) => migration.statement);
-    expect(indexes.some((statement) => statement.includes(`${PR_OWNERSHIP_TABLE} (merged_at)`))).toBe(
-      true,
-    );
+    const statements = SCHEMA_STATEMENTS.map((migration) => migration.statement);
     expect(
-      indexes.some((statement) => statement.includes(`${PR_OWNERSHIP_FILE_TABLE} (file_path)`)),
+      statements.some((statement) => statement.includes(`INDEX idx_${PR_OWNERSHIP_TABLE}_merged_at (merged_at)`)),
     ).toBe(true);
     expect(
-      indexes.some((statement) => statement.includes(`${PR_OWNERSHIP_FILE_TABLE} (module_prefix)`)),
+      statements.some((statement) =>
+        statement.includes(`INDEX idx_${PR_OWNERSHIP_FILE_TABLE}_file_path (file_path)`),
+      ),
     ).toBe(true);
     expect(
-      indexes.some((statement) => statement.includes(`${DELIVERY_EVENT_TABLE} (occurred_at)`)),
+      statements.some((statement) =>
+        statement.includes(`INDEX idx_${PR_OWNERSHIP_FILE_TABLE}_module_prefix (module_prefix)`),
+      ),
     ).toBe(true);
     expect(
-      indexes.some((statement) => statement.includes(`${DELIVERY_EVENT_TABLE} (event_type)`)),
+      statements.some((statement) =>
+        statement.includes(`INDEX idx_${DELIVERY_EVENT_TABLE}_occurred_at (occurred_at)`),
+      ),
+    ).toBe(true);
+    expect(
+      statements.some((statement) =>
+        statement.includes(`INDEX idx_${DELIVERY_EVENT_TABLE}_event_type (event_type)`),
+      ),
     ).toBe(true);
   });
 
   it('gives the file table a primary key of the pull request and the file', () => {
-    const files = SCHEMA_STATEMENTS.find((migration) => migration.name === '003_pr_ownership_file');
+    const files = SCHEMA_STATEMENTS.find((migration) => migration.name === '002_pr_ownership_file');
     expect(files?.statement).toContain('PRIMARY KEY (pr_key, file_path)');
   });
 });
