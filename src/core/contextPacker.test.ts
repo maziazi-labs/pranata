@@ -90,6 +90,7 @@ describe('packContext — a pull request that fits', () => {
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(1);
@@ -107,7 +108,7 @@ describe('packContext — a pull request that fits', () => {
     const files = [makeFile('src/low.ts', 5), makeFile('src/high.ts', 5)];
     const ranked = rankedFor(files, (path) => (path === 'src/high.ts' ? 100 : 1));
 
-    const packed = packContext({ files, diffstat: diffstatFor(files), ranked });
+    const packed = packContext({ files, diffstat: diffstatFor(files), ranked , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.includedFiles).toEqual(['src/high.ts', 'src/low.ts']);
     expect(packed.text.indexOf('src/high.ts')).toBeLessThan(
@@ -116,7 +117,7 @@ describe('packContext — a pull request that fits', () => {
   });
 
   it('has nothing to pack when no file changed', () => {
-    const packed = packContext({ files: [], diffstat: [], ranked: [] });
+    const packed = packContext({ files: [], diffstat: [], ranked: [] , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.tier).toBe(1);
     expect(packed.text).toBe('');
@@ -134,6 +135,7 @@ describe('packContext — a pull request that does not fit', () => {
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(1);
@@ -141,8 +143,27 @@ describe('packContext — a pull request that does not fit', () => {
     expect(packed.text).toContain('[ELIDED:');
     expect(packed.elidedFiles).toHaveLength(8);
     expect(packed.compactedFiles).toEqual([]);
-    expect(packed.note).toContain('8');
+    expect(packed.note).toBe(
+      '8 of the changed files were shortened to fit the 2000-token budget.',
+    );
     expect(packed.tokens).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
+  });
+
+  it('says in the note that one file was shortened, in the singular', () => {
+    const files = [makeFile('src/only.ts', 40)];
+
+    const packed = packContext({
+      files,
+      diffstat: diffstatFor(files),
+      ranked: rankedFor(files),
+      budget: 100,
+    });
+
+    expect(packed.tier).toBe(1);
+    expect(packed.elidedFiles).toHaveLength(1);
+    expect(packed.note).toBe(
+      '1 of the changed files was shortened to fit the 100-token budget.',
+    );
   });
 
   it('keeps the riskiest file longer than the trivial one', () => {
@@ -234,6 +255,7 @@ describe('packContext — a pull request that does not fit', () => {
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(1);
@@ -264,7 +286,7 @@ describe('packContext — a pull request that does not fit', () => {
     ];
     const ranked = rankedFor(files);
 
-    const packed = packContext({ files, diffstat, ranked });
+    const packed = packContext({ files, diffstat, ranked , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.tier).toBe(1);
     expect(packed.includedFiles).toContain('src/zero.ts');
@@ -277,7 +299,7 @@ describe('packContext — a pull request that does not fit', () => {
       { path: 'src/only-stat.ts', linesAdded: 3, linesRemoved: 1 },
     ];
 
-    const packed = packContext({ files, diffstat, ranked: rankedFor(files) });
+    const packed = packContext({ files, diffstat, ranked: rankedFor(files) , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.tier).toBe(1);
     expect(packed.includedFiles).toEqual(['src/a.ts']);
@@ -296,7 +318,7 @@ describe('packContext — a pull request that does not fit', () => {
       { path: 'src/a.ts', linesAdded: 1, linesRemoved: 0 },
     ];
 
-    const packed = packContext({ files, diffstat, ranked: rankedFor(files) });
+    const packed = packContext({ files, diffstat, ranked: rankedFor(files) , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.includedFiles).toEqual(['src/a.ts']);
     expect(packed.text).toContain('+one');
@@ -307,7 +329,7 @@ describe('packContext — a pull request that does not fit', () => {
     const files = [makeFile('src/first.ts', 5), makeFile('src/second.ts', 5)];
     const ranked = rankedFor(files, (path) => (path === 'src/second.ts' ? 100 : 1));
 
-    const packed = packContext({ files, diffstat: diffstatFor(files), ranked });
+    const packed = packContext({ files, diffstat: diffstatFor(files), ranked , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.includedFiles).toEqual(['src/second.ts', 'src/first.ts']);
   });
@@ -323,6 +345,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files: manyFiles,
       diffstat: diffstatFor(manyFiles),
       ranked: rankedFor(manyFiles),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(2);
@@ -347,6 +370,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files: manyFiles,
       diffstat: diffstatFor(manyFiles),
       ranked: rankedFor(manyFiles),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     for (const file of manyFiles) {
@@ -366,6 +390,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files,
       diffstat: diffstatFor(files),
       ranked,
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.includedFiles).toContain('src/file-199.ts');
@@ -380,6 +405,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(3);
@@ -398,6 +424,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.text).not.toContain('summarized in diffstat');
@@ -413,6 +440,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files,
       diffstat: [],
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(2);
@@ -430,6 +458,7 @@ describe('packContext — a pull request with more files than a prompt can hold'
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     });
 
     expect(packed.tier).toBe(3);
@@ -450,6 +479,7 @@ describe('packContext — the budget it promises', () => {
         files,
         diffstat: diffstatFor(files),
         ranked: rankedFor(files),
+        budget: DEFAULT_TOKEN_BUDGET,
       });
 
       expect(packed.tokens).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
@@ -524,6 +554,7 @@ describe('packContext — the budget it promises', () => {
       files,
       diffstat: diffstatFor(files),
       ranked: rankedFor(files),
+      budget: DEFAULT_TOKEN_BUDGET,
     };
 
     expect(packContext(input)).toEqual(packContext(input));
@@ -582,7 +613,7 @@ describe('packContext — the recorded diff of the demo repository', () => {
   it('packs the recorded diff of the demo repository inside the budget', () => {
     const { files, diffstat, ranked } = pipeline(rawDiff);
 
-    const packed = packContext({ files, diffstat, ranked });
+    const packed = packContext({ files, diffstat, ranked , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.tokens).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
     // The four files the diff filter keeps do not fit whole, so the packer
@@ -594,7 +625,7 @@ describe('packContext — the recorded diff of the demo repository', () => {
   it('keeps the file that changed most at the top', () => {
     const { files, diffstat, ranked } = pipeline(rawDiff);
 
-    const packed = packContext({ files, diffstat, ranked });
+    const packed = packContext({ files, diffstat, ranked , budget: DEFAULT_TOKEN_BUDGET });
 
     expect(packed.includedFiles[0]).toBe(ranked[0]?.path);
   });
@@ -602,7 +633,7 @@ describe('packContext — the recorded diff of the demo repository', () => {
   it('says that the files the diff filter left out are not in the text', () => {
     const { files, diffstat, ranked } = pipeline(rawDiff);
 
-    const packed = packContext({ files, diffstat, ranked });
+    const packed = packContext({ files, diffstat, ranked , budget: DEFAULT_TOKEN_BUDGET });
 
     const changed = diffstat.map((entry) => entry.path);
     const notIncluded = changed.filter((path) => !packed.includedFiles.includes(path));

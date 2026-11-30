@@ -9,7 +9,7 @@
  *   content stays in the text. The budget is shared out between them in
  *   proportion to how risky they are, and where two files are both
  *   shortened, the one that ranks higher holds at least as many characters
- *   as the one below it. Two cases are left as they are: a file that is
+ *   as the file below it in the text. Two cases are left as they are: a file that is
  *   whole keeps all of its content, and a file whose first line is longer
  *   than everything the file above it holds cannot be shortened without
  *   losing that line. A file that only the diffstat knows about has no
@@ -59,9 +59,8 @@ export const CHAR_PER_TOKEN = 3;
  * The token budget of one model call, as the execution rules ask for.
  *
  * The budget belongs to the whole call, not to the diff alone: the Jira and
- * Confluence text, the prompt around it and the answer all come out of it. A
- * caller that packs a diff next to sliced external context passes what is
- * left of the budget rather than this number.
+ * Confluence text, the prompt around it and the answer all come out of it.
+ * The caller shares it, and the packer is given what is left for the diff.
  */
 export const DEFAULT_TOKEN_BUDGET = 2000;
 
@@ -84,8 +83,14 @@ export interface ContextPackerInput {
   diffstat: DiffstatEntry[];
   /** The risk ranking of the changed files. */
   ranked: RankedFile[];
-  /** The token budget to pack against. Defaults to {@link DEFAULT_TOKEN_BUDGET}. */
-  budget?: number | undefined;
+  /**
+   * How many tokens of the model call the diff may take.
+   *
+   * The budget of a call belongs to the whole call: the Jira and Confluence
+   * text, the prompt around the diff and the answer come out of it too. The
+   * caller therefore states what is left for the diff.
+   */
+  budget: number;
 }
 
 /** How faithful the packed text is. */
@@ -664,7 +669,7 @@ function changedFiles(entries: Entry[], diffstat: DiffstatEntry[]): string[] {
  * @returns the packed text and what it does not hold
  */
 export function packContext(input: ContextPackerInput): PackedContext {
-  const asked = input.budget ?? DEFAULT_TOKEN_BUDGET;
+  const asked = input.budget;
   const budget = Number.isFinite(asked)
     ? Math.max(0, Math.floor(asked))
     : DEFAULT_TOKEN_BUDGET;
