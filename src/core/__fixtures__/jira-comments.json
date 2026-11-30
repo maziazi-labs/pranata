@@ -1,0 +1,34 @@
+[
+  {
+    "id": "9001",
+    "created": "2026-11-20T09:12:00.000+0000",
+    "updated": "2026-11-20T09:12:00.000+0000",
+    "body": "The export writes UTC. The ticket asks for the user's timezone, so the change in this pull request is not covered by any criterion yet.",
+    "author": {
+      "displayName": "Rani Wijaya",
+      "accountId": "5fb1a2c4"
+    },
+    "authorAccountId": "5fb1a2c4"
+  },
+  {
+    "id": "9002",
+    "created": "2026-11-23T11:40:00.000+0000",
+    "updated": "2026-11-23T11:40:00.000+0000",
+    "body": "Please keep the conversion in the service layer. That criterion is explicit.",
+    "author": {
+      "displayName": "Bao Tran",
+      "accountId": "6cc3d8e1"
+    },
+    "authorAccountId": "6cc3d8e1"
+  },
+  {
+    "id": "9003",
+    "created": "2026-11-24T08:05:00.000+0000",
+    "body": "One file per invoice, please. The invoice count grew and the merged file is unusable.",
+    "author": {
+      "displayName": "Chen Wei",
+      "accountId": "7dd4e9f2"
+    },
+    "authorAccountId": "7dd4e9f2"
+  }
+]

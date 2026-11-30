@@ -1,0 +1,1368 @@
+diff --git a/assets/mark.png b/assets/mark.png
+index 08cd6f2..735b5a6 100644
+Binary files a/assets/mark.png and b/assets/mark.png differ
+diff --git a/assets/widget.g.dart b/assets/widget.g.dart
+new file mode 100644
+index 0000000..1cb3583
+--- /dev/null
++++ b/assets/widget.g.dart
+@@ -0,0 +1 @@
++class Widget {}
+diff --git a/build/flags.generated.js b/build/flags.generated.js
+index 4e6d74e..b472fa8 100644
+--- a/build/flags.generated.js
++++ b/build/flags.generated.js
+@@ -11,7 +11,7 @@ export const FLAGS = {
+   'export.pdf': { type: 'boolean', default: false, since: '0.2.0' },
+   'billing.invoiceV2': { type: 'boolean', default: true, since: '0.2.4' },
+   'billing.currency': { type: 'string', default: 'EUR', since: '0.1.0' },
+-  'ui.darkMode': { type: 'boolean', default: false, since: '0.2.0' },
++  'ui.darkMode': { type: 'boolean', default: true, since: '0.4.1' },
+   'ui.compactTables': { type: 'boolean', default: false, since: '0.3.0' },
+   'ui.toastDuration': { type: 'number', default: 4000, since: '0.3.0' },
+   'api.rateLimit': { type: 'number', default: 600, since: '0.1.0' },
+diff --git a/dist/app.min.js b/dist/app.min.js
+new file mode 100644
+index 0000000..5c86e2f
+--- /dev/null
++++ b/dist/app.min.js
+@@ -0,0 +1 @@
++export const bundle = "minified output";
+diff --git a/generated/api/client.ts b/generated/api/client.ts
+new file mode 100644
+index 0000000..69b402f
+--- /dev/null
++++ b/generated/api/client.ts
+@@ -0,0 +1 @@
++export const client = "generated";
+diff --git a/node_modules/mini-lru/index.js b/node_modules/mini-lru/index.js
+new file mode 100644
+index 0000000..f053ebf
+--- /dev/null
++++ b/node_modules/mini-lru/index.js
+@@ -0,0 +1 @@
++module.exports = {};
+diff --git a/out/scratch.txt b/out/scratch.txt
+new file mode 100644
+index 0000000..b1a602f
+--- /dev/null
++++ b/out/scratch.txt
+@@ -0,0 +1 @@
++scratch output
+diff --git a/package-lock.json b/package-lock.json
+index b90bbc5..4fee100 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "pranata-demo",
+-  "version": "0.4.0",
++  "version": "0.4.1",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "pranata-demo",
+-      "version": "0.4.0",
++      "version": "0.4.1",
+       "engines": {
+         "node": ">=20"
+       }
+diff --git a/src/locales.js b/src/locales.js
+index 05acb03..7f5584e 100644
+--- a/src/locales.js
++++ b/src/locales.js
+@@ -218,3 +218,5 @@ export const SUPPORTED_LOCALES = [
+ export function isSupported(locale) {
+   return SUPPORTED_LOCALES.includes(locale);
+ }
++
++// 'yo' was added after the CLDR release that shipped with 0.4.0.
+diff --git a/src/pr-title.js b/src/pr-title.js
+index 465b7c8..088c100 100644
+--- a/src/pr-title.js
++++ b/src/pr-title.js
+@@ -37,3 +37,8 @@ export function needsReleaseNote(title) {
+   if (!parsed) return false;
+   return parsed.type === 'feat' || parsed.type === 'fix' || parsed.type === 'perf';
+ }
++
++/** True when the title names a work item at all. */
++export function hasWorkItem(title) {
++  return workItemKey(title) !== null;
++}
+diff --git a/src/schema.generated.ts b/src/schema.generated.ts
+new file mode 100644
+index 0000000..edddc6d
+--- /dev/null
++++ b/src/schema.generated.ts
+@@ -0,0 +1 @@
++export type Schema = { id: string };
+diff --git a/src/summary.js b/src/summary.js
+index d23ffe7..e1490e8 100644
+--- a/src/summary.js
++++ b/src/summary.js
+@@ -28,3 +28,1207 @@ export function summarize(files) {
+   const noun = total === 1 ? 'file' : 'files';
+   return `${total} ${noun} changed — ${areas.join(', ')}.`;
+ }
++
++/**
++ * Exported summary helpers, one per supported output format.
++ */
++export function formatSummary1(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary2(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary3(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary4(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary5(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary6(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary7(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary8(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary9(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary10(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary11(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary12(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary13(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary14(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary15(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary16(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary17(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary18(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary19(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary20(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary21(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary22(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary23(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary24(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary25(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary26(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary27(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary28(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary29(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary30(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary31(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary32(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary33(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary34(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary35(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary36(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary37(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary38(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary39(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary40(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary41(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary42(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary43(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary44(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary45(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary46(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary47(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary48(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary49(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary50(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary51(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary52(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary53(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary54(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary55(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary56(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary57(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary58(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary59(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary60(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary61(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary62(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary63(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary64(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary65(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary66(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary67(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary68(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary69(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary70(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary71(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary72(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary73(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary74(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary75(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary76(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary77(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary78(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary79(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary80(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary81(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary82(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary83(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary84(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary85(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary86(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary87(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary88(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary89(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary90(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary91(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary92(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary93(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary94(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary95(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary96(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary97(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary98(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary99(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary100(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary101(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary102(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary103(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary104(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary105(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary106(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary107(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary108(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary109(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary110(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary111(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary112(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary113(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary114(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary115(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary116(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary117(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary118(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary119(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary120(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary121(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary122(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary123(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary124(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary125(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary126(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary127(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary128(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary129(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary130(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary131(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary132(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary133(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary134(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary135(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary136(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary137(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary138(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary139(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary140(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary141(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary142(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary143(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary144(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary145(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary146(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary147(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary148(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary149(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary150(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary151(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary152(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary153(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary154(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary155(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary156(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary157(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary158(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary159(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary160(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary161(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary162(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary163(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary164(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary165(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary166(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary167(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary168(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary169(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary170(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary171(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary172(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary173(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary174(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary175(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary176(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary177(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary178(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary179(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary180(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary181(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary182(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary183(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary184(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary185(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary186(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary187(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary188(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary189(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary190(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary191(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary192(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary193(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary194(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary195(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary196(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary197(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary198(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary199(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
++export function formatSummary200(files) {
++  const total = files.length;
++  const areas = countByArea(files);
++  const label = total === 1 ? 'file' : 'files';
++  return `${total} ${label} changed — ${areas.length} areas.`;
++}
+diff --git a/target/report.txt b/target/report.txt
+new file mode 100644
+index 0000000..a4cb446
+--- /dev/null
++++ b/target/report.txt
+@@ -0,0 +1 @@
++compiled report
+diff --git a/tests/pr-title.test.js b/tests/pr-title.test.js
+index eb2106e..21e7db7 100644
+--- a/tests/pr-title.test.js
++++ b/tests/pr-title.test.js
+@@ -32,3 +32,7 @@ test('marks the types the release notes must mention', () => {
+   assert.equal(needsReleaseNote('[ABC-1] perf: faster'), true);
+   assert.equal(needsReleaseNote('[ABC-1] docs: words'), false);
+ });
++
++test('finds a work item in a title with a scope', () => {
++  assert.equal(workItemKey('[ABC-9] fix(parser): handle null input'), 'ABC-9');
++});
+diff --git a/third_party/legacy/parser.py b/third_party/legacy/parser.py
+new file mode 100644
+index 0000000..94336b1
+--- /dev/null
++++ b/third_party/legacy/parser.py
+@@ -0,0 +1 @@
++def parse(): pass
+diff --git a/thirdparty/old/thing.js b/thirdparty/old/thing.js
+new file mode 100644
+index 0000000..f053ebf
+--- /dev/null
++++ b/thirdparty/old/thing.js
+@@ -0,0 +1 @@
++module.exports = {};
+diff --git a/vendor/mini-lru.js b/vendor/mini-lru.js
+index fe5c688..c5360b5 100644
+--- a/vendor/mini-lru.js
++++ b/vendor/mini-lru.js
+@@ -1,4 +1,4 @@
+-// Vendored from mini-lru@2.1.0 — do not edit.
++// Vendored from mini-lru@2.2.0 — do not edit.
+ // Kept in the repository so the service does not need a runtime dependency.
+ 
+ export class Lru {
+diff --git a/yarn.lock b/yarn.lock
+new file mode 100644
+index 0000000..5840f88
+--- /dev/null
++++ b/yarn.lock
+@@ -0,0 +1,7 @@
++# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.
++# yarn lockfile v1
++
++
++pranata-demo@0.4.1:
++  version "0.4.1"
++  resolved "https://registry.yarnpkg.com/pranata-demo/-/pranata-demo-0.4.1.tgz"

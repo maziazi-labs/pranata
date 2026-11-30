@@ -1,0 +1,349 @@
+/**
+ * Slices the external context of a pull request out of plain Jira and
+ * Confluence payloads.
+ *
+ * The module reads data that was handed to it. It makes no call, and it
+ * imports nothing from the platform: the caller fetches, the core slices.
+ * That keeps the slicing testable without a tunnel, a quota, or a fixture
+ * that expires.
+ *
+ * Every input is optional and every output is empty rather than absent: a
+ * Jira issue without acceptance criteria, a page without a body and a caller
+ * that has no context at all all produce empty slices. A missing check is
+ * never a passing check, and the caller is told "empty", not "passed".
+ */
+
+import { canonicalJson } from './diffHash';
+
+/**
+ * The fields of a Jira issue that the slice reads.
+ *
+ * The index signature is what lets a Jira custom field be read by name: a
+ * team keeps its acceptance criteria in a field of its own, and the caller
+ * says which one through
+ * {@link SliceExternalContextOptions.acceptanceCriteriaField}.
+ */
+export interface JiraIssueFields {
+  summary?: string;
+  description?: string | null;
+  acceptanceCriteria?: string[] | string | null;
+  [customField: string]: unknown;
+}
+
+/** A Jira issue, as the issue endpoint returns it. */
+export interface JiraIssuePayload {
+  key?: string;
+  id?: string;
+  fields?: JiraIssueFields | null;
+}
+
+/** The author of a Jira comment, in the shape the comment endpoint uses. */
+export interface JiraCommentAuthor {
+  displayName?: string;
+  accountId?: string;
+}
+
+/** A Jira comment, as the comment endpoint returns it. */
+export interface JiraCommentPayload {
+  id?: string;
+  created?: string;
+  updated?: string;
+  body?: string | null;
+  author?: JiraCommentAuthor | null;
+  authorAccountId?: string;
+}
+
+/** The body of a Confluence page, in the shape the page endpoint uses. */
+export interface ConfluencePageBody {
+  storage?: { value?: string } | null;
+}
+
+/** A Confluence page, as the page endpoint returns it. */
+export interface ConfluencePagePayload {
+  id?: string;
+  title?: string;
+  body?: ConfluencePageBody | null;
+}
+
+/** Everything the slice is allowed to read. */
+export interface ExternalContextInput {
+  /** The Jira issue the pull request belongs to. */
+  jiraIssue?: JiraIssuePayload | null;
+  /** The comments on that issue. */
+  jiraComments?: readonly JiraCommentPayload[] | null;
+  /** The Confluence page the pull request is checked against. */
+  confluencePage?: ConfluencePagePayload | null;
+  /** When the pull request was created, as an ISO timestamp. */
+  prCreatedAt?: string | null;
+  /** The words a Confluence heading is matched against. */
+  confluenceKeywords?: readonly string[] | null;
+}
+
+/** One comment that was added after the pull request was created. */
+export interface SlicedComment {
+  author: string;
+  createdAt: string;
+  body: string;
+}
+
+/** One Confluence section whose heading matched a keyword. */
+export interface SlicedSection {
+  heading: string;
+  body: string;
+}
+
+/** The context that was sliced out of the external payloads. */
+export interface SlicedContext {
+  /** The acceptance criteria of the issue. */
+  acceptanceCriteria: string[];
+  /** The comments added after the pull request was created. */
+  comments: SlicedComment[];
+  /** The Confluence sections whose headings matched a keyword. */
+  confluenceSections: SlicedSection[];
+}
+
+/** Settings for a single slicing pass. */
+export interface SliceExternalContextOptions {
+  /**
+   * The field of the Jira issue that holds the acceptance criteria.
+   * Defaults to `acceptanceCriteria`; a team that keeps them in a custom
+   * field passes that field's id instead.
+   */
+  acceptanceCriteriaField?: string;
+}
+
+/** The field the acceptance criteria are read from unless the caller says otherwise. */
+export const DEFAULT_ACCEPTANCE_CRITERIA_FIELD = 'acceptanceCriteria';
+
+/**
+ * Slices the external context of a pull request.
+ *
+ * @param input the payloads to slice, all of them optional
+ * @param options the settings for this pass
+ * @returns the acceptance criteria, the later comments and the matching sections
+ */
+export function sliceExternalContext(
+  input: ExternalContextInput | null | undefined,
+  options?: SliceExternalContextOptions,
+): SlicedContext {
+  if (input === null || input === undefined) {
+    return { acceptanceCriteria: [], comments: [], confluenceSections: [] };
+  }
+
+  return {
+    acceptanceCriteria: sliceAcceptanceCriteria(input.jiraIssue, options),
+    comments: sliceComments(input.jiraComments, input.prCreatedAt),
+    confluenceSections: sliceConfluenceSections(input.confluencePage, input.confluenceKeywords),
+  };
+}
+
+/**
+ * The canonical text of a slice, for hashing.
+ *
+ * The text is canonical JSON, so the digest follows the content of the slice
+ * and not the order in which its parts were read.
+ */
+export function slicedContextText(slice: SlicedContext): string {
+  return canonicalJson(slice);
+}
+
+/**
+ * The acceptance criteria of an issue.
+ *
+ * The criteria are read from one field, which may hold a list of strings or
+ * one string with one criterion per line. A list that is empty, a field that
+ * is absent and an issue that is absent all yield an empty list.
+ */
+function sliceAcceptanceCriteria(
+  issue: JiraIssuePayload | null | undefined,
+  options?: SliceExternalContextOptions,
+): string[] {
+  const fields = issue?.fields;
+  if (fields === null || fields === undefined) return [];
+
+  const field = options?.acceptanceCriteriaField ?? DEFAULT_ACCEPTANCE_CRITERIA_FIELD;
+  const value = fields[field];
+  if (value === null || value === undefined) return [];
+
+  const criteria: string[] = [];
+  for (const line of criteriaLines(value)) {
+    const text = line.trim();
+    if (text === '') continue;
+    if (!criteria.includes(text)) criteria.push(text);
+  }
+
+  return criteria;
+}
+
+/**
+ * The lines of an acceptance criteria value.
+ *
+ * A list is read as it is; a string is read line by line, because Jira
+ * checklists and Confluence-style bullets arrive as one block of text.
+ */
+function criteriaLines(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === 'string');
+  }
+  if (typeof value === 'string') {
+    return value.split('\n').map((line) => stripBullet(line));
+  }
+  return [];
+}
+
+/**
+ * Removes the bullet or checkbox a criterion may carry.
+ *
+ * The text of the criterion is what the check compares against, so the
+ * markup that says how it was written is dropped.
+ */
+function stripBullet(line: string): string {
+  return line
+    .replace(/^\s*[-*+]\s+\[[ xX]\]\s*/, '')
+    .replace(/^\s*[-*+]\s+/, '')
+    .trim();
+}
+
+/**
+ * The comments that were added after the pull request was created.
+ *
+ * A comment is kept when it carries a timestamp that is later than the one
+ * the pull request was created at. A comment without a usable timestamp
+ * cannot be placed in time and is left out; when the pull request carries no
+ * usable timestamp either, every comment that has one is kept, because there
+ * is no point in time to cut at.
+ */
+function sliceComments(
+  comments: readonly JiraCommentPayload[] | null | undefined,
+  prCreatedAt: string | null | undefined,
+): SlicedComment[] {
+  if (!Array.isArray(comments)) return [];
+
+  const cutoff = parseTimestamp(prCreatedAt);
+  const sliced: SlicedComment[] = [];
+
+  for (const comment of comments) {
+    if (comment === null || comment === undefined) continue;
+
+    const createdAt = parseTimestamp(comment.created);
+    if (createdAt === undefined) continue;
+    if (cutoff !== undefined && createdAt <= cutoff) continue;
+
+    sliced.push({
+      author: commentAuthor(comment),
+      createdAt: comment.created ?? '',
+      body: typeof comment.body === 'string' ? comment.body : '',
+    });
+  }
+
+  return sliced;
+}
+
+/** The name a comment is attributed to. */
+function commentAuthor(comment: JiraCommentPayload): string {
+  const displayName = comment.author?.displayName;
+  if (typeof displayName === 'string' && displayName !== '') return displayName;
+  const accountId = comment.authorAccountId ?? comment.author?.accountId;
+  return typeof accountId === 'string' ? accountId : '';
+}
+
+/**
+ * The Confluence sections whose heading matches a keyword.
+ *
+ * A heading matches when it holds one of the keywords, compared without
+ * regard to case: the keyword is what the caller knows the page by, and the
+ * heading is what the page writes. Without a keyword there is nothing to
+ * match against, and no section is returned.
+ */
+function sliceConfluenceSections(
+  page: ConfluencePagePayload | null | undefined,
+  keywords: readonly string[] | null | undefined,
+): SlicedSection[] {
+  const storage = page?.body?.storage?.value;
+  if (typeof storage !== 'string' || storage === '') return [];
+  if (!Array.isArray(keywords)) return [];
+
+  const wanted = keywords
+    .filter((keyword): keyword is string => typeof keyword === 'string')
+    .map((keyword) => keyword.trim().toLowerCase())
+    .filter((keyword) => keyword !== '');
+  if (wanted.length === 0) return [];
+
+  const sections: SlicedSection[] = [];
+  for (const section of readSections(storage)) {
+    const heading = section.heading.toLowerCase();
+    if (!wanted.some((keyword) => heading.includes(keyword))) continue;
+    sections.push({ heading: section.heading, body: section.body });
+  }
+
+  return sections;
+}
+
+/** One section of a stored Confluence page: its heading and its text. */
+interface PageSection {
+  heading: string;
+  body: string;
+}
+
+/**
+ * The sections of a stored Confluence page.
+ *
+ * A heading opens a section, and the section runs until the next heading of
+ * any level. The markup is stripped from both, because the slice is read by
+ * a model and by a hash: what matters is the words, not the tags around them.
+ */
+function readSections(storage: string): PageSection[] {
+  const heading = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
+  const matches: { heading: string; start: number; end: number }[] = [];
+
+  for (const match of storage.matchAll(heading)) {
+    const index = match.index;
+    if (index === undefined) continue;
+    matches.push({
+      heading: stripTags(match[2] ?? ''),
+      start: index,
+      end: index + match[0].length,
+    });
+  }
+
+  const sections: PageSection[] = [];
+  for (const [position, match] of matches.entries()) {
+    const next = matches[position + 1];
+    const end = next?.start ?? storage.length;
+    sections.push({ heading: match.heading, body: stripTags(storage.slice(match.end, end)) });
+  }
+
+  return sections;
+}
+
+/**
+ * Removes the markup from a piece of stored HTML and decodes the few
+ * entities that carry meaning in the text that is left.
+ */
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * The moment a timestamp names, in milliseconds since the epoch.
+ *
+ * Jira writes its timestamps with an offset that carries no colon, which
+ * `Date.parse` reads on some platforms and not on others; the colon is put
+ * back before the timestamp is read, so the same moment is read everywhere.
+ */
+function parseTimestamp(value: string | null | undefined): number | undefined {
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+
+  const normalized = value.trim().replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  const parsed = Date.parse(normalized);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}

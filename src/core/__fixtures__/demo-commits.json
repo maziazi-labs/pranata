@@ -1,0 +1,10 @@
+{
+  "note": "The two commits below carry the same change set to the demo repository (pranata-demo). Their diffs are byte-identical, which is the point: the cache key follows the content of the filtered diff, not the commit it arrived in.",
+  "shaMain": "4c521ce967af97a3e85a4db372125a9f0db6e505",
+  "shaAlt": "7953e219c8820a1f32d6e71f5c0d90c83e44941e",
+  "repository": "pranata-demo",
+  "fixtures": {
+    "demo-changes.diff": "git show --format= --patch shaMain",
+    "demo-changes-alt-commit.diff": "git show --format= --patch shaAlt"
+  }
+}

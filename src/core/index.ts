@@ -1,2 +1,33 @@
 export { unwrapUuid, wrapUuid } from './uuid';
+export {
+  elisionMarker,
+  filterCleanDiff,
+  MAX_LINES_PER_FILE,
+} from './filterCleanDiff';
+export type {
+  DropReason,
+  DroppedFile,
+  FilterCleanDiffOptions,
+  FilteredDiff,
+  TruncatedFile,
+} from './filterCleanDiff';
+export { auditKey, canonicalJson, contextDigest, diffHash } from './diffHash';
+export {
+  DEFAULT_ACCEPTANCE_CRITERIA_FIELD,
+  sliceExternalContext,
+  slicedContextText,
+} from './contextSlice';
+export type {
+  ConfluencePageBody,
+  ConfluencePagePayload,
+  ExternalContextInput,
+  JiraCommentAuthor,
+  JiraCommentPayload,
+  JiraIssueFields,
+  JiraIssuePayload,
+  SliceExternalContextOptions,
+  SlicedComment,
+  SlicedContext,
+  SlicedSection,
+} from './contextSlice';
 export type { CheckOutcome, ModuleName, PullRequestStatus } from './types';
