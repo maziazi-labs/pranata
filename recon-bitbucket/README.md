@@ -89,7 +89,7 @@ whether the two graph scopes (`read:graph:issue:jira`,
 
 ```bash
 forge deploy -e development
-forge install --product bitbucket --workspace <workspace> -e development
+forge install --product bitbucket --site https://bitbucket.org/<workspace> -e development
 ```
 
 Record the consent screen: which scopes are listed, and who may approve them.

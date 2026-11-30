@@ -41,8 +41,9 @@ The script prints a JSON report and exits non-zero unless all three hold:
 3. each of three deliberately broken copies of the manifest is rejected, and rejected for its own stated reason.
 
 The script needs only a Node that can load the CLI's packages; it has been run
-on v22.22.3 and v26.13.1. Set `FORGE_CLI_ROOT` if the `forge` on `PATH` is not
-the install to check against.
+on v22.22.3 and v26.13.1 — the former is outside the engine range the CLI
+itself requires, which only the live `forge` commands need. Set
+`FORGE_CLI_ROOT` if the `forge` on `PATH` is not the install to check against.
 
 This proves manifest syntax only. It does not bundle code, does not run the
 source-level rules of `forge lint`, and does not contact Atlassian.

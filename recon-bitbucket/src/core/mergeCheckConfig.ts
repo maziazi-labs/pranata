@@ -4,13 +4,16 @@ import { isRecord } from './guards';
 export const DEFAULT_MERGE_CHECK_CONFIG: MergeCheckConfig = { delayMs: 0, block: false };
 
 /**
- * The longest sleep the probe performs, so that it always answers just before
- * a 25-second deadline. An earlier reading of `forge lint`'s rule source put
- * the most a merge check function may declare there; a measurement on
- * 2026-11-30 found `forge lint` rejecting any `timeoutSeconds` on a merge
- * check function at all, so the check runs for the platform's own default.
- * Either way, whatever cuts the sleep off earlier is observable on the
- * Bitbucket side.
+ * The largest sleep the sweep tries. It was once expected to always answer
+ * just before a 25-second deadline; the live sweep of 2026-11-30 found even
+ * this 24 s exceeding the real budget ("Did not pass — The Forge function
+ * encountered an error"; pass <= 20.5 s, fail >= 24.7 s of handler wall
+ * time), which is the point of the sweep's last step. An earlier reading of
+ * `forge lint`'s rule source put the most a merge check function may declare
+ * there; a measurement the same day found `forge lint` rejecting any
+ * `timeoutSeconds` on a merge check function at all, so the check runs for
+ * the platform's own default. Either way, whatever cuts the sleep off
+ * earlier is observable on the Bitbucket side.
  */
 export const MAX_DELAY_MS = 24_000;
 
