@@ -5,8 +5,10 @@ import { elisionMarker, filterCleanDiff, MAX_LINES_PER_FILE } from './filterClea
 
 /**
  * The diff the tests read: the change set of the demo repository, taken from
- * a real commit of a real repository. It holds one file of every kind the
- * filter removes, and one file that is longer than the per-file budget.
+ * a real commit of a local working copy of it. It holds one file of every kind
+ * the filter removes, and one file that is longer than the per-file budget.
+ * The fixtures and where they came from are described in
+ * `src/core/__fixtures__/README.md`.
  */
 const demoDiff = readFileSync(new URL('./__fixtures__/demo-changes.diff', import.meta.url), 'utf8');
 

@@ -50,21 +50,21 @@ index 0000000..b1a602f
 @@ -0,0 +1 @@
 +scratch output
 diff --git a/package-lock.json b/package-lock.json
-index b90bbc5..4fee100 100644
+index 1a2b3c4..5d6e7f8 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -1,12 +1,12 @@
  {
    "name": "pranata-demo",
 -  "version": "0.4.0",
-+  "version": "0.4.1",
++  "version": "0.4.2",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
      "": {
        "name": "pranata-demo",
 -      "version": "0.4.0",
-+      "version": "0.4.1",
++      "version": "0.4.2",
        "engines": {
          "node": ">=20"
        }
