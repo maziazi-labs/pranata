@@ -215,8 +215,8 @@ const App = () => {
         <Text>
           The diff and the diffstat are recorded as the shape they arrive in. The endpoint is documented to redirect
           to a repository-level endpoint, so what comes back may be a list, a paginated object or a raw diff; the
-          result says which it was, how many entries the list holds, and which keys each entry carries. The patch
-          itself is not kept.
+          result says which it was, how many entries the list carries, which keys each entry carries, and — when the
+          body is one page of a larger list — the numbers the envelope holds. The patch itself is not kept.
         </Text>
         <Button
           isDisabled={!isIdle}

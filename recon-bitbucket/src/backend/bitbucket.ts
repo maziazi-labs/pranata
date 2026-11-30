@@ -94,6 +94,8 @@ function payloadShape(text: string): BodyShape {
     sample: summary.sample,
     kind: summary.kind,
     ...(summary.envelopeKeys === undefined ? {} : { envelopeKeys: summary.envelopeKeys }),
+    ...(summary.envelopeNumbers === undefined ? {} : { envelopeNumbers: summary.envelopeNumbers }),
+    ...(summary.envelopeHasNext === undefined ? {} : { envelopeHasNext: summary.envelopeHasNext }),
     ...(summary.entries === undefined ? {} : { entries: summary.entries }),
     ...(summary.entriesFrom === undefined ? {} : { entriesFrom: summary.entriesFrom }),
     ...(summary.entryKeys === undefined ? {} : { entryKeys: summary.entryKeys }),
@@ -104,10 +106,14 @@ function payloadShape(text: string): BodyShape {
 interface BodyShape {
   keys: string[];
   sample: string;
-  /** What the body was; absent when the body was read as a plain object. */
+  /** What the body was; absent only when no body was read at all. */
   kind?: RestProbeResult['kind'];
   /** The top-level keys of the object that carried the list, when there was one. */
   envelopeKeys?: string[];
+  /** The numbers the envelope of a paginated body carries. */
+  envelopeNumbers?: Record<string, number>;
+  /** Whether the envelope carries a link to the next page. */
+  envelopeHasNext?: boolean;
   /** How many entries the list held; absent when the body held no list. */
   entries?: number;
   /** Which list the entry count came from. */
@@ -136,6 +142,8 @@ async function timed(
       sample: shape.sample,
       ...(contentType === null ? {} : { contentType }),
       ...(shape.envelopeKeys === undefined ? {} : { envelopeKeys: shape.envelopeKeys }),
+      ...(shape.envelopeNumbers === undefined ? {} : { envelopeNumbers: shape.envelopeNumbers }),
+      ...(shape.envelopeHasNext === undefined ? {} : { envelopeHasNext: shape.envelopeHasNext }),
       ...(shape.entries === undefined ? {} : { entries: shape.entries }),
       ...(shape.entriesFrom === undefined ? {} : { entriesFrom: shape.entriesFrom }),
       ...(shape.entryKeys === undefined ? {} : { entryKeys: shape.entryKeys }),

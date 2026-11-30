@@ -34,8 +34,9 @@ export interface PayloadSummary {
   /** What the body was. */
   kind: PayloadKind;
   /**
-   * The keys the body carries: for a list, the union of the keys of the
-   * entries that were inspected — the first five, not every one.
+   * The keys of the body: for a plain object, the top-level keys; for a
+   * list, the union of the keys of the entries that were inspected — the
+   * first five, not every one.
    */
   keys: string[];
   /** A short sample of the body's structure. */
@@ -46,7 +47,20 @@ export interface PayloadSummary {
    * larger one.
    */
   envelopeKeys?: string[];
-  /** How many entries the list holds; absent when the body held no list. */
+  /**
+   * The numbers the envelope of a paginated body carries. They are kept
+   * because the key names alone do not say how large the whole list is: the
+   * body may carry one page of a larger list, and only the number that holds
+   * the total says so.
+   */
+  envelopeNumbers?: Record<string, number>;
+  /** Whether the envelope carries a link to the next page. */
+  envelopeHasNext?: boolean;
+  /**
+   * How many entries the list holds; absent when the body held no list. For
+   * a paginated body this is the number of entries the body carries, which
+   * may be one page of a larger list.
+   */
   entries?: number;
   /** Which list the entry count came from. */
   entriesFrom?: PayloadEntriesFrom;
@@ -69,6 +83,10 @@ export interface RestProbeResult {
   contentType?: string;
   /** What the body was; null when no body was read. */
   kind: PayloadKind | null;
+  /**
+   * The keys of the body: for a plain object, the top-level keys; for a
+   * list, the union of the keys of the entries that were inspected.
+   */
   keys: string[];
   sample: string;
   /**
@@ -77,7 +95,15 @@ export interface RestProbeResult {
    * larger one.
    */
   envelopeKeys?: string[];
-  /** How many entries the list held; absent when the body held no list. */
+  /** The numbers the envelope of a paginated body carries, including the total when it has one. */
+  envelopeNumbers?: Record<string, number>;
+  /** Whether the envelope carries a link to the next page. */
+  envelopeHasNext?: boolean;
+  /**
+   * How many entries the list held; absent when the body held no list. For a
+   * paginated body this is the number of entries the body carries, which may
+   * be one page of a larger list.
+   */
   entries?: number;
   /** Which list the entry count came from. */
   entriesFrom?: PayloadEntriesFrom;
