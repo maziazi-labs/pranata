@@ -41,7 +41,8 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 
 ### The Deterministic Core & Degradation Contract
 
-- **Deterministic (`src/core/`, zero `@forge/*` imports):** File filtering, test-file correspondence, deterministic mixed-intent heuristics, section-aware Jira/Confluence slicing (`contextSlice.ts`), 3-tier auto-compaction (`contextPacker.ts`, ~2,000-token risk-weighted budget with `[ELIDED: N lines]` / `[COMPACTED: N other files summarized in diffstat]`), time-decayed risk ranking (`riskRank.ts`), set intersection, and SQL lookups.
+- **Deterministic (`src/core/`, zero `@forge/*` imports):** File filtering, test-file correspondence, deterministic mixed-intent heuristics, section-aware Jira/Confluence slicing (`contextSlice.ts`), 3-tier auto-compaction (`contextPacker.ts`, a caller-set risk-weighted token budget — the model call's own budget is 2,000 tokens and the caller shares it — with `[ELIDED: N lines]` / `[COMPACTED: N other files summarized in diffstat]` / `[COMPACTED: N other files not listed]`, plus the bare `[COMPACTED]` that a budget too small for a count leaves behind), time-decayed risk ranking (`riskRank.ts`), set intersection, and SQL lookups.
+- **Two elision vocabularies, one per stage:** `filterCleanDiff.ts` writes "… N diff lines elided from *path* (per-file budget: M lines) …" into the diff it hands on, and `contextPacker.ts` writes the `[ELIDED: N lines]` / `[COMPACTED: …]` markers into the text it packs. Both can appear in the same prompt, because the packer is fed the filter's output.
 - **Advisory vs. Blocking:** Only deterministic failures block `bitbucket:mergeCheck`; `@forge/llm` findings are strictly advisory.
 - **Degradation:** If Rovo/`@forge/llm` is disabled, TWG permissions are missing, Confluence is unavailable, or SQL history is empty, checks report `unknown` or `skipped` with an explicit reason — never a silent pass and never a crash.
 
@@ -60,7 +61,8 @@ Current repository skeleton and planned module layout:
 src/
 ├── core/                  # Pure deterministic TypeScript (zero @forge/* imports)
 │                          # contextPacker.ts, contextSlice.ts, filterCleanDiff.ts,
-│                          # diffHash.ts, testEvidence.ts, mixedIntentHeuristic.ts, riskRank.ts, uuid.ts
+│                          # diffHash.ts, testEvidence.ts, mixedIntentHeuristic.ts,
+│                          # riskRank.ts, pathOrder.ts, uuid.ts
 ├── llm/                   # @forge/llm prompts (static-first), forced tool schemas, grounding validator
 ├── data/                  # kvsStore.ts, sqlSchema.ts, ownershipRepo.ts, twgClient.ts
 ├── modules/
