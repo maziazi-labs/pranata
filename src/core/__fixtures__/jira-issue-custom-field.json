@@ -1,0 +1,11 @@
+{
+  "id": "10231",
+  "key": "PROJ-114",
+  "fields": {
+    "summary": "Export respects the user's timezone",
+    "customfield_10101": [
+      "The export respects the user's timezone.",
+      "Currency conversion stays in the service layer."
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "10231",
+  "key": "PROJ-114",
+  "self": "https://pranata-demo.atlassian.net/rest/api/3/issue/10231",
+  "fields": {
+    "summary": "Export respects the user's timezone",
+    "description": "The export writes every timestamp in UTC. Support for the user's own timezone was asked for twice and is still open.",
+    "issuetype": {
+      "name": "Story"
+    },
+    "acceptanceCriteria": [
+      "The export respects the user's timezone.",
+      "Currency conversion moves into the export service.",
+      "The export writes one file per invoice."
+    ]
+  }
+}

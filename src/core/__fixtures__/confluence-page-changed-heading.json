@@ -1,0 +1,10 @@
+{
+  "id": "4471",
+  "type": "page",
+  "title": "Export service runbook",
+  "body": {
+    "storage": {
+      "value": "<h1>Export service runbook</h1><p>How the export service writes invoices.</p><h2>Timezone handling</h2><p>Every timestamp in an exported invoice is written in UTC. The service reads the account timezone from the account record and applies it when the invoice is rendered, so a change to the export path has to keep that lookup in the service layer.</p><h2>Currency conversion</h2><p>Conversion happens once, in the service layer, and never in the export writer. The writer receives an amount that is already in the invoice currency.</p><h2>File layout</h2><p>One file per invoice. The export never merges invoices into a single file.</p><h2>Retries</h2><p>A failed upload is retried three times, and the third failure raises an alert.</p>"
+    }
+  }
+}
