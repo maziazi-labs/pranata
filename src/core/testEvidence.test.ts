@@ -121,6 +121,32 @@ describe('classifyChangedFile', () => {
 
   it('calls a configuration file that carries a test marker configuration', () => {
     expect(classifyChangedFile('api.spec.json')).toBe('configuration');
+    // Even inside a directory that holds tests.
+    expect(classifyChangedFile('tests/api.spec.json')).toBe('configuration');
+    expect(classifyChangedFile('spec/summary_spec.yml')).toBe('configuration');
+    expect(classifyChangedFile('tests/foo.md')).toBe('documentation');
+  });
+
+  it('does not call a file that is not code a test because of its name', () => {
+    expect(classifyChangedFile('src/summary.test.sql')).toBe('ignored');
+    expect(classifyChangedFile('src/summary.test.html')).toBe('ignored');
+  });
+
+  it('calls a directory named doc what it is', () => {
+    // `src/doc/api.ts` is code, not documentation.
+    expect(classifyChangedFile('src/doc/api.ts')).toBe('source');
+  });
+
+  it('calls test data what it is under an ordinary directory name', () => {
+    // `net` is an ordinary directory name in a service, not a package root.
+    expect(classifyChangedFile('src/net/testdata/packet.ts')).toBe('ignored');
+  });
+
+  it('calls a test file of the JVM, C#, PHP and Swift languages a test', () => {
+    expect(classifyChangedFile('src/SummaryTest.php')).toBe('test');
+    expect(classifyChangedFile('src/SummaryTest.cs')).toBe('test');
+    expect(classifyChangedFile('src/SummarySpec.rb')).toBe('test');
+    expect(classifyChangedFile('src/SummaryTests.swift')).toBe('test');
   });
 
   it('calls a test file that is neither code nor a document a test', () => {

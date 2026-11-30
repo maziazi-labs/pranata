@@ -19,7 +19,8 @@
  *   `src/__tests__/summary.spec.ts`
  * - `_test` and `_spec` — `test/summary_test.go`, `spec/summary_spec.rb`
  * - a leading `test_` — `test/summary.py`
- * - the `Test`/`Spec` infix of the JVM languages — `summaryTest.java`
+ * - the `Test`/`Spec` infix of the JVM, C#, PHP, Ruby and Swift languages —
+ *   `summaryTest.java`
  * - the end-to-end marker of the browser-test frameworks — `login.cy.ts`
  *
  * Support code covers nothing: a helper, a mock, a fixture, and any file
@@ -70,9 +71,14 @@
  * only, because a Java package path `com/example/` is not an examples
  * directory. The exception is `example`/`examples`/`sample`/`samples`/
  * `testdata`: they are read at any depth *unless* a package root (`com`,
- * `org`, `net`, `io`, `javax`, `edu`) sits above them, so
+ * `org`, `javax`, `edu`) sits above them, so
  * `packages/ui/examples/` is tooling while `src/main/java/com/example/` and
  * `src/main/java/com/example/sample/` are product code.
+ *
+ * What this module deliberately does not read: a file whose extension is
+ * not a source extension (a Vue component, a template, a SQL script) is
+ * not product code for the purpose of this check, so a pull request that
+ * changes only such files is exempt rather than failed.
  *
  * ## What could not be decided
  *
@@ -219,9 +225,10 @@ const SAMPLE_CODE_DIRECTORIES = new Set([
  * The directory names that are the root of a package rather than a folder.
  *
  * `com/example/Summary.java` is product code that happens to sit under a
- * directory named `example`.
+ * directory named `example`. The list holds the Java package roots only:
+ * `net` and `io` are ordinary directory names in a service.
  */
-const PACKAGE_ROOT_DIRECTORIES = new Set(['com', 'org', 'net', 'io', 'javax', 'edu']);
+const PACKAGE_ROOT_DIRECTORIES = new Set(['com', 'org', 'javax', 'edu']);
 
 /**
  * The directories whose files are sample data rather than tests.
@@ -305,6 +312,14 @@ const SOURCE_EXTENSIONS = new Set([
   'fsx',
   'vb',
 ]);
+
+/**
+ * The extensions whose files can carry a test marker.
+ *
+ * The source extensions, plus the extension of a Cucumber feature file: a
+ * feature file is a test that is written in a language of its own.
+ */
+const TEST_FILE_EXTENSIONS = new Set([...SOURCE_EXTENSIONS, 'feature']);
 
 /** The extensions that carry documentation. */
 const DOCUMENTATION_EXTENSIONS = new Set(['md', 'mdx', 'rst', 'adoc', 'txt']);
@@ -494,10 +509,10 @@ function isDocumentationFile(directories: string[], fileName: string): boolean {
   if (DOCUMENTATION_EXTENSIONS.has(extensionOf(fileName))) return true;
   if (isDocumentationName(fileName)) return true;
 
-  return directories.some((directory) => {
-    const lower = directory.toLowerCase();
-    return lower === 'docs' || lower === 'doc';
-  });
+  // Only the `docs/` directory says documentation. A directory named `doc`
+  // is an ordinary directory in a service (`src/doc/api.ts` is code), and a
+  // package such as `com/example` is not a documentation directory either.
+  return directories.includes('docs');
 }
 
 /**
@@ -606,10 +621,10 @@ function carriesTestMarker(path: string): boolean {
   if (TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))) return true;
   if (hasEndToEndMarker(stem)) return true;
 
-  if (!JVM_EXTENSIONS.has(extensionOf(fileName))) return false;
+  if (!INFIX_EXTENSIONS.has(extensionOf(fileName))) return false;
 
   const originalStem = stripExtension(fileName);
-  return JVM_TEST_INFIXES.some(
+  return TEST_INFIXES.some(
     (infix) => originalStem.endsWith(infix) && originalStem.length > infix.length,
   );
 }
@@ -705,15 +720,24 @@ function isDocumentationName(fileName: string): boolean {
  * The markers the JVM languages write as an infix: `SummaryTest.java`,
  * `SummarySpec.java`. The case matters — `latest.js` is not a test.
  */
-const JVM_TEST_INFIXES = ['Tests', 'Specs', 'Test', 'Spec'];
+const TEST_INFIXES = ['Tests', 'Specs', 'Test', 'Spec'];
 
 /**
  * The extensions whose languages write the test marker as an infix.
  *
  * The marker belongs to those languages: `setupTests.ts` is a test-runner
- * setup file, not a JVM test class.
+ * setup file, not a test class.
  */
-const JVM_EXTENSIONS = new Set(['java', 'kt', 'kts', 'scala']);
+const INFIX_EXTENSIONS = new Set([
+  'java',
+  'kt',
+  'kts',
+  'scala',
+  'cs',
+  'php',
+  'rb',
+  'swift',
+]);
 
 /**
  * Whether a file is a test.
@@ -730,11 +754,15 @@ function isTestFile(directories: string[], fileName: string): boolean {
   const lowerDirectories = directories.map((directory) => directory.toLowerCase());
   const stem = stripExtension(fileName).toLowerCase();
 
-  // A name marker is read only in a file that could be code or a test: a
-  // document (`docs/api.spec.md`) and a configuration file (`api.spec.json`)
-  // are neither, and are not the evidence of a source file.
-  const carriesMarker =
-    !isDocumentationFile(directories, fileName) && !isConfigurationFile(fileName);
+  // A test is code or a test file: a document (`docs/api.spec.md`) and a
+  // configuration file (`api.spec.json`) are neither, and are not the
+  // evidence of a source file — not even when they sit in a directory that
+  // holds tests.
+  if (isDocumentationFile(directories, fileName)) return false;
+  if (isConfigurationFile(fileName)) return false;
+
+  const extension = extensionOf(fileName);
+  const carriesMarker = TEST_FILE_EXTENSIONS.has(extension);
 
   if (carriesMarker && hasEndToEndMarker(stem)) return true;
 
@@ -756,10 +784,10 @@ function isTestFile(directories: string[], fileName: string): boolean {
     return true;
   }
 
-  if (!JVM_EXTENSIONS.has(extensionOf(fileName))) return false;
+  if (!INFIX_EXTENSIONS.has(extension)) return false;
 
   const originalStem = stripExtension(fileName);
-  return JVM_TEST_INFIXES.some(
+  return TEST_INFIXES.some(
     (infix) => originalStem.endsWith(infix) && originalStem.length > infix.length,
   );
 }
