@@ -75,6 +75,16 @@ describe('packContext — drawn pull requests', () => {
       const ranked = rankByRisk({ diffstat, bugHistory: [], now: '2026-11-30T12:00:00.000Z' });
 
       const packed = packContext({ files, diffstat, ranked, budget });
+
+      // A file that has a diff never appears in the text as an empty
+      // section: a file the text does not cover is named in the diffstat
+      // instead.
+      for (const path of packed.includedFiles) {
+        const file = files.find((one) => one.path === path);
+        if (file === undefined || file.lines.length === 0) continue;
+        expect(charsHeld(packed.text, path)).toBeGreaterThan(0);
+      }
+
       if (packed.tier !== 1) continue;
 
       const order = packed.includedFiles;

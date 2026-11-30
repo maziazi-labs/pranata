@@ -135,7 +135,7 @@ describe('rankByRisk — what the score is made of', () => {
         bugHistory: [],
         now: NOW,
       },
-      { criteria: [null as unknown as string, undefined as unknown as string] },
+      { criteria: [42, { text: 'src/a.ts' }, null, undefined] },
     );
 
     expect(ranked[0]?.criterionHits).toBe(0);
