@@ -213,8 +213,10 @@ const App = () => {
           Read this pull request as the app
         </Button>
         <Text>
-          The diff and the diffstat answer with arrays of per-file entries. What is shown is their shape: how many
-          entries, which keys an entry carries, and the first entry as text.
+          The diff and the diffstat are recorded as the shape they arrive in. The endpoint is documented to redirect
+          to a repository-level endpoint, so what comes back may be a list, a paginated object or a raw diff; the
+          result says which it was, how many entries the list holds, and which keys each entry carries. The patch
+          itself is not kept.
         </Text>
         <Button
           isDisabled={!isIdle}

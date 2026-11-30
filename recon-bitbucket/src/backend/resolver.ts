@@ -50,9 +50,10 @@ resolver.define<ProbeInput, RestProbeResult>('readPullRequest', async ({ payload
 });
 
 /**
- * Reads the diff of one pull request as the app. The endpoint answers with an
- * array of per-file entries, so what comes back is that array's shape rather
- * than its content: the plan needs to know which fields a client reads.
+ * Reads the diff of one pull request as the app. The endpoint is documented to
+ * redirect to a repository-level endpoint whose answer is a raw diff, so what
+ * comes back is recorded as the shape it turned out to be, not as a shape
+ * this code expected.
  */
 resolver.define<ProbeInput, RestProbeResult>('readPullRequestDiff', async ({ payload }) => {
   const target = parsePullRequestTarget(payload);
@@ -60,7 +61,11 @@ resolver.define<ProbeInput, RestProbeResult>('readPullRequestDiff', async ({ pay
   return readPullRequestDiff(target.workspace, target.repoSlug, target.prId);
 });
 
-/** Reads the diffstat of one pull request as the app; an array of per-file counters. */
+/**
+ * Reads the diffstat of one pull request as the app. The endpoint is
+ * documented to redirect to a repository-level endpoint whose answer is a
+ * paginated object, so the shape recorded is the one that arrives.
+ */
 resolver.define<ProbeInput, RestProbeResult>('readPullRequestDiffstat', async ({ payload }) => {
   const target = parsePullRequestTarget(payload);
   if (target === undefined) return refused(INVALID_TARGET);
@@ -105,6 +110,7 @@ function refused(message: string): RestProbeResult {
     status: null,
     elapsedMs: 0,
     chars: null,
+    kind: null,
     keys: [],
     sample: '',
     error: { name: 'InvalidInput', message },
