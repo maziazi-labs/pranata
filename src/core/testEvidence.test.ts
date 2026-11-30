@@ -107,7 +107,11 @@ describe('classifyChangedFile', () => {
     expect(classifyChangedFile('src/e2e.ts')).toBe('source');
   });
 
-  it('calls the data an end-to-end test reads sample data', () => {
+  it('calls a document that carries the marker documentation', () => {
+    expect(classifyChangedFile('docs/guide.e2e.md')).toBe('documentation');
+  });
+
+  it('calls the code an end-to-end test runs on sample data', () => {
     expect(classifyChangedFile('cypress/fixtures/users.ts')).toBe('ignored');
     expect(classifyChangedFile('e2e/fixtures/users.ts')).toBe('ignored');
   });
@@ -115,6 +119,9 @@ describe('classifyChangedFile', () => {
   it('does not mistake a package path for an examples directory', () => {
     // `com/example/` is an ordinary Java package path.
     expect(classifyChangedFile('src/main/java/com/example/Summary.java')).toBe('source');
+    expect(classifyChangedFile('src/main/java/com/example/sample/Order.java')).toBe('source');
+    expect(classifyChangedFile('src/main/java/com/example/app/sample/Order.java')).toBe('source');
+    expect(classifyChangedFile('com/example/sample/Order.java')).toBe('source');
   });
 
   it('calls sample code what it is at any depth', () => {
@@ -164,6 +171,14 @@ describe('corresponds', () => {
     // `src/helper.ts`.
     expect(corresponds('tests/spec_helper.rb', 'src/helper.ts')).toBe(false);
     expect(corresponds('tests/summary.mock.js', 'src/summary.js')).toBe(false);
+    expect(corresponds('cypress/support/commands.ts', 'src/commands.ts')).toBe(false);
+    expect(corresponds('tests/support/commands.ts', 'src/commands.ts')).toBe(false);
+  });
+
+  it('counts an end-to-end test as the test of the file it exercises', () => {
+    expect(corresponds('cypress/e2e/login.cy.ts', 'src/login.ts')).toBe(true);
+    expect(corresponds('e2e/checkout.cy.ts', 'src/checkout.ts')).toBe(true);
+    expect(corresponds('src/login.e2e.ts', 'src/login.ts')).toBe(true);
   });
 });
 
@@ -319,6 +334,10 @@ describe('evaluateTestEvidence', () => {
   it('reports an uncovered file only when the outcome is a failure', () => {
     // A caller that blocks on `uncoveredFiles` alone must not block a
     // repository that has no test suite at all.
+    const failed = evaluateTestEvidence({
+      changedFiles: ['src/summary.js'],
+      repositoryTestFiles: ['tests/other.test.js'],
+    });
     const skipped = evaluateTestEvidence({
       changedFiles: ['src/summary.js'],
       repositoryTestFiles: [],
@@ -332,12 +351,36 @@ describe('evaluateTestEvidence', () => {
       repositoryTestFiles: undefined,
     });
 
+    expect(failed.outcome).toBe('fail');
+    expect(failed.uncoveredFiles).toEqual(['src/summary.js']);
     expect(skipped.outcome).toBe('skipped');
     expect(skipped.uncoveredFiles).toEqual([]);
     expect(exempt.outcome).toBe('skipped');
     expect(exempt.uncoveredFiles).toEqual([]);
     expect(unknown.outcome).toBe('unknown');
     expect(unknown.uncoveredFiles).toEqual([]);
+  });
+
+  it('does not let an end-to-end support file pass for a unit test', () => {
+    // `cypress/support/commands.ts` is the code the end-to-end tests call;
+    // it is not the test of `src/commands.ts`.
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/commands.ts', 'cypress/support/commands.ts'],
+      repositoryTestFiles: ['tests/other.test.js'],
+    });
+
+    expect(result.outcome).toBe('fail');
+    expect(result.findings[0]?.message).toContain('src/commands.ts');
+  });
+
+  it('accepts an end-to-end test as the evidence of the file it exercises', () => {
+    const result = evaluateTestEvidence({
+      changedFiles: ['src/login.ts', 'cypress/e2e/login.cy.ts'],
+      repositoryTestFiles: ['tests/other.test.js'],
+    });
+
+    expect(result.outcome).toBe('pass');
+    expect(result.findings).toEqual([]);
   });
 
   it('separates the covered source files from the uncovered ones', () => {

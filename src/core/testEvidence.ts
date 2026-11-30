@@ -20,6 +20,11 @@
  * - `_test` and `_spec` — `test/summary_test.go`, `spec/summary_spec.rb`
  * - a leading `test_` — `test/summary.py`
  * - the `Test`/`Spec` infix of the JVM languages — `summaryTest.java`
+ * - the end-to-end marker of the browser-test frameworks — `login.cy.ts`
+ *
+ * Support code covers nothing: a helper, a mock, a fixture, and any file
+ * that lives in a `support/` or `utils/` directory are the code the tests
+ * run on, not the test of a source file.
  *
  * The directory is deliberately not part of the rule: a test may live next
  * to its source, under `tests/`, or under `spec/`, and all three are the
@@ -47,18 +52,19 @@
  * quietly pass a pull request that carries no test at all. The directories
  * that are excluded are the ones that hold tooling rather than product code
  * — `scripts/`, `tools/`, `bin/`, `fixtures/`, `benchmarks/`, `migrations/`,
- * `mocks/`, `stories/` at any depth, and `examples/`, `samples/`, `demo/`,
- * `docs/`, `config/`, `public/`, `static/` and their variants at the top
- * level — together with a handful of file names that are build
- * machinery whatever their extension says (`Dockerfile`, `Makefile`,
- * `setup.py`, `jest.setup.ts`).
+ * `mocks/`, `stories/` at any depth, and `demo/`, `demos/`, `docs/`, `doc/`,
+ * `config/`, `configs/`, `public/`, `static/`, `wwwroot/` at the top level —
+ * together with a handful of file names that are build machinery whatever
+ * their extension says (`Dockerfile`, `Makefile`, `setup.py`,
+ * `jest.setup.ts`).
  *
  * The directories whose names are ordinary words are read at the top level
  * only, because a Java package path `com/example/` is not an examples
  * directory. The exception is `example`/`examples`/`sample`/`samples`: they
- * are read at any depth *unless* the directory above them is a package root
- * (`com`, `org`, `net`, `io`, `javax`), so `packages/ui/examples/` is
- * tooling while `src/main/java/com/example/` is product code.
+ * are read at any depth *unless* a package root (`com`, `org`, `net`, `io`,
+ * `javax`, `edu`) sits above them, so `packages/ui/examples/` is tooling
+ * while `src/main/java/com/example/` and `src/main/java/com/example/sample/`
+ * are product code.
  *
  * ## What could not be decided
  *
@@ -512,10 +518,50 @@ export function corresponds(testPath: string, sourcePath: string): boolean {
 
 /** Whether a test file is support code rather than a test of something. */
 function isSupportFile(testPath: string): boolean {
-  const { fileName } = splitPath(testPath);
+  const { directories, fileName } = splitPath(testPath);
   const stem = stripExtension(fileName).toLowerCase();
 
-  return SUPPORT_FILE_SUFFIXES.some((suffix) => stem.endsWith(suffix));
+  if (SUPPORT_FILE_SUFFIXES.some((suffix) => stem.endsWith(suffix))) return true;
+
+  const inSupportDirectory = directories.some((directory) =>
+    SUPPORT_DIRECTORIES.has(directory.toLowerCase()),
+  );
+  if (!inSupportDirectory) return false;
+
+  // A file that carries a test marker is a test, wherever it sits; the
+  // others are the code that supports the suite.
+  return !carriesTestMarker(fileName);
+}
+
+/**
+ * The directories whose files support a test suite rather than test it.
+ *
+ * `cypress/support/commands.ts` is the code the end-to-end tests call; it
+ * is not the test of `src/commands.ts`.
+ */
+const SUPPORT_DIRECTORIES = new Set([
+  'support',
+  'helpers',
+  'fixtures',
+  '__fixtures__',
+  'mocks',
+  '__mocks__',
+  'testdata',
+  'test-data',
+  'plugins',
+  'utils',
+]);
+
+/**
+ * Whether a file name says the file is a test.
+ */
+function carriesTestMarker(fileName: string): boolean {
+  const stem = stripExtension(fileName).toLowerCase();
+
+  if (TEST_NAME_SUFFIXES.some((suffix) => stem.endsWith(suffix))) return true;
+  if (TEST_NAME_PREFIXES.some((prefix) => stem.startsWith(prefix))) return true;
+
+  return hasEndToEndMarker(stem);
 }
 
 /**
@@ -533,6 +579,18 @@ function baseNameOfSource(path: string): string {
 function baseNameOfTest(path: string): string {
   const { fileName } = splitPath(path);
   let stem = stripExtension(fileName);
+
+  // The end-to-end marker is part of the test marker, not part of the name:
+  // `login.cy.ts` tests `login.ts`.
+  const segments = stem.split('.');
+  const lastSegment = segments[segments.length - 1];
+  if (
+    segments.length > 1 &&
+    lastSegment !== undefined &&
+    END_TO_END_NAME_SEGMENTS.has(lastSegment.toLowerCase())
+  ) {
+    stem = segments.slice(0, -1).join('.');
+  }
 
   for (const suffix of ['Tests', 'Specs', 'Test', 'Spec']) {
     if (stem.endsWith(suffix) && stem.length > suffix.length) {
@@ -623,7 +681,9 @@ function isTestFile(directories: string[], fileName: string): boolean {
   const lowerDirectories = directories.map((directory) => directory.toLowerCase());
   const stem = stripExtension(fileName).toLowerCase();
 
-  if (hasEndToEndMarker(stem)) return true;
+  // The end-to-end marker is read only in code: `docs/guide.e2e.md` is
+  // documentation, not a test.
+  if (SOURCE_EXTENSIONS.has(extensionOf(fileName)) && hasEndToEndMarker(stem)) return true;
 
   const holdsSampleData = lowerDirectories.some((directory) => SAMPLE_DATA_DIRECTORIES.has(directory));
   if (!holdsSampleData && lowerDirectories.some((directory) => END_TO_END_DIRECTORIES.has(directory))) {
@@ -739,14 +799,18 @@ function isSourceFile(directories: string[], fileName: string, extension: string
  *
  * `packages/ui/examples/demo.tsx` holds a sample; `src/main/java/com/example/`
  * holds product code, because `com` is the root of a package rather than a
- * folder that happens to sit above an examples directory.
+ * folder that happens to sit above an examples directory. The package root
+ * may sit anywhere above the sample directory — `com/example/sample/` is a
+ * package as well.
  */
 function holdsSampleCode(lowerDirectories: string[]): boolean {
   for (const [index, directory] of lowerDirectories.entries()) {
     if (!SAMPLE_CODE_DIRECTORIES.has(directory)) continue;
 
-    const above = index > 0 ? lowerDirectories[index - 1] : undefined;
-    if (above !== undefined && PACKAGE_ROOT_DIRECTORIES.has(above)) continue;
+    const hasPackageRootAbove = lowerDirectories
+      .slice(0, index)
+      .some((above) => PACKAGE_ROOT_DIRECTORIES.has(above));
+    if (hasPackageRootAbove) continue;
 
     return true;
   }
