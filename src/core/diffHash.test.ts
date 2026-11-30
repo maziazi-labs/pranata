@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { auditKey, canonicalJson, contextDigest, diffHash } from './diffHash';
 import { filterCleanDiff } from './filterCleanDiff';
 import { sliceExternalContext, slicedContextText } from './contextSlice';
-import type { JiraIssuePayload } from './contextSlice';
+import { isJiraIssue, readFixture } from './__fixtures__/readFixture';
 
 /** The diff of the demo repository, as one commit carried it. */
 const diffOfMain = readFileSync(new URL('./__fixtures__/demo-changes.diff', import.meta.url), 'utf8');
@@ -16,14 +16,10 @@ const diffOfAlt = readFileSync(
 );
 
 /** The Jira issue the pull request belongs to. */
-const issue = JSON.parse(
-  readFileSync(new URL('./__fixtures__/jira-issue.json', import.meta.url), 'utf8'),
-) as JiraIssuePayload;
+const issue = readFixture('jira-issue.json', isJiraIssue);
 
 /** The same issue, with one acceptance criterion changed. */
-const changedIssue = JSON.parse(
-  readFileSync(new URL('./__fixtures__/jira-issue-changed-criterion.json', import.meta.url), 'utf8'),
-) as JiraIssuePayload;
+const changedIssue = readFixture('jira-issue-changed-criterion.json', isJiraIssue);
 
 describe('diffHash', () => {
   it('is a SHA-256 digest', () => {
@@ -67,9 +63,7 @@ describe('contextDigest', () => {
   });
   /** The same issue, read from the fixture a second time. */
   const secondSlice = sliceExternalContext({
-    jiraIssue: JSON.parse(
-      readFileSync(new URL('./__fixtures__/jira-issue.json', import.meta.url), 'utf8'),
-    ) as JiraIssuePayload,
+    jiraIssue: readFixture('jira-issue.json', isJiraIssue),
     prCreatedAt: '2026-11-23T10:00:00.000Z',
   });
 

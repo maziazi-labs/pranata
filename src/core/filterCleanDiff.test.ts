@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { elisionMarker, filterCleanDiff, MAX_LINES_PER_FILE } from './filterCleanDiff';
+import { filterCleanDiff, MAX_LINES_PER_FILE } from './filterCleanDiff';
 
 /**
  * The diff the tests read: the change set of the demo repository, taken from
@@ -27,6 +27,39 @@ function sectionsOf(diff: string): Map<string, string[]> {
   }
 
   return sections;
+}
+
+/**
+ * The content lines of a section.
+ *
+ * The two lines that name a file are not content, and a removed line whose
+ * text begins with two dashes is written `--- …` — so a `---` line is a
+ * marker only when the line after it is its `+++` counterpart.
+ */
+function contentLinesOf(section: string[]): string[] {
+  const lines: string[] = [];
+  let pendingMarker: string | undefined;
+
+  for (const line of section) {
+    if (pendingMarker !== undefined) {
+      if (line.startsWith('+++ ')) {
+        pendingMarker = undefined;
+        continue;
+      }
+      lines.push(pendingMarker);
+      pendingMarker = undefined;
+    }
+
+    if (line.startsWith('--- ')) {
+      pendingMarker = line;
+      continue;
+    }
+    lines.push(line);
+  }
+
+  if (pendingMarker !== undefined) lines.push(pendingMarker);
+
+  return lines.filter((line) => line.startsWith('+') || line.startsWith('-') || line.startsWith(' '));
 }
 
 describe('filterCleanDiff', () => {
@@ -94,24 +127,49 @@ describe('filterCleanDiff', () => {
     expect(truncated[0]?.elidedLines).toBeGreaterThan(0);
 
     const section = sectionsOf(filtered.diff).get('src/summary.js') ?? [];
-    const content = section.filter(
-      (line) =>
-        (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ')) &&
-        !line.startsWith('+++ ') &&
-        !line.startsWith('--- '),
-    ).length;
-    expect(content).toBe(MAX_LINES_PER_FILE);
-    expect(section).toContain(elisionMarker(truncated[0]?.elidedLines ?? 0, MAX_LINES_PER_FILE));
+    expect(contentLinesOf(section)).toHaveLength(MAX_LINES_PER_FILE);
   });
 
-  it('names the budget in the marker, so the reader knows what was removed', () => {
-    const marker = filtered.diff
-      .split('\n')
-      .find((line) => line.includes('elided'));
+  it('names the file and the budget in the marker', () => {
+    const marker = filtered.diff.split('\n').find((line) => line.includes('elided'));
 
-    expect(marker).toBeDefined();
-    expect(marker).toContain('150');
-    expect(marker).toMatch(/\d+ diff lines elided/);
+    expect(marker).toBe(
+      `… ${filtered.truncated[0]?.elidedLines} diff lines elided from src/summary.js (per-file budget: 150 lines) …`,
+    );
+  });
+
+  it('cuts a hunk whole or not at all, so that no header names a range that is gone', () => {
+    const diff = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1,2 +1,3 @@',
+      ' const a = 1;',
+      '+const b = 2;',
+      '@@ -10,2 +11,4 @@',
+      ' const c = 3;',
+      '+const d = 4;',
+      '+const e = 5;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff, { maxLinesPerFile: 2 });
+    const headers = filtered.diff.split('\n').filter((line) => line.startsWith('@@ '));
+
+    // The first hunk fits and is kept whole; the second one is cut, and its
+    // header — which would name a range the lines below it no longer cover —
+    // goes with the content that was lost.
+    expect(headers).toEqual(['@@ -1,2 +1,3 @@']);
+    expect(filtered.diff).toContain('+const b = 2;');
+    expect(filtered.diff).not.toContain('+const d = 4;');
+    expect(filtered.truncated).toEqual([{ path: 'src/a.ts', keptLines: 2, elidedLines: 4 }]);
+  });
+
+  it('leaves no header of its own on a file whose only hunk was cut', () => {
+    const section = sectionsOf(filtered.diff).get('src/summary.js') ?? [];
+
+    expect(section.filter((line) => line.startsWith('@@ '))).toEqual([]);
   });
 
   it('produces the same result for the same input', () => {
@@ -124,6 +182,7 @@ describe('filterCleanDiff', () => {
     expect(empty.files).toEqual([]);
     expect(empty.dropped).toEqual([]);
     expect(empty.truncated).toEqual([]);
+    expect(empty.unsupported).toBe(false);
   });
 });
 
@@ -209,17 +268,21 @@ describe('filterCleanDiff — the rules on their own', () => {
 
     const filtered = filterCleanDiff(diff, { maxLinesPerFile: 2 });
     expect(filtered.truncated).toEqual([
-      { path: 'src/summary.js', keptLines: 2, elidedLines: 2 },
+      { path: 'src/summary.js', keptLines: 2, elidedLines: 3 },
     ]);
-    expect(filtered.diff).toContain(elisionMarker(2, 2));
+    expect(filtered.diff).toContain(
+      '… 3 diff lines elided from src/summary.js (per-file budget: 2 lines) …',
+    );
   });
 
-  it('reads a path that git quoted because it holds a space', () => {
+  it('reads a path that holds a space, the way git writes it', () => {
+    // Git does not quote a path that holds a space: it writes it as it is and
+    // marks the end of the file marker with a tab.
     const diff = [
-      'diff --git "a/src/my file.ts" "b/src/my file.ts"',
+      'diff --git a/src dir/my file.ts b/src dir/my file.ts',
       'index 1111111..2222222 100644',
-      '--- "a/src/my file.ts"',
-      '+++ "b/src/my file.ts"',
+      '--- a/src dir/my file.ts\t',
+      '+++ b/src dir/my file.ts\t',
       '@@ -1 +1 @@',
       '-const a = 1;',
       '+const a = 2;',
@@ -227,27 +290,108 @@ describe('filterCleanDiff — the rules on their own', () => {
     ].join('\n');
 
     const filtered = filterCleanDiff(diff);
-    expect(filtered.files).toEqual(['src/my file.ts']);
+    expect(filtered.files).toEqual(['src dir/my file.ts']);
     expect(filtered.dropped).toEqual([]);
   });
 
-  it('reads a quoted path of a file that carries no marker of its own', () => {
+  it('reads a path that holds a space from the header of a file with no marker', () => {
     const diff = [
-      'diff --git "a/assets/my icon.png" "b/assets/my icon.png"',
+      'diff --git a/src dir/my icon.png b/src dir/my icon.png',
       'index 1111111..2222222 100644',
-      'Binary files "a/assets/my icon.png" and "b/assets/my icon.png" differ',
+      'Binary files a/src dir/my icon.png and b/src dir/my icon.png differ',
       '',
     ].join('\n');
 
     const filtered = filterCleanDiff(diff);
-    expect(filtered.dropped).toEqual([{ path: 'assets/my icon.png', reason: 'binary' }]);
+    expect(filtered.dropped).toEqual([{ path: 'src dir/my icon.png', reason: 'binary' }]);
   });
 
-  it('keeps nothing of a diff whose every file was dropped', () => {
+  it('reads a path that git quoted because it holds a character outside ASCII', () => {
+    // Git writes the bytes of such a path as octal escapes.
+    const diff = [
+      'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"',
+      'index 1111111..2222222 100644',
+      '--- "a/caf\\303\\251.txt"',
+      '+++ "b/caf\\303\\251.txt"',
+      '@@ -1 +1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.files).toEqual(['café.txt']);
+  });
+
+  it('reads the path of a rename, which carries no marker of its own', () => {
+    const diff = [
+      'diff --git a/src/old name.ts b/src/new name.ts',
+      'similarity index 100%',
+      'rename from src/old name.ts',
+      'rename to src/new name.ts',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.files).toEqual(['src/new name.ts']);
+  });
+
+  it('drops a file that was renamed into a vendored directory', () => {
+    const diff = [
+      'diff --git a/src/keep.ts b/vendor/keep.ts',
+      'similarity index 100%',
+      'rename from src/keep.ts',
+      'rename to vendor/keep.ts',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.files).toEqual([]);
+    expect(filtered.dropped).toEqual([{ path: 'vendor/keep.ts', reason: 'vendored' }]);
+  });
+
+  it('drops the header of a patch, which carries the commit it came from', () => {
     const diff = [
       'From 4c521ce967af97a3e85a4db372125a9f0db6e505 Mon Sep 17 00:00:00 2001',
       'Subject: [PATCH] chore: bump the dependency tree',
       '',
+      'diff --git a/src/keep.ts b/src/keep.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/keep.ts',
+      '+++ b/src/keep.ts',
+      '@@ -1 +1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.diff).not.toContain('4c521ce967af97a3e85a4db372125a9f0db6e505');
+    expect(filtered.diff).not.toContain('Subject:');
+    expect(filtered.files).toEqual(['src/keep.ts']);
+  });
+
+  it('says that it does not read a diff it does not understand', () => {
+    // A combined merge diff carries no `diff --git` line.
+    const diff = [
+      'diff --cc src/keep.ts',
+      'index 1111111,2222222..3333333',
+      '--- a/src/keep.ts',
+      '+++ b/src/keep.ts',
+      '@@ -1,1 +1,2 @@',
+      ' const a = 1;',
+      '+const b = 2;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.unsupported).toBe(true);
+    expect(filtered.diff).toBe('');
+    expect(filtered.files).toEqual([]);
+  });
+
+  it('keeps nothing of a diff whose every file was dropped', () => {
+    const diff = [
       'diff --git a/package-lock.json b/package-lock.json',
       'index 1111111..2222222 100644',
       '--- a/package-lock.json',
@@ -261,5 +405,6 @@ describe('filterCleanDiff — the rules on their own', () => {
     const filtered = filterCleanDiff(diff);
     expect(filtered.files).toEqual([]);
     expect(filtered.diff).toBe('');
+    expect(filtered.unsupported).toBe(false);
   });
 });

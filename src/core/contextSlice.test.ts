@@ -1,37 +1,28 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { sliceExternalContext, slicedContextText } from './contextSlice';
-import type {
-  ConfluencePagePayload,
-  JiraCommentPayload,
-  JiraIssuePayload,
-} from './contextSlice';
+import type { ConfluencePagePayload } from './contextSlice';
+import {
+  isConfluencePage,
+  isJiraComments,
+  isJiraIssue,
+  readFixture,
+} from './__fixtures__/readFixture';
 
 /** The Jira issue the pull request belongs to. */
-const issue = JSON.parse(
-  readFileSync(new URL('./__fixtures__/jira-issue.json', import.meta.url), 'utf8'),
-) as JiraIssuePayload;
+const issue = readFixture('jira-issue.json', isJiraIssue);
 
 /** The same issue, with its criteria held in a custom field. */
-const issueInCustomField = JSON.parse(
-  readFileSync(new URL('./__fixtures__/jira-issue-custom-field.json', import.meta.url), 'utf8'),
-) as JiraIssuePayload;
+const issueInCustomField = readFixture('jira-issue-custom-field.json', isJiraIssue);
 
 /** The comments on that issue. */
-const comments = JSON.parse(
-  readFileSync(new URL('./__fixtures__/jira-comments.json', import.meta.url), 'utf8'),
-) as JiraCommentPayload[];
+const comments = readFixture('jira-comments.json', isJiraComments);
 
 /** The Confluence page the pull request is checked against. */
-const page = JSON.parse(
-  readFileSync(new URL('./__fixtures__/confluence-page.json', import.meta.url), 'utf8'),
-) as ConfluencePagePayload;
+const page = readFixture('confluence-page.json', isConfluencePage);
 
 /** The same page, with one heading changed. */
-const pageWithChangedHeading = JSON.parse(
-  readFileSync(new URL('./__fixtures__/confluence-page-changed-heading.json', import.meta.url), 'utf8'),
-) as ConfluencePagePayload;
+const pageWithChangedHeading = readFixture('confluence-page-changed-heading.json', isConfluencePage);
 
 /** The moment the pull request was created. */
 const createdAt = '2026-11-23T10:00:00.000Z';
@@ -92,8 +83,8 @@ describe('sliceExternalContext — comments', () => {
   it('keeps only the comments added after the pull request was created', () => {
     const slice = sliceExternalContext({ jiraComments: comments, prCreatedAt: createdAt });
     expect(slice.comments.map((comment) => comment.createdAt)).toEqual([
-      '2026-11-23T11:40:00.000+0000',
-      '2026-11-24T08:05:00.000+0000',
+      '2026-11-23T11:40:00.000Z',
+      '2026-11-24T08:05:00.000Z',
     ]);
   });
 
@@ -180,6 +171,24 @@ describe('sliceExternalContext — Confluence sections', () => {
         confluenceKeywords: ['timezone'],
       }).confluenceSections,
     ).toEqual([]);
+  });
+
+  it('matches a keyword that starts a word, and not one that starts inside a word', () => {
+    const withCapitalisation: ConfluencePagePayload = {
+      title: 'Capitalisation',
+      body: { storage: { value: '<h1>Capitalisation</h1><p>The rules of capitalisation.</p>' } },
+    };
+
+    expect(
+      sliceExternalContext({ confluencePage: withCapitalisation, confluenceKeywords: ['api'] })
+        .confluenceSections,
+    ).toEqual([]);
+    expect(
+      sliceExternalContext({
+        confluencePage: withCapitalisation,
+        confluenceKeywords: ['capitalisation'],
+      }).confluenceSections.map((section) => section.heading),
+    ).toEqual(['Capitalisation']);
   });
 
   it('degrades to an empty list when no keyword is given', () => {

@@ -42,12 +42,12 @@ export function contextDigest(slicedContext: string): string {
 /**
  * The key the audit verdict is stored under.
  *
- * @param diffHash the hash of the filtered diff
- * @param contextDigest the hash of the sliced external context
+ * @param diffHashValue the hash of the filtered diff
+ * @param contextDigestValue the hash of the sliced external context
  * @returns the key, `audit:{diffHash}:{contextDigest}`
  */
-export function auditKey(diffHash: string, contextDigest: string): string {
-  return `audit:${diffHash}:${contextDigest}`;
+export function auditKey(diffHashValue: string, contextDigestValue: string): string {
+  return `audit:${diffHashValue}:${contextDigestValue}`;
 }
 
 /**
@@ -67,6 +67,11 @@ function sha256(text: string): string {
  * Two values that hold the same content in a different key order produce the
  * same text, so the digest taken over it follows the content and not the
  * order in which a payload happened to be read.
+ *
+ * The value is plain data — objects, arrays, strings, numbers, booleans and
+ * null. A value of any other kind (a `Date`, a `Map`, a class instance) is
+ * written as the plain object it carries, so a caller that hashes something
+ * else must not expect the digest of that something.
  */
 export function canonicalJson(value: unknown): string {
   return stringify(value);

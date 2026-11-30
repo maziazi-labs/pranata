@@ -29,7 +29,14 @@ a custom field (`customfield_10101`) instead of the default one.
 ## `jira-comments.json`
 
 The comments on that issue: one before the pull request was created, one
-after it, and one that carries no timestamp at all.
+after it, and one that was never edited — it carries a `created` timestamp
+but no `updated` one.
+
+## `readFixture.ts`
+
+The reader the tests use. It reads a fixture and checks that it holds what
+the test expects, so that a fixture that changed its shape fails the test
+instead of being read as an empty payload.
 
 ## `confluence-page.json`, `confluence-page-changed-heading.json`
 

@@ -234,7 +234,9 @@ function sliceComments(
 
     sliced.push({
       author: commentAuthor(comment),
-      createdAt: comment.created ?? '',
+      // The moment in one form, so that two spellings of the same moment do
+      // not give two digests of the same context.
+      createdAt: new Date(createdAt).toISOString(),
       body: typeof comment.body === 'string' ? comment.body : '',
     });
   }
@@ -255,8 +257,10 @@ function commentAuthor(comment: JiraCommentPayload): string {
  *
  * A heading matches when it holds one of the keywords, compared without
  * regard to case: the keyword is what the caller knows the page by, and the
- * heading is what the page writes. Without a keyword there is nothing to
- * match against, and no section is returned.
+ * heading is what the page writes. The keyword has to start a word, so that
+ * "api" does not match "Capitalisation" — but it may run on into a longer
+ * word, so that "timezone" matches "Timezones". Without a keyword there is
+ * nothing to match against, and no section is returned.
  */
 function sliceConfluenceSections(
   page: ConfluencePagePayload | null | undefined,
@@ -275,11 +279,29 @@ function sliceConfluenceSections(
   const sections: SlicedSection[] = [];
   for (const section of readSections(storage)) {
     const heading = section.heading.toLowerCase();
-    if (!wanted.some((keyword) => heading.includes(keyword))) continue;
+    if (!wanted.some((keyword) => startsAWord(heading, keyword))) continue;
     sections.push({ heading: section.heading, body: section.body });
   }
 
   return sections;
+}
+
+/**
+ * Whether a text holds a keyword that starts a word.
+ *
+ * The keyword may run on into a longer word — "timezone" is found in
+ * "Timezones" — but it may not start in the middle of one, so that "api" is
+ * not found in "Capitalisation".
+ */
+function startsAWord(text: string, keyword: string): boolean {
+  let index = text.indexOf(keyword);
+  while (index !== -1) {
+    const before = index === 0 ? '' : (text[index - 1] ?? '');
+    if (before === '' || !/[a-z0-9]/i.test(before)) return true;
+    index = text.indexOf(keyword, index + 1);
+  }
+
+  return false;
 }
 
 /** One section of a stored Confluence page: its heading and its text. */

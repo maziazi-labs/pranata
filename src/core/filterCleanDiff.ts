@@ -13,7 +13,10 @@
  * truncation reads to the model as a complete file.
  *
  * The function is pure: the same input always produces the same output, so
- * the hash taken over its result is a stable cache key.
+ * the hash taken over its result is a stable cache key. Nothing that belongs
+ * to the commit rather than to the change is kept: the header of a patch
+ * carries the commit SHA and the commit message, and a SHA in the filtered
+ * diff would give every commit its own cache key.
  */
 
 /** The number of diff content lines kept per file. */
@@ -47,6 +50,15 @@ export interface FilteredDiff {
   dropped: DroppedFile[];
   /** The files whose diff was shortened, and by how much. */
   truncated: TruncatedFile[];
+  /**
+   * Whether the diff was in a format this filter does not read.
+   *
+   * A combined merge diff, for one, carries no `diff --git` line. Such a
+   * diff is not an empty change set, and a caller that reads it as one would
+   * treat a change it never looked at as a change that passed. The flag says
+   * so, and the caller reports it as unknown.
+   */
+  unsupported: boolean;
 }
 
 /** Settings for a single filtering pass. */
@@ -82,6 +94,9 @@ const GENERATED_SUFFIXES = ['.generated.', '.min.js', '.g.dart'];
 /** A hunk header: it carries the range of the change, not the change itself. */
 const HUNK_HEADER = /^@@ /;
 
+/** The line git writes when a file ends without a newline. */
+const NO_NEWLINE = /^\\ No newline at end of file$/;
+
 /** The two lines a git diff writes when a file holds binary content. */
 const BINARY_MARKERS = [/^Binary files .* differ$/, /^GIT binary patch$/];
 
@@ -91,6 +106,16 @@ interface DiffSection {
   header: string[];
   body: string[];
   binary: boolean;
+  /** The old path of a rename, when the diff names one. */
+  renameFrom?: string;
+  /** The new path of a rename, when the diff names one. */
+  renameTo?: string;
+}
+
+/** One hunk of a file: its header and the lines it carries. */
+interface Hunk {
+  header: string;
+  content: string[];
 }
 
 /**
@@ -119,10 +144,10 @@ export function filterCleanDiff(
       continue;
     }
 
-    const result = truncateBody(section.body, budget);
+    const result = truncateHunks(readHunks(section.body), budget);
     const lines = [...section.header, ...result.lines];
     if (result.elidedLines > 0) {
-      lines.push(elisionMarker(result.elidedLines, budget));
+      lines.push(elisionMarker(section.path, result.elidedLines, budget));
       truncated.push({
         path: section.path,
         keptLines: result.keptLines,
@@ -134,26 +159,31 @@ export function filterCleanDiff(
     if (!files.includes(section.path)) files.push(section.path);
   }
 
-  const head = kept.length === 0 ? [] : preamble;
-  const body = [...head, ...kept].join('\n');
+  // The header of a patch is not part of the change: it carries the commit
+  // SHA and the commit message, and a SHA in the filtered diff would give
+  // every commit its own cache key. It is dropped, not kept.
+  void preamble;
+
+  const body = kept.join('\n');
 
   return {
     diff: body === '' ? '' : `${body}\n`,
     files,
     dropped,
     truncated,
+    unsupported: sections.length === 0 && rawDiff.trim() !== '',
   };
 }
 
 /**
  * The marker that stands where content was removed.
  *
- * It names the file's budget and how many lines were taken out of it, so
- * that both the model and a reader of the diff can tell that content is
- * missing rather than unchanged.
+ * It names the file, the number of lines that were taken out of it and the
+ * budget they were measured against, so that both the model and a reader of
+ * the diff can tell that content is missing rather than unchanged.
  */
-export function elisionMarker(elidedLines: number, budget: number): string {
-  return `… ${elidedLines} diff lines elided (per-file budget: ${budget} lines) …`;
+export function elisionMarker(path: string, elidedLines: number, budget: number): string {
+  return `… ${elidedLines} diff lines elided from ${path} (per-file budget: ${budget} lines) …`;
 }
 
 /**
@@ -180,10 +210,8 @@ function dropReasonFor(path: string, binary: boolean): DropReason | undefined {
  *
  * A section starts at its `diff --git` line and holds the file's headers up
  * to its first hunk header, then the hunks themselves. Anything that comes
- * before the first file header is kept as it arrived: it is not a file, and
- * guessing at it would be worse than passing it on. It is kept only when a
- * file survives — a diff in which every file was dropped carries no change
- * set to describe.
+ * before the first file header is the header of a patch — it is not a file,
+ * and it is dropped rather than guessed at.
  */
 function parseSections(rawDiff: string): { preamble: string[]; sections: DiffSection[] } {
   const sections: DiffSection[] = [];
@@ -195,7 +223,7 @@ function parseSections(rawDiff: string): { preamble: string[]; sections: DiffSec
   for (const line of splitLines(rawDiff)) {
     if (line.startsWith('diff --git ')) {
       if (current) sections.push(current);
-      current = { path: pathOfGitHeader(line), header: [line], body: [], binary: false };
+      current = { path: '', header: [line], body: [], binary: false };
       inBody = false;
       continue;
     }
@@ -216,12 +244,46 @@ function parseSections(rawDiff: string): { preamble: string[]; sections: DiffSec
   if (current) sections.push(current);
 
   for (const section of sections) {
-    if (section.path === '') continue;
-    const marker = pathOfFileMarker(section.header);
-    if (marker !== undefined) section.path = marker;
+    readRename(section);
+    section.path = resolvePath(section);
   }
 
   return { preamble, sections };
+}
+
+/**
+ * The path of a file, taken from the first line that names it.
+ *
+ * The `---`/`+++` pair is the best source, because it tells the old file
+ * from the new one. A rename names its paths on its own. The `diff --git`
+ * line is the last resort: its two paths are ambiguous when a path holds a
+ * space.
+ */
+function resolvePath(section: DiffSection): string {
+  const marker = pathOfFileMarker(section.header);
+  if (marker !== undefined && marker !== '') return marker;
+  if (section.renameTo !== undefined && section.renameTo !== '') return section.renameTo;
+  if (section.renameFrom !== undefined && section.renameFrom !== '') return section.renameFrom;
+
+  const gitHeader = section.header[0];
+  if (gitHeader === undefined) return '';
+  return pathOfGitHeader(gitHeader);
+}
+
+/**
+ * The old and the new path of a rename, when the diff names them.
+ *
+ * A pure rename carries no `---`/`+++` pair and no hunk, so its paths are
+ * only to be found here.
+ */
+function readRename(section: DiffSection): void {
+  for (const line of section.header) {
+    if (line.startsWith('rename from ')) {
+      section.renameFrom = stripPathPrefix(line.slice('rename from '.length));
+    } else if (line.startsWith('rename to ')) {
+      section.renameTo = stripPathPrefix(line.slice('rename to '.length));
+    }
+  }
 }
 
 /**
@@ -236,47 +298,61 @@ function splitLines(text: string): string[] {
 }
 
 /**
- * The path a `diff --git` line names, taken from its right-hand side.
+ * The hunks of a file's body.
  *
- * The line reads `diff --git a/old b/new`, and the two paths are the same
- * file except for a rename, so the right-hand side is the one that survives.
- * Git quotes a path that holds a space or a non-ASCII character, so the
- * right-hand side is read as a quoted path when it is one.
+ * A hunk header opens a hunk, and the hunk runs until the next header. The
+ * line that says a file ends without a newline belongs to its hunk, and is
+ * not content: it says something about the file rather than changing it.
  */
-function pathOfGitHeader(line: string): string {
-  const rest = line.slice('diff --git '.length);
-  const first = readGitPath(rest);
-  if (first === undefined) return '';
+function readHunks(body: string[]): Hunk[] {
+  const hunks: Hunk[] = [];
+  let current: Hunk | undefined;
 
-  const second = readGitPath(rest.slice(first.length + 1));
-  return stripPathPrefix(second ?? '');
+  for (const line of body) {
+    if (HUNK_HEADER.test(line)) {
+      current = { header: line, content: [] };
+      hunks.push(current);
+      continue;
+    }
+    if (current === undefined) continue;
+    if (NO_NEWLINE.test(line)) continue;
+    current.content.push(line);
+  }
+
+  return hunks;
 }
 
 /**
- * One path of a `diff --git` line, as it was written — quoted or bare.
+ * Keeps at most `budget` content lines of a file's hunks.
  *
- * A bare path holds no space, because git quotes a path that does. A quoted
- * path ends at its closing quote, and a backslash inside it escapes the
- * character that follows.
+ * A hunk is kept whole or not at all. A hunk whose content was cut would
+ * carry a header that names a range the lines below it no longer cover, and
+ * a range that lies is worse than no range: the header is dropped with the
+ * content that was cut.
  */
-function readGitPath(text: string): string | undefined {
-  if (!text.startsWith('"')) {
-    const space = text.indexOf(' ');
-    return space === -1 ? text : text.slice(0, space);
-  }
+function truncateHunks(
+  hunks: Hunk[],
+  budget: number,
+): { lines: string[]; keptLines: number; elidedLines: number } {
+  const lines: string[] = [];
+  let keptLines = 0;
+  let removed = 0;
 
-  let index = 1;
-  while (index < text.length) {
-    const character = text[index];
-    if (character === '\\') {
-      index += 2;
+  for (const hunk of hunks) {
+    const room = budget - keptLines;
+    if (hunk.content.length <= room) {
+      lines.push(hunk.header, ...hunk.content);
+      keptLines += hunk.content.length;
       continue;
     }
-    if (character === '"') return text.slice(0, index + 1);
-    index += 1;
+
+    // The hunk is cut: its header goes with the content that is lost.
+    lines.push(...hunk.content.slice(0, room));
+    keptLines += room;
+    removed += 1 + (hunk.content.length - room);
   }
 
-  return undefined;
+  return { lines, keptLines, elidedLines: removed };
 }
 
 /**
@@ -305,51 +381,141 @@ function pathOfFileMarker(header: string[]): string | undefined {
 }
 
 /**
- * Removes the `a/` or `b/` prefix git writes, and the quotes it writes
- * around a path that holds a space or a non-ASCII character.
+ * The path a `diff --git` line names, taken from its right-hand side.
+ *
+ * The line reads `diff --git a/old b/new`, and the two paths are the same
+ * file except for a rename, so the right-hand side is the one that survives.
+ *
+ * Git does not quote a path that holds a space — it writes it as it is, and
+ * the two paths of the line are then only told apart by the fact that they
+ * are the same path twice. A path that holds a character outside ASCII is
+ * quoted, with the bytes written as octal escapes.
  */
-function stripPathPrefix(raw: string): string {
-  let path = raw.trim();
-  if (path === '/dev/null') return '';
-  if (path.startsWith('"') && path.endsWith('"')) {
-    path = path
-      .slice(1, -1)
-      .replace(/\\"/g, '"')
-      .replace(/\\t/g, '\t')
-      .replace(/\\n/g, '\n')
-      .replace(/\\\\/g, '\\');
+function pathOfGitHeader(line: string): string {
+  const rest = line.slice('diff --git '.length);
+  if (rest === '') return '';
+
+  if (rest.startsWith('"')) {
+    const first = readQuotedPath(rest);
+    if (first === undefined) return '';
+    const after = rest.slice(first.length).replace(/^\s+/, '');
+    const second = readQuotedPath(after) ?? readBarePath(after);
+    return stripPathPrefix(second ?? '');
   }
-  if (path.startsWith('a/') || path.startsWith('b/')) path = path.slice(2);
-  return path;
+
+  const separator = findPathSeparator(rest);
+  if (separator === undefined) return '';
+  return stripPathPrefix(rest.slice(separator + 3));
 }
 
 /**
- * Keeps at most `budget` content lines of a file's hunks.
+ * Where the two paths of a `diff --git` line meet.
  *
- * The hunk headers are kept while their content is kept: a header whose
- * content was removed describes a range that is no longer there, and would
- * only mislead.
+ * The two paths are the same file unless the change is a rename, and a path
+ * that holds a space makes the meeting point ambiguous. The separator that
+ * leaves the same path on both sides is therefore preferred; a rename, whose
+ * two paths differ, falls back to the first separator.
  */
-function truncateBody(
-  body: string[],
-  budget: number,
-): { lines: string[]; keptLines: number; elidedLines: number } {
-  const lines: string[] = [];
-  let keptLines = 0;
-  let index = 0;
-
-  for (; index < body.length; index += 1) {
-    const line = body[index];
-    if (line === undefined) break;
-    if (HUNK_HEADER.test(line)) {
-      if (keptLines >= budget) break;
-      lines.push(line);
-      continue;
-    }
-    if (keptLines >= budget) break;
-    lines.push(line);
-    keptLines += 1;
+function findPathSeparator(rest: string): number | undefined {
+  let index = rest.indexOf(' b/');
+  while (index !== -1) {
+    const left = rest.slice(0, index);
+    const right = rest.slice(index + 3);
+    if (left.startsWith('a/') && left.slice(2) === right) return index;
+    index = rest.indexOf(' b/', index + 1);
   }
 
-  return { lines, keptLines, elidedLines: body.length - index };
+  const first = rest.indexOf(' b/');
+  return first === -1 ? undefined : first;
+}
+
+/** A quoted path of a `diff --git` line, as it was written, with its quotes. */
+function readQuotedPath(text: string): string | undefined {
+  if (!text.startsWith('"')) return undefined;
+
+  let index = 1;
+  while (index < text.length) {
+    const character = text[index];
+    if (character === '\\') {
+      index += 2;
+      continue;
+    }
+    if (character === '"') return text.slice(0, index + 1);
+    index += 1;
+  }
+
+  return undefined;
+}
+
+/** A path of a `diff --git` line that was not quoted. */
+function readBarePath(text: string): string {
+  const space = text.indexOf(' ');
+  return space === -1 ? text : text.slice(0, space);
+}
+
+/**
+ * Removes the `a/` or `b/` prefix git writes, and reads the escapes of a path
+ * git quoted.
+ *
+ * Git quotes a path that holds a character outside ASCII and writes the
+ * bytes of that path as octal escapes, so `"a/caf\303\251.txt"` names
+ * `café.txt` and not the eight characters it is written with.
+ */
+function stripPathPrefix(raw: string): string {
+  const path = decodeGitPath(raw.trim());
+  if (path === '/dev/null') return '';
+  if (path.startsWith('a/') || path.startsWith('b/')) return path.slice(2);
+  return path;
+}
+
+/** The bytes of the escapes git writes inside a quoted path. */
+const GIT_ESCAPES: Record<string, number> = {
+  n: 10,
+  t: 9,
+  r: 13,
+  '"': 34,
+  '\\': 92,
+};
+
+/**
+ * Reads the escapes of a quoted path and returns the path it names.
+ *
+ * A path that was not quoted is returned as it is. The bytes are gathered
+ * first and decoded afterwards, because the escapes name bytes and not
+ * characters.
+ */
+function decodeGitPath(raw: string): string {
+  if (!raw.startsWith('"') || !raw.endsWith('"') || raw.length < 2) return raw;
+
+  const inner = raw.slice(1, -1);
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+
+  let index = 0;
+  while (index < inner.length) {
+    const character = inner[index];
+    if (character !== '\\') {
+      for (const byte of encoder.encode(character)) bytes.push(byte);
+      index += 1;
+      continue;
+    }
+
+    const escape = inner[index + 1] ?? '';
+    const octal = inner.slice(index + 1, index + 4);
+    if (/^[0-7]{3}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8));
+      index += 4;
+      continue;
+    }
+
+    const code = GIT_ESCAPES[escape];
+    if (code !== undefined) {
+      bytes.push(code);
+    } else {
+      for (const byte of encoder.encode(escape)) bytes.push(byte);
+    }
+    index += 2;
+  }
+
+  return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
 }
