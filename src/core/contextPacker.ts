@@ -7,10 +7,14 @@
  *
  * - **Tier 1 — every file, weighted.** Every changed file that carries diff
  *   content stays in the text. The budget is shared out between them in
- *   proportion to how risky they are, and a file is never cut short while a
- *   file that ranks above it holds more characters. A file that only the
- *   diffstat knows about has no content to keep, and the packer says so
- *   rather than letting it pass for a file that is in the text.
+ *   proportion to how risky they are, and where two files are both
+ *   shortened, the one that ranks higher holds at least as many characters
+ *   as the one below it. Two cases are left as they are: a file that is
+ *   whole keeps all of its content, and a file whose first line is longer
+ *   than everything the file above it holds cannot be shortened without
+ *   losing that line. A file that only the diffstat knows about has no
+ *   content to keep, and the packer says so rather than letting it pass for
+ *   a file that is in the text.
  * - **Tier 2 — the diffstat and the riskiest files.** The whole diffstat is
  *   kept, so every changed file is still accounted for, and the content of
  *   the riskiest files is kept. The rest is named by a marker.
@@ -25,6 +29,10 @@
  *   listed in the diffstat and their content is not here,
  * - `[COMPACTED: N other files not listed]` — those files are not even in
  *   the diffstat, so nothing in the text stands for them.
+ *
+ * A budget too small for even the count of a marker leaves `[COMPACTED]`
+ * alone in the text: the marker says that something is missing without
+ * claiming a number the budget cannot pay for.
  *
  * The budget is a hard ceiling: the packed text never exceeds it, at any
  * size, and when it cannot fit the text says what is missing rather than
@@ -47,14 +55,18 @@ import type { DiffstatEntry, RankedFile } from './riskRank';
  */
 export const CHAR_PER_TOKEN = 3;
 
-/** The token budget of one model call, as the execution rules ask for. */
+/**
+ * The token budget of one model call, as the execution rules ask for.
+ *
+ * The budget belongs to the whole call, not to the diff alone: the Jira and
+ * Confluence text, the prompt around it and the answer all come out of it. A
+ * caller that packs a diff next to sliced external context passes what is
+ * left of the budget rather than this number.
+ */
 export const DEFAULT_TOKEN_BUDGET = 2000;
 
 /** The most files whose content Tier 2 keeps. */
 export const MAX_TIER_2_FILES = 5;
-
-/** The most passes the repair of the risk order may take. */
-const MAX_REPAIR_PASSES = 8;
 
 /** One changed file and the diff lines of it. */
 export interface PackerFile {
@@ -547,7 +559,10 @@ function correctOrder(
  * @param granted how many characters each file may use, changed in place
  */
 function repairOrder(entries: Entry[], granted: Map<string, number>): void {
-  for (let pass = 0; pass < MAX_REPAIR_PASSES; pass += 1) {
+  // A cap can leave the file below the capped one too long, so the repair
+  // moves down the files one step per pass. A chain of files therefore needs
+  // as many passes as there are files before it settles.
+  for (let pass = 0; pass <= entries.length; pass += 1) {
     let changed = false;
 
     for (let index = 1; index < entries.length; index += 1) {
@@ -564,11 +579,13 @@ function repairOrder(entries: Entry[], granted: Map<string, number>): void {
       if (belowChars <= aboveChars) continue;
 
       // The file below gives up what it holds above the file above it, but
-      // it keeps its first line.
-      const belowAllowance = granted.get(below.path) ?? 0;
-      const capped = Math.min(belowAllowance, aboveChars);
-      if (capped <= 0) continue;
-      granted.set(below.path, capped);
+      // it keeps its first line: a file with no line at all is a file the
+      // text does not cover, and that is Tier 2's job, not Tier 1's.
+      const firstLine = below.lines[0];
+      const floor = firstLine === undefined ? 0 : firstLine.length + 1;
+      if (aboveChars < floor) continue;
+
+      granted.set(below.path, aboveChars);
       changed = true;
     }
 
@@ -722,7 +739,7 @@ function packTierOne(
   const parts: string[] = [];
   if (elidedFiles.length > 0) {
     parts.push(
-      `${elidedFiles.length} of the changed files were shortened to fit the ${budget}-token budget; no file holds more characters than the file above it.`,
+      `${elidedFiles.length} of the changed files ${elidedFiles.length === 1 ? 'was' : 'were'} shortened to fit the ${budget}-token budget.`,
     );
   }
   if (compacted.length > 0) {
