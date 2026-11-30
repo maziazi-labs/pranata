@@ -6,7 +6,7 @@ Instructions for AI coding agents working in **Pranata** (*PR Context Engineerin
 
 ## What this project is
 
-**Pranata** is an Atlassian Forge app for Codegeist 2026 (*Apps for Software Teams*) that evaluates pull requests against Jira, Confluence, and Bitbucket context. It consists of four modules in a closed loop:
+**Pranata** is an Atlassian Forge app for Codegeist 2026 (*Apps for Software Teams*; bonus categories: *Best Agents*, *Atlassian MCP*, *Teamwork Graph*, *Marketplace*) that evaluates pull requests against Jira, Confluence, and Bitbucket context. Atlassian Forge is the native serverless foundation (`Runs on Atlassian`, zero external egress), hosting the backend runtime, merge gate, storage (`@forge/kvs` + `@forge/sql`), Bitbucket/Jira UI surfaces, and hybrid AI (`@forge/llm` + `rovo:agent` + `rovo:mcp`).
 
 - **Check**: developer self-check (acceptance criteria, test evidence, mixed intent) + blocking `bitbucket:mergeCheck`
 - **Decide**: reviewer risk-ordered reading guide, requirement-drift detection, and two-click Lead actions (*Approve & split the rest* / *Send back with fix plan*)
