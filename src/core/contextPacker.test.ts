@@ -28,6 +28,7 @@ function makeFile(path: string, lines: number): PackerFile {
 function diffstatFor(files: PackerFile[]): DiffstatEntry[] {
   return files.map((file) => ({
     path: file.path,
+    status: 'modified',
     linesAdded: file.lines.filter((line) => line.startsWith('+')).length,
     linesRemoved: file.lines.filter((line) => line.startsWith('-')).length,
   }));
@@ -280,9 +281,9 @@ describe('packContext — a pull request that does not fit', () => {
       { path: 'src/huge.ts', lines: Array.from({ length: 100 }, () => `+${'h'.repeat(100)}`) },
       { path: 'src/zero.ts', lines: ['+tiny'] },
     ];
-    const diffstat = [
-      { path: 'src/huge.ts', linesAdded: 100, linesRemoved: 0 },
-      { path: 'src/zero.ts', linesAdded: 0, linesRemoved: 0 },
+    const diffstat: DiffstatEntry[] = [
+      { path: 'src/huge.ts', status: 'modified', linesAdded: 100, linesRemoved: 0 },
+      { path: 'src/zero.ts', status: 'modified', linesAdded: 0, linesRemoved: 0 },
     ];
     const ranked = rankedFor(files);
 
@@ -294,9 +295,9 @@ describe('packContext — a pull request that does not fit', () => {
 
   it('says that a file only the diffstat knows about is not in the text', () => {
     const files = [makeFile('src/a.ts', 5)];
-    const diffstat = [
+    const diffstat: DiffstatEntry[] = [
       ...diffstatFor(files),
-      { path: 'src/only-stat.ts', linesAdded: 3, linesRemoved: 1 },
+      { path: 'src/only-stat.ts', status: 'modified', linesAdded: 3, linesRemoved: 1 },
     ];
 
     const packed = packContext({ files, diffstat, ranked: rankedFor(files) , budget: DEFAULT_TOKEN_BUDGET });
@@ -313,9 +314,9 @@ describe('packContext — a pull request that does not fit', () => {
       { path: 'src/a.ts', lines: ['+one'] },
       { path: 'src/a.ts', lines: ['+two'] },
     ];
-    const diffstat = [
-      { path: 'src/a.ts', linesAdded: 1, linesRemoved: 0 },
-      { path: 'src/a.ts', linesAdded: 1, linesRemoved: 0 },
+    const diffstat: DiffstatEntry[] = [
+      { path: 'src/a.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
+      { path: 'src/a.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
     ];
 
     const packed = packContext({ files, diffstat, ranked: rankedFor(files) , budget: DEFAULT_TOKEN_BUDGET });

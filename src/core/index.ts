@@ -30,15 +30,61 @@ export type {
   SlicedContext,
   SlicedSection,
 } from './contextSlice';
-export { PULL_REQUEST_STATUSES } from './types';
-export type { CheckOutcome, CoreFinding, ModuleName, PullRequestStatus } from './types';
+export {
+  CHANGED_FILE_KINDS,
+  CHANGED_FILE_STATUSES,
+  CHECK_OUTCOMES,
+  DEGRADED_STATUSES,
+  HEURISTIC_OUTCOMES,
+  PULL_REQUEST_STATUSES,
+} from './types';
+export type {
+  ChangedFile,
+  ChangedFileKind,
+  ChangedFileStatus,
+  CheckFinding,
+  CheckOutcome,
+  CheckResult,
+  CheckVerdict,
+  Contribution,
+  CoreFinding,
+  Degradation,
+  DegradedStatus,
+  HeuristicFinding,
+  HeuristicOutcome,
+  HeuristicResult,
+  ModuleName,
+  PrRef,
+  PullRequestStatus,
+} from './types';
+export {
+  effectiveCheckOutcome,
+  effectiveHeuristicOutcome,
+  verdictBlocks,
+  verdictDegradations,
+  verdictFindings,
+  verdictOutcome,
+} from './checkVerdict';
+export { degradationOf, toCheckResult, toHeuristicResult } from './checkResults';
+export {
+  isChangedFile,
+  isCheckFinding,
+  isCheckOutcome,
+  isCheckResult,
+  isCheckVerdict,
+  isDegradation,
+  isHeuristicFinding,
+  isHeuristicOutcome,
+  isHeuristicResult,
+  isPrRef,
+  toChangedFileStatus,
+} from './guards';
 export {
   classifyChangedFile,
   corresponds,
   evaluateTestEvidence,
 } from './testEvidence';
 export type {
-  ChangedFileKind,
   TestEvidenceFinding,
   TestEvidenceFindingKind,
   TestEvidenceInput,

@@ -53,7 +53,7 @@
  */
 
 import { classifyChangedFile } from './testEvidence';
-import type { CoreFinding } from './types';
+import type { CoreFinding, HeuristicOutcome } from './types';
 
 /** The kinds of finding this module produces. */
 export type MixedIntentFindingKind =
@@ -61,17 +61,26 @@ export type MixedIntentFindingKind =
   | 'cross-module-spread'
   | 'intent-unknown';
 
-/** One thing this module found. */
-export type MixedIntentFinding = CoreFinding<MixedIntentFindingKind>;
+/**
+ * One thing this module found.
+ *
+ * The `blocking` flag is narrowed to `false` in the type, not only in the
+ * code that writes it: a heuristic flags, and a flag never stops a merge.
+ */
+export type MixedIntentFinding = CoreFinding<MixedIntentFindingKind> & { blocking: false };
 
 /**
  * What this module concluded about a pull request.
  *
  * The wording differs from the deterministic checks on purpose: a heuristic
  * has no business saying `fail`, because `fail` elsewhere means "this may
- * stop a merge".
+ * stop a merge". The vocabulary itself lives in `types.ts`, next to the
+ * other outcome words, and is re-exported here so that the callers of this
+ * module keep their import path.
  */
-export type MixedIntentOutcome = 'clean' | 'flagged' | 'unknown';
+export type MixedIntentOutcome = HeuristicOutcome;
+
+export type { HeuristicOutcome } from './types';
 
 /** What this module needs to know about a pull request. */
 export interface MixedIntentInput {

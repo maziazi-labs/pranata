@@ -14,7 +14,7 @@ const NOW = '2026-11-30T12:00:00.000Z';
 
 /** Builds a diffstat entry. */
 function entry(path: string, linesAdded: number, linesRemoved = 0): DiffstatEntry {
-  return { path, linesAdded, linesRemoved };
+  return { path, status: 'modified', linesAdded, linesRemoved };
 }
 
 /** Builds a bug history entry. */
