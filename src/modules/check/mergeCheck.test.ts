@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mergeCheck, targetOf } from './mergeCheck';
+import { mergeCheck, reasonOfUnknown, targetOf } from './mergeCheck';
+import { REASON_MERGE_BLOCKED, REASON_MERGE_CLEARED } from './reasons';
 import { prStateKey } from '../../data/kvsStore';
+import type { MergeGateRead } from '../../core/mergeGate';
 import type { PrState } from '../../data/kvsStore';
 import type * as KvsStore from '../../data/kvsStore';
 
@@ -227,6 +229,7 @@ describe('the merge check', () => {
     expect(result.success).toBe(false);
     expect(result.message).toContain('A thing to fix.');
     expect(result.message).not.toContain('  A thing to fix.');
+    expect(result.message).not.toContain('A thing to fix.  ');
   });
 
   it('lets a merge through when nothing is stored for the pull request', async () => {
@@ -256,11 +259,31 @@ describe('the merge check', () => {
   });
 
   it('lets a merge through when the payload names no pull request', async () => {
-    for (const payload of [null, undefined, {}, { repository: {} }, { pullrequest: { id: 7 } }]) {
+    for (const payload of [
+      null,
+      undefined,
+      {},
+      { repository: {} },
+      { pullrequest: { id: 7 } },
+      { repository: null, pullrequest: { id: 7 } },
+      { repository: { uuid: REPO_UUID }, pullrequest: null },
+      { repository: REPO_UUID, pullrequest: { id: 7 } },
+    ]) {
       const result = await mergeCheck(payload);
 
       expect(result.success).toBe(true);
       expect(result.message).toContain('could not tell which pull request');
+    }
+  });
+
+  it('reads nothing at all when the payload names no pull request', async () => {
+    // A payload the gate cannot read is a payload that names no key: the
+    // merge path must not touch the store on the way to saying that.
+    for (const payload of [null, {}, { repository: null, pullrequest: { id: 7 } }]) {
+      await mergeCheck(payload);
+
+      expect(fake.counters.reads).toBe(0);
+      expect(fake.counters.writes).toBe(0);
     }
   });
 
@@ -290,7 +313,11 @@ describe('the merge check', () => {
   });
 
   it('lets a merge through when the payload names no repository', async () => {
-    for (const uuid of ['{}', '{   }', '{', '}', '   ']) {
+    // A repository that carries nothing but braces and spaces is not a
+    // repository: the braces are taken off once, and what is left names no
+    // pull request — so the gate reads no key and says that it could not
+    // tell which pull request it was about.
+    for (const uuid of ['{}', '{   }', '{', '}', '   ', '', '{{}}']) {
       const result = await mergeCheck({
         repository: { uuid },
         pullrequest: { id: 7 },
@@ -298,6 +325,7 @@ describe('the merge check', () => {
 
       expect(result.success).toBe(true);
       expect(result.message).toContain('could not tell which pull request');
+      expect(fake.counters.reads).toBe(0);
     }
   });
 
@@ -363,7 +391,12 @@ describe('the merge check', () => {
   it('lets a merge through when what was thrown is not an error', async () => {
     // The log says what was thrown, and it must say something even when
     // what was thrown is a string or a number.
-    for (const fallsWith of ['string', 'other'] as const) {
+    const said: [typeof storeModule.fallsWith, string][] = [
+      ['string', 'the store fell over in a string'],
+      ['other', 'the failure was not a message'],
+    ];
+
+    for (const [fallsWith, expected] of said) {
       storeModule.falls = true;
       storeModule.fallsWith = fallsWith;
       const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -374,6 +407,7 @@ describe('the merge check', () => {
         expect(result.success).toBe(true);
         expect(result.message).toContain('could not read what it remembers');
         expect(warnings).toHaveBeenCalled();
+        expect(String(warnings.mock.calls[0]?.[0])).toContain(expected);
       } finally {
         warnings.mockRestore();
       }
@@ -435,6 +469,29 @@ describe('the payload of the merge check', () => {
     });
 
     expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 42 });
+  });
+});
+
+describe('the sentences of the gate', () => {
+  it('says what a hold says, when it is asked about a hold', () => {
+    // The gate decides before it comes to these sentences, so a hold and a
+    // clearance never reach them on their own. They are asked here, so that
+    // the arms of the switch are held rather than read.
+    expect(reasonOfUnknown({ kind: 'state', status: 'NEEDS_FIX', failures: [] })).toBe(REASON_MERGE_BLOCKED);
+  });
+
+  it('says what a clearance says, when it is asked about a clearance', () => {
+    expect(reasonOfUnknown({ kind: 'state', status: 'READY_FOR_LEAD', failures: [] })).toBe(REASON_MERGE_CLEARED);
+  });
+
+  it('refuses a status it does not know', () => {
+    const read = {
+      kind: 'state',
+      status: 'A_STATUS_THAT_DOES_NOT_EXIST',
+      failures: [],
+    } as unknown as MergeGateRead;
+
+    expect(() => reasonOfUnknown(read)).toThrow('does not know the status');
   });
 });
 

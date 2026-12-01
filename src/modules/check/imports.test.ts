@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -69,20 +70,34 @@ function entryOfModule(moduleKey: string): string {
  * The walk is not only about the platform packages: it also collects the
  * packages outside them, so that a module which could reach the network on
  * its own is named rather than passed over.
+ *
+ * A module whose name is **computed** — `import(specifier)` — cannot be
+ * followed, so the walk refuses to guess: it throws, because a walk that
+ * passed over what it could not read would be a pass that proves nothing.
  */
 function reachablePackages(file: string): { forge: Set<string>; outside: Set<string>; files: string[] } {
   const visited = new Set<string>();
   const forge = new Set<string>();
   const outside = new Set<string>();
   // Static, bare, dynamic and CommonJS forms alike, with or without a space
-  // before the specifier (`from'@forge/sql'` is an import too), in single
-  // quotes, double quotes or backticks.
-  const IMPORT = /(?:\bfrom\s*|\bimport\s*|\bimport\(\s*|\brequire\(\s*)[`'"]([^`'"]+)[`'"]/g;
+  // before the specifier (`from'@forge/sql'` is an import too), and with or
+  // without a space before the parenthesis (`import ('@forge/sql')`), in
+  // single quotes, double quotes or backticks.
+  const IMPORT = /(?:\bfrom\s*|\bimport\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)[`'"]([^`'"]+)[`'"]/g;
+  // The dynamic forms on their own, so that the argument can be looked at.
+  const DYNAMIC = /\b(?:import|require)\s*\(\s*([^)]*)\)/g;
 
   const visit = (current: string): void => {
     if (visited.has(current)) return;
     visited.add(current);
     const source = readFileSync(current, 'utf8');
+    for (const match of source.matchAll(DYNAMIC)) {
+      const argument = (match[1] ?? '').trim();
+      if (argument.startsWith('`') || argument.startsWith("'") || argument.startsWith('"')) continue;
+      throw new Error(
+        `${path.relative(APP, current)} loads a module whose name is computed, which the walk cannot follow`,
+      );
+    }
     for (const match of source.matchAll(IMPORT)) {
       const specifier = match[1];
       if (specifier === undefined) continue;
@@ -111,6 +126,19 @@ function reachablePackages(file: string): { forge: Set<string>; outside: Set<str
 }
 
 /**
+ * Whether a file makes a call to the network of its own.
+ *
+ * A `fetch(` is not an import, so the walk cannot see it: every file the
+ * handler reaches is read and looked for one.
+ *
+ * @param file the file to look at
+ * @returns whether the file calls `fetch`
+ */
+function fetchesIn(file: string): boolean {
+  return /\bfetch\s*\(/.test(readFileSync(file, 'utf8'));
+}
+
+/**
  * The packages outside the platform that the merge path may reach.
  *
  * An **allowlist**, not a denylist: `node:crypto` is the one, because the
@@ -132,16 +160,67 @@ describe('what the merge gate may import', () => {
   });
 
   it('lets the merge check make no call to the network of its own', () => {
-    // A `fetch(` is not an import, so the walk cannot see it: every file the
-    // handler reaches is read and looked for one.
     const { files } = reachablePackages(entryOfModule('pranata-merge-check'));
 
     for (const file of files) {
-      expect(readFileSync(file, 'utf8'), `${file} may not fetch`).not.toMatch(/\bfetch\s*\(/);
+      expect(fetchesIn(file), `${file} may not fetch`).toBe(false);
     }
   });
 
   it('reads the manifest, so a module that is not bound is an error rather than a pass', () => {
     expect(() => entryOfModule('pranata-not-a-module')).toThrow('is not in the manifest');
+  });
+});
+
+describe('the walk itself', () => {
+  /** A file written for one test, and taken away again after it. */
+  function withFile(content: string, body: (file: string) => void): void {
+    const directory = mkdtempSync(path.join(tmpdir(), 'pranata-imports-'));
+    const file = path.join(directory, 'sample.ts');
+    writeFileSync(file, content, 'utf8');
+
+    try {
+      body(file);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('sees a call to the network in a file', () => {
+    withFile('const answer = await fetch("https://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('sees a call to the network written with a space', () => {
+    withFile('const answer = await fetch ("https://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('sees a module whose name is computed, and refuses to follow it', () => {
+    // The walk cannot know what a computed name holds, so a file that has
+    // one is an error rather than a pass.
+    withFile('const client = await import(specifier);\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('sees a module loaded with a space before the parenthesis', () => {
+    withFile('const client = await import ("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module loaded with a literal name', () => {
+    withFile('const client = await import("@forge/llm");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/llm']));
+    });
+  });
+
+  it('refuses an import that names no file', () => {
+    withFile('import { thing } from "./no-such-file";\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('resolves to no file');
+    });
   });
 });

@@ -148,8 +148,13 @@ export function targetOf(event: unknown): MergeCheckTarget | null {
   // The braces are taken off once, here at the boundary. A repository that
   // is nothing but braces is not a repository: it would read a key that no
   // pull request can own, and the answer would be a miss dressed up as one.
+  //
+  // The braces are stripped **once**, so a repository that arrived wrapped
+  // twice keeps one pair — a repository that carries nothing but braces and
+  // spaces is the one case that cannot be read, and it is refused here
+  // rather than turned into a key that names no pull request.
   const repoUuid = unwrapUuid(uuid);
-  if (repoUuid.trim().length === 0) {
+  if (repoUuid.replace(/[{}]/g, '').trim().length === 0) {
     return null;
   }
 
@@ -240,10 +245,15 @@ function messageOf(read: MergeGateRead, decision: MergeGateDecision): string {
  * sentence here is a compile error, and the gate says that it could not read
  * what it remembers rather than saying something untrue about the check.
  *
+ * The function is exported so that the arms the gate never reaches on its
+ * own — the two statuses it decides about before it comes here, and the arm
+ * that proves the switch is total — are held by a test rather than by a
+ * reading of the code.
+ *
  * @param read what the gate read
  * @returns the sentence a person reads
  */
-function reasonOfUnknown(read: MergeGateRead): string {
+export function reasonOfUnknown(read: MergeGateRead): string {
   if (read.kind === 'missing') {
     return REASON_MERGE_NOT_CHECKED;
   }
