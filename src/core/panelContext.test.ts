@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+
+import { readPanelContextTarget, readPanelPayloadTarget } from './panelContext';
+
+/**
+ * Reading the pull request a panel is about.
+ *
+ * The context of the platform was measured on the development site on
+ * 2026-12-01: it carries the number of the pull request and the UUID of
+ * the repository **wrapped in braces**. The rules here are pure functions,
+ * so they are held without a tunnel and without a dev site.
+ */
+
+/** The repository, as the platform spells it. */
+const BRACED = '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}';
+
+/** The repository, as the store spells it. */
+const BARE = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
+
+/** The context of a pull request panel, as the platform delivered it. */
+function context(prId: unknown = 7, uuid: unknown = BRACED): unknown {
+  return {
+    extension: {
+      pullRequest: { id: prId },
+      repository: { uuid },
+    },
+    accountId: 'account-id-of-the-person-looking',
+    workspaceId: '{11111111-2222-4333-8444-555555555555}',
+    location: 'bitbucket.org',
+  };
+}
+
+describe('the context of a panel', () => {
+  it('names the pull request and takes the braces off the repository', () => {
+    expect(readPanelContextTarget(context())).toEqual({ repoUuid: BARE, prId: 7 });
+  });
+
+  it('takes the braces off only once', () => {
+    // The braces are a wrapper of the platform's, not a part of the
+    // repository: a repository that carries two of them is not a repository
+    // the store knows either, and it is refused rather than guessed at.
+    expect(readPanelContextTarget(context(7, `{{${BARE}}}`))).toBeNull();
+  });
+
+  it('reads the pull request under its own name when there is no extension', () => {
+    expect(
+      readPanelContextTarget({ pullRequest: { id: '12' }, repository: { uuid: BARE } }),
+    ).toEqual({ repoUuid: BARE, prId: 12 });
+  });
+
+  it('names nothing when the context names no pull request', () => {
+    expect(readPanelContextTarget(context())).not.toBeNull();
+    expect(readPanelContextTarget({ extension: { repository: { uuid: BRACED } } })).toBeNull();
+    expect(readPanelContextTarget({ extension: { pullRequest: { id: 7 } } })).toBeNull();
+  });
+
+  it('refuses a number that is not a pull request number', () => {
+    expect(readPanelContextTarget(context(0))).toBeNull();
+    expect(readPanelContextTarget(context(-1))).toBeNull();
+    expect(readPanelContextTarget(context(1.5))).toBeNull();
+    expect(readPanelContextTarget(context('seven'))).toBeNull();
+  });
+
+  it('refuses a repository that is nothing but braces and spaces', () => {
+    expect(readPanelContextTarget(context(7, '{  }'))).toBeNull();
+    expect(readPanelContextTarget(context(7, '{}'))).toBeNull();
+    expect(readPanelContextTarget(context(7, ''))).toBeNull();
+  });
+
+  it('names nothing when the context is not an object at all', () => {
+    expect(readPanelContextTarget(null)).toBeNull();
+    expect(readPanelContextTarget(undefined)).toBeNull();
+    expect(readPanelContextTarget('the context')).toBeNull();
+    expect(readPanelContextTarget([{ extension: {} }])).toBeNull();
+  });
+});
+
+describe('the payload of a panel', () => {
+  it('names the pull request the page sent', () => {
+    expect(readPanelPayloadTarget({ repositoryUuid: BRACED, prId: 7 })).toEqual({
+      repoUuid: BARE,
+      prId: 7,
+    });
+  });
+
+  it('reads a number that came as a string', () => {
+    expect(readPanelPayloadTarget({ repositoryUuid: BARE, prId: '7' })).toEqual({
+      repoUuid: BARE,
+      prId: 7,
+    });
+  });
+
+  it('ignores the name of the action that was pressed', () => {
+    // The marker is what tells the write path that a person asked. It does
+    // not name the pull request, and a payload that names the action and no
+    // pull request still names nothing.
+    expect(
+      readPanelPayloadTarget({ repositoryUuid: BARE, prId: 7, panelAction: 'runCheck' }),
+    ).toEqual({ repoUuid: BARE, prId: 7 });
+    expect(readPanelPayloadTarget({ panelAction: 'runCheck' })).toBeNull();
+  });
+
+  it('names nothing when the payload names no pull request', () => {
+    expect(readPanelPayloadTarget({ prId: 7 })).toBeNull();
+    expect(readPanelPayloadTarget({ repositoryUuid: BRACED })).toBeNull();
+    expect(readPanelPayloadTarget({ repositoryUuid: BRACED, prId: 0 })).toBeNull();
+    expect(readPanelPayloadTarget(null)).toBeNull();
+  });
+});

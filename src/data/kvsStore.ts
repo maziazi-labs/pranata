@@ -389,8 +389,27 @@ export interface ActionScope {
   readonly kind: 'action';
 }
 
+/**
+ * Proof that a write comes from a person who pressed a button in the panel.
+ *
+ * A panel that renders is not a person asking: it is the app showing
+ * something. A button in the panel **is** a person asking, and it is asked
+ * for in the app's own words — the request names the action that was
+ * pressed. The platform's own action markers keep their meaning, because
+ * they say that the platform ran an action and not that the app's own page
+ * asked for something.
+ *
+ * The platform cannot tell a render from a press: both are the same kind of
+ * request to a resolver. What tells them apart is the **path** — the panel
+ * reads through one definition and writes through another, and only the
+ * write path ever asks for a scope.
+ */
+export interface PressScope {
+  readonly kind: 'press';
+}
+
 /** A scope that lets a write happen. */
-export type WriteScope = EventScope | ActionScope;
+export type WriteScope = EventScope | ActionScope | PressScope;
 
 /**
  * The scopes this module has handed out.
@@ -430,7 +449,8 @@ export function eventScope(payload: unknown): EventScope {
  *
  * The app writes the payload of its own panel, so it can keep these names
  * out of it: a panel that carried one of them would be taken for a person
- * asking.
+ * asking. A button in the app's own panel asks in its own words instead —
+ * see {@link pressScope}.
  */
 export function actionScope(request: unknown): ActionScope {
   const marker = actionMarkerOf(request);
@@ -445,6 +465,52 @@ export function actionScope(request: unknown): ActionScope {
   return scope;
 }
 
+/**
+ * Take a press scope for the request of a button somebody pressed.
+ *
+ * The request has to name the action that was pressed: a request that names
+ * none is refused, and a panel that renders never asks for a scope at all.
+ *
+ * @param request the request the platform delivered
+ * @returns the scope, when the request names a pressed action
+ */
+export function pressScope(request: unknown): PressScope {
+  if (pressMarkerOf(request) === null) {
+    throw new KvsStoreError(
+      'This screen can only read — only a person asking may write.',
+      'not-a-pressed-action',
+    );
+  }
+  const scope: PressScope = { kind: 'press' };
+  issuedScopes.add(scope);
+  return scope;
+}
+
+/**
+ * The field of a request that names the action a person pressed.
+ *
+ * It is the app's own name and not the platform's: the platform's markers
+ * say that the platform ran an action, and this one says that the app's own
+ * page was asked to do something.
+ */
+const PRESS_MARKER_FIELD = 'panelAction';
+
+/** The name of the action that was pressed, when the request names one. */
+function pressMarkerOf(request: unknown): string | null {
+  if (typeof request !== 'object' || request === null) {
+    return null;
+  }
+  const payload = (request as { payload?: unknown }).payload;
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>)[PRESS_MARKER_FIELD];
+  if (typeof value !== 'string' || value.length === 0) {
+    return null;
+  }
+  return value;
+}
+
 /** What went wrong, in a shape a caller can branch on. */
 export type KvsStoreErrorCode =
   /** A write without a scope at all: a render path may only read. */
@@ -453,6 +519,8 @@ export type KvsStoreErrorCode =
   | 'not-a-pull-request-event'
   /** The request did not name an action that was pressed. */
   | 'not-an-action-request'
+  /** The request did not name a button that was pressed in the panel. */
+  | 'not-a-pressed-action'
   /** The write belongs to an event handler, not to a person asking. */
   | 'not-an-event-scope'
   /** The number is not a pull request number. */

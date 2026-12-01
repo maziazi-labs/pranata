@@ -16,6 +16,8 @@ repository rather than in a plan document.
 | `onPullRequest.ts` | The trigger handler the platform calls. The guard, the event, the scope. |
 | `pipeline.ts` | The orchestration: what is read, in which order, and what is written. |
 | `mergeCheck.ts` | The merge gate: the payload, the read of the state, the answer. |
+| `panel.ts` | The panel and the card: the read of the state, the run on a press, the view. |
+| `resolver.ts` | The two definitions the platform calls: `getCheckStatus` and `runCheckNow`. |
 | `audit.ts` | The answer of the model as a contribution to the verdict. |
 | `reasons.ts` | The sentences the module says, and nothing else. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title, its branch or its description. |
@@ -273,6 +275,43 @@ The module the platform shows is named in the naming document, like every
 other string a person reads: the check is called **Pranata**, and it says
 that it "Checks the pull request against the ticket before it merges. Blocks
 the merge only while a deterministic check is holding it."
+
+## The panel and the card
+
+The panel is the surface a developer reads about a pull request, and the card
+is the same answer in the sidebar. Both **read**: rendering either one writes
+nothing to the store, and neither asks the model. The rules of what they say
+live in `src/core/checkPanel.ts`, and the sentences live in `reasons.ts`.
+
+```
+the platform's context         extension.pullRequest.id, extension.repository.uuid
+        │
+        ▼
+panelTargetOf()                the server's own context first, the page's words as a fallback
+        │
+        ├─► getCheckStatus      a read: readPrState() and nothing else
+        │
+        └─► runCheckNow         a press: runCheck() with a press scope, then the state again
+```
+
+**A render and a press are different paths.** The platform cannot tell them
+apart — both are the same kind of request to a resolver. What tells them
+apart is the **path**: `getCheckStatus` takes no scope and writes nothing,
+and `runCheckNow` needs a scope that only a request naming the pressed
+action (`panelAction`) can get. A request that names no pressed action is
+refused, and nothing is run.
+
+**A manual run ignores the cooldown, and not the cache.** The burst of
+pushes holds a run back, but the person pressing the button is waiting for a
+fresh answer. The cache of the audit is a different thing: a diff that was
+already answered is answered, and the model is not asked for it again.
+
+**The panel never guesses a pull request.** A context that names no pull
+request and a payload that names none leave the panel with nothing to ask
+about, and it says that it could not tell which pull request it is about.
+
+**The card is the short form.** It shows the badge and the headline and
+nothing else: it never lists the things to fix and it never holds a button.
 
 ## What the audit is asked about
 

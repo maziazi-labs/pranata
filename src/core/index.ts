@@ -137,3 +137,14 @@ export type {
   PackerFile,
   PackerState,
 } from './contextPacker';
+export { decidePanel } from './checkPanel';
+export type {
+  PanelAnswer,
+  PanelDecision,
+  PanelOutcome,
+  PanelState,
+  PanelStateRead,
+  PanelView,
+} from './checkPanel';
+export { readPanelContextTarget, readPanelPayloadTarget } from './panelContext';
+export type { PanelPayload, PanelTarget } from './panelContext';
