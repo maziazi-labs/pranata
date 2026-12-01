@@ -195,6 +195,19 @@ describe('the merge check', () => {
     expect(result.message).not.toContain('1 thing to fix first');
   });
 
+  it('counts only the findings it shows, when some of them are blank', async () => {
+    // One finding a person can act on, and one that says nothing. The count
+    // is the count of the things that are shown.
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['   ', 'A thing to fix.'] }));
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('1 thing to fix first');
+    expect(result.message).not.toContain('2 things to fix first');
+    expect(result.message).toContain('A thing to fix.');
+  });
+
   it('lets a merge through when nothing is stored for the pull request', async () => {
     const result = await mergeCheck(payload(7));
 
@@ -265,12 +278,25 @@ describe('the merge check', () => {
     }
   });
 
+  it('lets a merge through when the repository is not named by a string', async () => {
+    for (const uuid of [42, null, undefined, {}, []]) {
+      const result = await mergeCheck({
+        repository: { uuid },
+        pullrequest: { id: 7 },
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('could not tell which pull request');
+    }
+  });
+
   it('reads the state of the pull request and writes nothing', async () => {
     storeState(7, state());
 
     await mergeCheck(payload(7));
 
-    expect(fake.counters.reads).toBeGreaterThan(0);
+    // One read: the key of the state of this pull request, and nothing else.
+    expect(fake.counters.reads).toBe(1);
     expect(fake.counters.writes).toBe(0);
     expect(fake.counters.deletes).toBe(0);
   });
@@ -317,6 +343,29 @@ describe('the merge check', () => {
     const result = await mergeCheck(payload('7'));
 
     expect(result.success).toBe(false);
+    // A hold that names nothing to fix says so, and never counts nothing.
+    expect(result.message).toContain('it did not say what to fix');
+  });
+
+  it('says what a state that does not hold the pull request is', async () => {
+    // The check does not write these statuses — the lead and the watcher
+    // do — but the gate reads whatever the store holds, and a person about
+    // to merge wants to know what the state is.
+    const sentences: [PrState['status'], string][] = [
+      ['RETURNED_FOR_FIX', 'Your lead sent this back with a fix plan.'],
+      ['OUTDATED_WITH_MAIN', 'This pull request is behind `main`'],
+      ['MERGED', 'Merged. Ownership recorded.'],
+    ];
+
+    for (const [status, sentence] of sentences) {
+      storeState(7, state({ status }));
+
+      const result = await mergeCheck(payload(7));
+
+      expect(result.success, `${status} must not block`).toBe(true);
+      expect(result.message).toContain(sentence);
+      expect(result.message).toContain('Not blocking.');
+    }
   });
 });
 

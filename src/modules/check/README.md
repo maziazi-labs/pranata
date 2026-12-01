@@ -214,19 +214,28 @@ wrong reason. Every problem is a message.
 **A hold outlives the failure that caused it, until the pipeline decides
 again.** The gate is faithful to the status it reads: while the state says
 `NEEDS_FIX`, the merge stops — even when the failure behind it has been
-fixed. The pipeline writes a new state only when it decided something, and a
-run that could not tell writes nothing, so the state the pull request had is
-the state it keeps. This is written down rather than papered over: whether a
-hold may outlive its failure is the pipeline's rule, and the gate cannot
-settle it, because the payload of a merge check carries no commit to compare
-against.
+fixed. The pipeline writes a new state only when it decided something, and
+many runs decide nothing: a pull request whose title carries no ticket key, a
+burst of pushes that holds the model run back, a site with no model the check
+can reach — each of them writes nothing, so the state the pull request had is
+the state it keeps. A hold lifts only on a run that answers whole. This is
+written down rather than papered over: whether a hold may outlive its
+failure is the pipeline's rule, and the gate cannot settle it, because the
+merge-check payload is not known to carry the commit of the pull request.
 
 What the gate does **not** know is written down rather than guessed at: the
-payload does not carry the head commit of the pull request, so the gate
-cannot tell whether the state it read was reached at the commit that is
-about to be merged. The check runs on every push, and the state it writes
-carries the commit it was decided at — but the gate does not compare the
-two, because it may not call the platform to learn the commit.
+head commit of the pull request is **not known to be in the payload** — what
+the recon recorded of a live merge check was the pull request id, the
+repository uuid wrapped in braces, and the trigger — so the gate cannot tell
+whether the state it read was reached at the commit that is about to be
+merged. The check runs on every push, and the state it writes carries the
+commit it was decided at — but the gate does not compare the two, because it
+may not call the platform to learn the commit.
+
+The module the platform shows is named in the naming document, like every
+other string a person reads: the check is called **Pranata**, and it says
+that it "Checks the pull request against the ticket before it merges. Blocks
+the merge only while a deterministic check is holding it."
 
 ## What the audit is asked about
 
@@ -417,10 +426,10 @@ over in a way it did not plan for is said out loud in the log as well.
 | Test | What it holds |
 |---|---|
 | `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; an event that carries no number, or a number that is not the number of a pull request, is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing; a store that refuses a write does not make the handler throw, and the claim it took is released. |
-| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The files: a file the filter dropped is not named to the model, a pull request that only touches a lockfile has no changed file to check, the file the packer writes is the file the filter resolved, and a file the platform spells differently is not among the files a finding may be about. The history: a history that could not be read is said out loud, and the answer stands — and it is said out loud even when the audit already carries a degradation. The budget: the prompt fits the call. The writes: the state is written on a transition only, the index is written even when the pull request could not be read, and a store that refuses a write is reported and writes no state. The claim: a run that took it releases it, a run that fell over releases it too, a run that answered from the cache leaves the claim of another run alone, a cached answer that cannot be read is not an answer that is already there, the claim and the read of the cache use one clock, and a run that holds no claim asks the model nothing. |
+| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a pull request whose only finding is advisory is cleared and writes no findings, the state holds only the findings that hold the pull request, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The files: a file the filter dropped is not named to the model, a pull request that only touches a lockfile has no changed file to check, the file the packer writes is the file the filter resolved, and a file the platform spells differently is not among the files a finding may be about. The history: a history that could not be read is said out loud, and the answer stands — and it is said out loud even when the audit already carries a degradation. The budget: the prompt fits the call. The writes: the state is written on a transition only, the index is written even when the pull request could not be read, and a store that refuses a write is reported and writes no state. The claim: a run that took it releases it, a run that fell over releases it too, a run that answered from the cache leaves the claim of another run alone, a cached answer that cannot be read is not an answer that is already there, the claim and the read of the cache use one clock, and a run that holds no claim asks the model nothing. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
-| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a state that holds nothing a person could act on says so instead of counting nothing, a cleared pull request merges, the gate decides on the status and not on the findings beside it, a state that is missing, unreadable or out of reach does not block, a payload that names no pull request — or no repository — does not block, the handler never throws, not even when the store falls over in a way nobody planned for, the path writes nothing, and the repository is unwrapped once. |
-| `imports.test.ts` | The merge path reaches the key-value store and nothing else. The chain is walked from the manifest, so a client, a reasoning layer or a database added anywhere behind the handler fails the test, and not only the handler's own imports. |
+| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a state that holds nothing a person could act on says so instead of counting nothing, the count is the count of the findings that are shown, a cleared pull request merges, the gate decides on the status and not on the findings beside it, a state that is missing, unreadable or out of reach does not block, a state that does not hold the pull request says what it is, a payload that names no pull request — or no repository — does not block, the handler never throws, not even when the store falls over in a way nobody planned for, the path reads one key and writes nothing, and the repository is unwrapped once. |
+| `imports.test.ts` | The merge path reaches the key-value store and nothing else. The chain is walked from the manifest, so a client, a reasoning layer or a database added anywhere behind the handler fails the test, and not only the handler's own imports. The walk sees an import written without a space, and it names the packages that could open a socket and the `fetch(` the walk cannot see as an import. |
 | `../../core/mergeGate.test.ts` | The rules of the gate: one status holds a merge, one status clears it, and everything else is `unknown` — which holds nothing and is not a clearance. |
 
 The clients are stood in for in these tests and used for real in their own;

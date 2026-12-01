@@ -65,12 +65,18 @@ function entryOfModule(moduleKey: string): string {
 /**
  * Every `@forge/*` package a file reaches, directly or through the relative
  * imports it resolves to.
+ *
+ * The walk is not only about the platform packages: it also collects the
+ * packages outside them, so that a module which could reach the network on
+ * its own is named rather than passed over.
  */
-function reachableForgePackages(file: string): Set<string> {
+function reachablePackages(file: string): { forge: Set<string>; outside: Set<string>; files: string[] } {
   const visited = new Set<string>();
-  const packages = new Set<string>();
-  // Static, bare, dynamic and CommonJS forms alike.
-  const IMPORT = /(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g;
+  const forge = new Set<string>();
+  const outside = new Set<string>();
+  // Static, bare, dynamic and CommonJS forms alike, with or without a space
+  // before the specifier (`from'@forge/sql'` is an import too).
+  const IMPORT = /(?:\bfrom\s*|\bimport\s*|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g;
 
   const visit = (current: string): void => {
     if (visited.has(current)) return;
@@ -89,18 +95,54 @@ function reachableForgePackages(file: string): Set<string> {
         }
         visit(resolved);
       } else if (specifier.startsWith('@forge/')) {
-        packages.add(specifier.split('/').slice(0, 2).join('/'));
+        forge.add(specifier.split('/').slice(0, 2).join('/'));
+      } else {
+        outside.add(specifier);
       }
     }
   };
 
   visit(file);
-  return packages;
+  return { forge, outside, files: [...visited] };
 }
+
+/** The packages that could reach the network on their own. */
+const NETWORK_PACKAGES = new Set([
+  'node:http',
+  'node:https',
+  'node:net',
+  'node:tls',
+  'node:dgram',
+  'node:dns',
+  'undici',
+  'http',
+  'https',
+  'net',
+  'tls',
+]);
 
 describe('what the merge gate may import', () => {
   it('lets the merge check reach the key-value store and nothing else', () => {
-    expect(reachableForgePackages(entryOfModule('pranata-merge-check'))).toEqual(new Set(['@forge/kvs']));
+    expect(reachablePackages(entryOfModule('pranata-merge-check')).forge).toEqual(new Set(['@forge/kvs']));
+  });
+
+  it('lets the merge check reach no package that could reach the network', () => {
+    const { outside } = reachablePackages(entryOfModule('pranata-merge-check'));
+
+    // `node:crypto` is fine — the store hashes a diff with it. A package
+    // that opens a socket is not: the app has no egress, and the merge path
+    // is the last place that could spend one.
+    expect([...outside].filter((specifier) => NETWORK_PACKAGES.has(specifier))).toEqual([]);
+  });
+
+  it('lets the merge check make no call to the network of its own', () => {
+    // A `fetch(` is not an import, so the walk cannot see it: every file the
+    // handler reaches is read and looked for one.
+    const { files } = reachablePackages(entryOfModule('pranata-merge-check'));
+
+    for (const file of files) {
+      expect(readFileSync(file, 'utf8'), `${file} may not fetch`).not.toMatch(/\bfetch\s*\(/);
+    }
   });
 
   it('reads the manifest, so a module that is not bound is an error rather than a pass', () => {
