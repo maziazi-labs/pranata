@@ -1,0 +1,26 @@
+# Changelog
+
+## 1.0.0 (2026-12-01)
+
+
+### Features
+
+* **api:** add the Bitbucket, Jira and Confluence clients ([#43](https://github.com/maziazi-labs/pranata/issues/43)) ([7db1e4a](https://github.com/maziazi-labs/pranata/commit/7db1e4a141c8e866c0ebc00af95c25d2faf7b1fd))
+* **check:** add the KVS-only merge gate ([#50](https://github.com/maziazi-labs/pranata/issues/50)) ([2c41cb5](https://github.com/maziazi-labs/pranata/commit/2c41cb50d595cd7da6508c7e10ce061962c97cc2))
+* **core:** add deterministic test evidence and mixed intent checks ([#35](https://github.com/maziazi-labs/pranata/issues/35)) ([9962675](https://github.com/maziazi-labs/pranata/commit/996267571ba0ce94359d6344a5809e57581de744))
+* **core:** add diff filter, diff hash and context slicing ([#33](https://github.com/maziazi-labs/pranata/issues/33)) ([aec932c](https://github.com/maziazi-labs/pranata/commit/aec932c333b3a8d957e3065a57f35e5a07b884d4))
+* **core:** add time-decayed riskRank and three-tier contextPacker ([#36](https://github.com/maziazi-labs/pranata/issues/36)) ([6b256d8](https://github.com/maziazi-labs/pranata/commit/6b256d837f9391cb6abe5184f0e9c2b0312bf604))
+* **core:** define the domain contracts for verdicts, findings, degradation, and pull requests ([#39](https://github.com/maziazi-labs/pranata/issues/39)) ([943a4b9](https://github.com/maziazi-labs/pranata/commit/943a4b994cebe49c657890675c91ee4dbc2f0ac6))
+* **data:** add the SQL schema and the ownership repository ([#40](https://github.com/maziazi-labs/pranata/issues/40)) ([a4c52a6](https://github.com/maziazi-labs/pranata/commit/a4c52a677f9193b3bb914f20233ffe12cd27f7bc))
+* **llm:** add the reasoning layer with a cached, grounded audit ([#41](https://github.com/maziazi-labs/pranata/issues/41)) ([6aa2450](https://github.com/maziazi-labs/pranata/commit/6aa24505524977452ac330d27f550d6ad9d2c404))
+* **recon:** record the shape of a pull request diff and diffstat ([#32](https://github.com/maziazi-labs/pranata/issues/32)) ([ac52ed5](https://github.com/maziazi-labs/pranata/commit/ac52ed519fe22ae3888281a7cc501d7368e68e31))
+* **store:** add the KVS store with a claimed model run, transition-only writes, and one key per pull request ([#37](https://github.com/maziazi-labs/pranata/issues/37)) ([fcf0662](https://github.com/maziazi-labs/pranata/commit/fcf066276ae013eb3d2a3f056ae225abcc26d8bf))
+
+
+### Bug Fixes
+
+* **api:** walk a directory once, and name the fields the site did not carry ([#47](https://github.com/maziazi-labs/pranata/issues/47)) ([85a151f](https://github.com/maziazi-labs/pranata/commit/85a151fed43b615b607443899bd3e28475bb4b9d))
+* **recon:** act on the second code review ([873807e](https://github.com/maziazi-labs/pranata/commit/873807e8af6579897154ce873dd42c3e7ef92ea7))
+* **recon:** ask for the repository scope that the diff endpoints need ([#34](https://github.com/maziazi-labs/pranata/issues/34)) ([f0b85de](https://github.com/maziazi-labs/pranata/commit/f0b85de25344875c973d124264dc6e8e60734a76))
+* **recon:** name a data-less graph answer correctly and refuse a mistyped delay ([8218180](https://github.com/maziazi-labs/pranata/commit/8218180490cacfd3b16467af03c4307e263594b9))
+* **recon:** read the site id from the installation contexts of the invocation context ([f4df55f](https://github.com/maziazi-labs/pranata/commit/f4df55fab0787317132135585961e22efa432a88))
