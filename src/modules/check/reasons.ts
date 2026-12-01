@@ -114,6 +114,17 @@ export const REASON_MERGE_CLEARED =
   "Cleared for review — Pranata's check found nothing to fix.";
 
 /**
+ * The gate holds the merge, and the state names nothing to fix.
+ *
+ * The status says the check is holding the pull request, but the state holds
+ * no finding a person could act on. The gate says that, rather than counting
+ * nothing ("0 things to fix first") and sending the reader away with no next
+ * step.
+ */
+export const REASON_MERGE_NO_FIX_NAMED =
+  'Blocked by Pranata: Check is holding — it did not say what to fix.';
+
+/**
  * The merge check could not tell which pull request it is about.
  *
  * The payload is read defensively, because an exception inside a check is a

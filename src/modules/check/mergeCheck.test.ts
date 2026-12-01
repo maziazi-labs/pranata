@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeCheck, targetOf } from './mergeCheck';
 import { prStateKey } from '../../data/kvsStore';
 import type { PrState } from '../../data/kvsStore';
+import type * as KvsStore from '../../data/kvsStore';
 
 /**
  * The merge gate.
@@ -60,6 +61,30 @@ vi.mock('@forge/kvs', () => ({
   },
 }));
 
+/**
+ * The store module, with a switch for the failure no read of the store
+ * plans for.
+ *
+ * The read of the state catches the failures of the store itself and turns
+ * them into `unavailable`, so the handler's own `catch` — the net that keeps
+ * a failure of this code from being a failed check — is reached only when
+ * the module itself falls over. The switch is what lets a test reach it.
+ */
+const storeModule = vi.hoisted(() => ({ falls: false }));
+
+vi.mock('../../data/kvsStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof KvsStore>();
+  return {
+    ...actual,
+    readPrState: async (repoUuid: string, prId: number) => {
+      if (storeModule.falls) {
+        throw new Error('the store fell over in a way nobody planned for');
+      }
+      return actual.readPrState(repoUuid, prId);
+    },
+  };
+});
+
 /** The repository of the pull request, as the platform spells it. */
 const REPO_UUID = '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}';
 
@@ -99,6 +124,7 @@ beforeEach(() => {
   fake.counters.deletes = 0;
   fake.counters.readKeys = [];
   fake.switches.failGet = false;
+  storeModule.falls = false;
 });
 
 describe('the merge check', () => {
@@ -139,18 +165,34 @@ describe('the merge check', () => {
     expect(result.message).toContain('Cleared for review');
   });
 
-  it('lets a merge through when the findings are advisory', async () => {
-    // The pipeline writes the findings that **hold** the pull request, and
-    // nothing else: an advisory finding — one the audit or the mixed-intent
-    // heuristic produced — never reaches the state. A pull request whose
-    // findings are all advisory is therefore cleared, and the gate lets the
-    // merge through.
-    storeState(7, state({ status: 'READY_FOR_LEAD', failures: [] }));
+  it('holds a merge on the status and not on the findings', async () => {
+    // The gate reads the status and not the list of findings: a state that
+    // cleared the pull request lets the merge through whatever it carries.
+    //
+    // That an advisory finding never reaches the status in the first place
+    // is the pipeline's rule, and `pipeline.test.ts` holds it: the pipeline
+    // writes only the findings that hold the pull request. This test holds
+    // the half that belongs here — the gate decides on the status.
+    storeState(7, state({ status: 'READY_FOR_LEAD', failures: ['A note for the reviewer.'] }));
 
     const result = await mergeCheck(payload(7));
 
     expect(result.success).toBe(true);
     expect(result.message).not.toContain('Blocked by Pranata');
+  });
+
+  it('says what there is to fix, and counts only what it shows', async () => {
+    // A state that holds a finding nobody can read holds nothing a person
+    // could act on. The gate says so rather than counting a thing it does
+    // not show.
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['   '] }));
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('it did not say what to fix');
+    expect(result.message).not.toContain('0 things to fix first');
+    expect(result.message).not.toContain('1 thing to fix first');
   });
 
   it('lets a merge through when nothing is stored for the pull request', async () => {
@@ -189,8 +231,34 @@ describe('the merge check', () => {
   });
 
   it('lets a merge through when the payload carries no number of a pull request', async () => {
-    for (const prId of [0, -1, 1.5, 'abc', '', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const prId of [
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      'abc',
+      '',
+      ' 7',
+      '7.0',
+      true,
+      null,
+      undefined,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
       const result = await mergeCheck(payload(prId));
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('could not tell which pull request');
+    }
+  });
+
+  it('lets a merge through when the payload names no repository', async () => {
+    for (const uuid of ['{}', '   ']) {
+      const result = await mergeCheck({
+        repository: { uuid },
+        pullrequest: { id: 7 },
+      });
 
       expect(result.success).toBe(true);
       expect(result.message).toContain('could not tell which pull request');
@@ -220,6 +288,27 @@ describe('the merge check', () => {
     fake.switches.failGet = true;
 
     await expect(mergeCheck(payload(7))).resolves.toBeTruthy();
+  });
+
+  it('lets a merge through when the handler falls over in a way it did not plan for', async () => {
+    // The read of the state catches the failures of the store itself, so the
+    // handler's own catch is reached only when the module falls over. An
+    // exception inside a merge check is a *failed* check, and a failed check
+    // is a merge that stops for the wrong reason: the gate holds nothing and
+    // says that it could not tell.
+    storeModule.falls = true;
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const result = await mergeCheck(payload(7));
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('could not read what it remembers');
+      expect(result.message).toContain('Not blocking.');
+      expect(warnings).toHaveBeenCalled();
+    } finally {
+      warnings.mockRestore();
+    }
   });
 
   it('answers for a pull request whose number arrived as digits', async () => {

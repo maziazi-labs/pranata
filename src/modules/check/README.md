@@ -196,8 +196,11 @@ check, so it cannot decide anything the pipeline has not already decided.
 **Only a deterministic failure blocks.** The pipeline writes `NEEDS_FIX` when
 a deterministic check failed with a blocking finding, and the gate blocks on
 that status and on nothing else. An advisory finding — one the audit or the
-mixed-intent heuristic produced — never reaches the status, so it never
-reaches the gate: the pull request is cleared and the merge goes through.
+mixed-intent heuristic produced — never reaches the status, because the
+pipeline writes only the findings that hold the pull request; that rule
+belongs to the pipeline and `pipeline.test.ts` holds it. The gate's own rule
+is the narrower one: it decides on the **status**, not on the list of
+findings beside it.
 
 **A check that could not answer never blocks.** A state that is missing,
 unreadable or out of reach is `unknown`: the gate says that it could not
@@ -207,6 +210,16 @@ tell, and the merge goes through. It is not a clearance either — only
 **The handler never throws.** Bitbucket treats an exception inside a check
 as a *failed* check, so a failure of this code would stop merges for the
 wrong reason. Every problem is a message.
+
+**A hold outlives the failure that caused it, until the pipeline decides
+again.** The gate is faithful to the status it reads: while the state says
+`NEEDS_FIX`, the merge stops — even when the failure behind it has been
+fixed. The pipeline writes a new state only when it decided something, and a
+run that could not tell writes nothing, so the state the pull request had is
+the state it keeps. This is written down rather than papered over: whether a
+hold may outlive its failure is the pipeline's rule, and the gate cannot
+settle it, because the payload of a merge check carries no commit to compare
+against.
 
 What the gate does **not** know is written down rather than guessed at: the
 payload does not carry the head commit of the pull request, so the gate
@@ -347,6 +360,7 @@ And the sentences the **merge gate** says:
 | When | What the user reads |
 |---|---|
 | The check is holding the pull request | "Blocked by Pranata: Check is holding — 2 things to fix first." followed by the findings that hold it |
+| The check is holding the pull request and names nothing to fix | "Blocked by Pranata: Check is holding — it did not say what to fix." |
 | The check answered and found nothing to fix | "Cleared for review — Pranata's check found nothing to fix." |
 | The payload names no pull request | "Couldn't check this one — the merge check could not tell which pull request it is about. Not blocking." |
 | Nothing is stored for the pull request | "Couldn't check this one — Pranata has not checked this pull request yet. Not blocking." |
@@ -405,7 +419,8 @@ over in a way it did not plan for is said out loud in the log as well.
 | `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; an event that carries no number, or a number that is not the number of a pull request, is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing; a store that refuses a write does not make the handler throw, and the claim it took is released. |
 | `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The files: a file the filter dropped is not named to the model, a pull request that only touches a lockfile has no changed file to check, the file the packer writes is the file the filter resolved, and a file the platform spells differently is not among the files a finding may be about. The history: a history that could not be read is said out loud, and the answer stands — and it is said out loud even when the audit already carries a degradation. The budget: the prompt fits the call. The writes: the state is written on a transition only, the index is written even when the pull request could not be read, and a store that refuses a write is reported and writes no state. The claim: a run that took it releases it, a run that fell over releases it too, a run that answered from the cache leaves the claim of another run alone, a cached answer that cannot be read is not an answer that is already there, the claim and the read of the cache use one clock, and a run that holds no claim asks the model nothing. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
-| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a cleared pull request merges, an advisory finding does not block, a state that is missing, unreadable or out of reach does not block, a payload that names no pull request does not block, the path writes nothing, the repository is unwrapped once, and the merge path imports no model, no API and no database. |
+| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a state that holds nothing a person could act on says so instead of counting nothing, a cleared pull request merges, the gate decides on the status and not on the findings beside it, a state that is missing, unreadable or out of reach does not block, a payload that names no pull request — or no repository — does not block, the handler never throws, not even when the store falls over in a way nobody planned for, the path writes nothing, and the repository is unwrapped once. |
+| `imports.test.ts` | The merge path reaches the key-value store and nothing else. The chain is walked from the manifest, so a client, a reasoning layer or a database added anywhere behind the handler fails the test, and not only the handler's own imports. |
 | `../../core/mergeGate.test.ts` | The rules of the gate: one status holds a merge, one status clears it, and everything else is `unknown` — which holds nothing and is not a clearance. |
 
 The clients are stood in for in these tests and used for real in their own;

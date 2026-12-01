@@ -18,6 +18,12 @@
  *   unreadable or out of reach is `unknown`: the gate says that it could not
  *   tell and lets the merge through (R9). It is not a clearance either —
  *   only `READY_FOR_LEAD` says that the check passed.
+ * - **The gate is faithful to the status it reads.** A hold stays as long as
+ *   the state says it holds: the gate cannot tell that the failure behind it
+ *   was fixed, because the pipeline writes a new state only when it decided
+ *   something, and the payload of a merge check carries no commit to compare
+ *   against. Whether a hold may outlive the failure that caused it is the
+ *   pipeline's rule, not the gate's.
  * - **The handler never throws.** Bitbucket treats an exception inside a
  *   check as a *failed* check, so a failure of this code would stop merges
  *   for the wrong reason. Every problem is a message, not an exception.
@@ -33,6 +39,7 @@ import {
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_BLOCKED,
   REASON_MERGE_CLEARED,
+  REASON_MERGE_NO_FIX_NAMED,
   REASON_MERGE_NOT_BLOCKING,
   REASON_MERGE_NOT_CHECKED,
   REASON_MERGE_PAYLOAD_UNREADABLE,
@@ -138,7 +145,15 @@ export function targetOf(event: unknown): MergeCheckTarget | null {
     return null;
   }
 
-  return { repoUuid: unwrapUuid(uuid), prId };
+  // The braces are taken off once, here at the boundary. A repository that
+  // is nothing but braces is not a repository: it would read a key that no
+  // pull request can own, and the answer would be a miss dressed up as one.
+  const repoUuid = unwrapUuid(uuid);
+  if (repoUuid.trim().length === 0) {
+    return null;
+  }
+
+  return { repoUuid, prId };
 }
 
 /**
@@ -199,9 +214,16 @@ function toGateRead(read: PrStateRead): MergeGateRead {
  */
 function messageOf(read: MergeGateRead, decision: MergeGateDecision): string {
   if (decision.outcome === 'blocked') {
-    const count = decision.failures.length;
-    const things = count === 1 ? '1 thing to fix first' : `${count} things to fix first`;
+    // The count is the count of the things that are **shown**. A state that
+    // holds a blank finding holds nothing a person could act on, and saying
+    // "1 thing to fix first" beside no thing at all sends the reader away
+    // with no next step (R12).
     const lines = decision.failures.map((failure) => failure.trim()).filter((line) => line !== '');
+    if (lines.length === 0) {
+      return REASON_MERGE_NO_FIX_NAMED;
+    }
+    const count = lines.length;
+    const things = count === 1 ? '1 thing to fix first' : `${count} things to fix first`;
     return [`${REASON_MERGE_BLOCKED} — ${things}.`, ...lines].join('\n');
   }
   if (decision.outcome === 'cleared') {
@@ -213,6 +235,11 @@ function messageOf(read: MergeGateRead, decision: MergeGateDecision): string {
 /**
  * The sentence that says why the gate does not know.
  *
+ * The statuses are a closed list, and every one of them has a sentence. The
+ * switch is therefore total: a status that is added to the list without a
+ * sentence here is a compile error, and the gate says that it could not read
+ * what it remembers rather than saying something untrue about the check.
+ *
  * @param read what the gate read
  * @returns the sentence a person reads
  */
@@ -220,22 +247,43 @@ function reasonOfUnknown(read: MergeGateRead): string {
   if (read.kind === 'missing') {
     return REASON_MERGE_NOT_CHECKED;
   }
-  if (read.kind === 'state') {
-    // The state is there and it is not one that clears or holds the pull
-    // request: the gate says what the state is, in the words the naming
-    // document uses for it.
-    if (read.status === 'RETURNED_FOR_FIX') {
-      return REASON_MERGE_SENT_BACK;
-    }
-    if (read.status === 'OUTDATED_WITH_MAIN') {
-      return REASON_MERGE_BEHIND_MAIN;
-    }
-    if (read.status === 'MERGED') {
-      return REASON_MERGE_ALREADY_MERGED;
-    }
-    return REASON_MERGE_NOT_CHECKED;
+  if (read.kind !== 'state') {
+    return REASON_MERGE_STATE_UNREADABLE;
   }
-  return REASON_MERGE_STATE_UNREADABLE;
+
+  // The state is there and it is not one that clears or holds the pull
+  // request: the gate says what the state is, in the words the naming
+  // document uses for it.
+  switch (read.status) {
+    case 'RETURNED_FOR_FIX':
+      return REASON_MERGE_SENT_BACK;
+    case 'OUTDATED_WITH_MAIN':
+      return REASON_MERGE_BEHIND_MAIN;
+    case 'MERGED':
+      return REASON_MERGE_ALREADY_MERGED;
+    case 'NEEDS_FIX':
+      // A hold never reaches here: the decision is `blocked` and the
+      // sentence of a hold is the one that names the things to fix.
+      return REASON_MERGE_BLOCKED;
+    case 'READY_FOR_LEAD':
+      // A clearance never reaches here either.
+      return REASON_MERGE_CLEARED;
+    default:
+      return assertNever(read.status);
+  }
+}
+
+/**
+ * The proof that a status without a sentence is a mistake.
+ *
+ * The compiler refuses a status that the switch does not name, so a list of
+ * statuses that grows cannot leave the gate without a sentence to say.
+ *
+ * @param value the status the switch did not name
+ * @returns nothing — it never returns
+ */
+function assertNever(value: never): never {
+  throw new Error(`pranata: the merge gate does not know the status ${String(value)}`);
 }
 
 /**
