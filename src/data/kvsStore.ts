@@ -761,6 +761,13 @@ export async function readLastLlmRun(
  * the one between the write and the read back, and it is far shorter than
  * the model run the claim replaces, so the residual race is stated here
  * rather than hidden.
+ *
+ * A write that fails **after** the claim was taken releases the claim
+ * again: the run that took it never learns that it holds one, so it can
+ * never release it, and a claim that is never released holds the pull
+ * request out of the model until it goes cold. The failure is passed on to
+ * the caller, which reports it as what it is — a store that could not be
+ * written to.
  */
 export async function claimLlmRun(
   scope: WriteScope,
@@ -875,7 +882,16 @@ export async function claimLlmRun(
     };
   }
 
-  await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), claim);
+  try {
+    await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), claim);
+  } catch (error) {
+    // The claim was taken and the record of it could not be written. The
+    // claim is released here, because the run that took it will never learn
+    // that it holds one: a claim that is not released keeps the pull request
+    // locked out of the model until it goes cold.
+    await completeLlmRun(scope, options.repoUuid, options.prId, claim.id);
+    throw error;
+  }
   return {
     allowed: true,
     reason: bypass ? 'bypassed' : 'claimed',

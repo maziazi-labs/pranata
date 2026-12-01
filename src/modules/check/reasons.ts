@@ -90,6 +90,17 @@ export const REASON_STORE_UNREADABLE =
   "Couldn't check this one — the app could not read what it remembers, so nothing was sent to the model.";
 
 /**
+ * The answer of an earlier check is not in the cache any more.
+ *
+ * The claim said the pull request was already audited, and the run that
+ * holds no claim may not ask the model: the answer is not there, and the
+ * model may not be asked for one without a claim to hold. The run says so
+ * instead of spending a credit that two runs could spend at once.
+ */
+export const REASON_ANSWER_NOT_CACHED =
+  "Couldn't check this one — the answer of an earlier check was no longer in the cache, so nothing was sent to the model.";
+
+/**
  * A sentence that names the thing it is about.
  *
  * The model usually names the criterion or the page in its own words, and the

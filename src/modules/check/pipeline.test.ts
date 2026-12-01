@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
-import { auditCacheKey, eventScope, prClaimKey } from '../../data/kvsStore';
+import {
+  auditCacheKey,
+  eventScope,
+  prClaimKey,
+  prLastLlmRunAtKey,
+  prStateKey,
+} from '../../data/kvsStore';
 import type { LlmClaim, LlmClaimOptions, WriteScope } from '../../data/kvsStore';
 import type { LlmOutcome } from '../../llm/client';
 import type { PrAudit } from '../../llm/schemas';
 import {
+  REASON_ANSWER_NOT_CACHED,
   REASON_BUG_HISTORY_UNREADABLE,
   REASON_CHANGES_UNREADABLE,
   REASON_COMMENTS_UNREADABLE,
@@ -14,9 +21,14 @@ import {
   REASON_LINKS_UNREADABLE,
   REASON_MODEL_HELD,
   REASON_NO_TICKET,
+  REASON_STORE_UNREADABLE,
   REASON_TICKET_UNREADABLE,
 } from './reasons';
-import { REASON_NO_CHANGED_FILES, REASON_OUT_OF_BUDGET } from '../../llm/reasons';
+import {
+  REASON_CACHE_UNREADABLE,
+  REASON_NO_CHANGED_FILES,
+  REASON_OUT_OF_BUDGET,
+} from '../../llm/reasons';
 import { estimateTokens } from '../../core/contextPacker';
 import { auditUserMessageBudget } from '../../llm/prompts';
 
@@ -45,17 +57,28 @@ const clients = vi.hoisted(() => ({
 /** What the reasoning layer answers, and what it was asked. */
 const reasoning = vi.hoisted(() => ({
   answer: null as unknown,
-  requests: [] as { prompt: { user: string }; changedFiles: readonly string[] }[],
+  requests: [] as {
+    prompt: { user: string };
+    changedFiles: readonly string[];
+    now?: number;
+  }[],
   /** Whether the reasoning layer falls over instead of answering. */
   fails: false,
   /** Whether the claim was held while the layer was asked. */
   claimHeld: [] as boolean[],
+  /** What the cache of answers holds, and the clock it was read with. */
+  cache: {
+    read: 'answered' as 'answered' | 'missing' | 'unreadable',
+    reads: [] as { now: number | undefined }[],
+  },
 }));
 
 /** The store of the app, as the tests see it. */
 const store = vi.hoisted(() => ({
   entries: new Map<string, unknown>(),
   setCalls: [] as { key: string; value: unknown }[],
+  /** The key the platform refuses to write, when it refuses one. */
+  refuse: null as string | null,
 }));
 
 /** What the claim says, and how often the claim was released. */
@@ -101,13 +124,31 @@ vi.mock('../../data/ownershipRepo', () => ({
 }));
 
 vi.mock('../../llm/client', () => ({
-  auditDiff: async (request: { prompt: { user: string }; changedFiles: readonly string[] }) => {
+  auditDiff: async (request: {
+    prompt: { user: string };
+    changedFiles: readonly string[];
+    now?: number;
+  }) => {
     reasoning.requests.push(request);
     // Whether the claim of this run was held while the layer was asked: a
     // run that asks the model without a claim lets two runs pay at once.
     reasoning.claimHeld.push(store.entries.has(prClaimKey('repo-uuid', 2)));
     if (reasoning.fails) throw new Error('the reasoning layer fell over');
     return reasoning.answer;
+  },
+  // The read of the cache that a run that holds no claim comes through: it
+  // may not ask the model, so the cache is all it has.
+  readCachedAudit: async (request: { now?: number }) => {
+    reasoning.cache.reads.push({ now: request.now });
+    if (reasoning.cache.read === 'missing') return { kind: 'missing' };
+    if (reasoning.cache.read === 'unreadable') {
+      return { kind: 'unreadable', reason: REASON_CACHE_UNREADABLE };
+    }
+    const answer = reasoning.answer as LlmOutcome<PrAudit>;
+    return {
+      kind: 'answered',
+      value: answer.kind === 'answered' ? answer.value : AUDIT,
+    };
   },
 }));
 
@@ -117,6 +158,9 @@ vi.mock('@forge/kvs', () => ({
       return store.entries.get(key);
     },
     async set(key: string, value: unknown) {
+      if (store.refuse === key) {
+        throw new Error('the platform refused the write');
+      }
       store.entries.set(key, value);
       store.setCalls.push({ key, value });
     },
@@ -223,6 +267,15 @@ const QUOTED_PATH_DIFF = [
   '+const cafe = "caf\\303\\251";',
   '',
 ].join('\n');
+
+/** The audit the reasoning layer gives. */
+const AUDIT: PrAudit = {
+  coveredCriteria: [],
+  uncoveredCriteria: [],
+  mixedIntent: { mixed: false, couldNotTell: false, reason: 'The diff changes one thing.', files: [] },
+  contradictions: [],
+  summary: 'The export writes the timezone.',
+};
 
 /** The answer the reasoning layer gives. */
 const ANSWER: LlmOutcome<PrAudit> = {
@@ -344,12 +397,15 @@ beforeEach(() => {
   reasoning.requests.length = 0;
   reasoning.fails = false;
   reasoning.claimHeld.length = 0;
+  reasoning.cache.read = 'answered';
+  reasoning.cache.reads.length = 0;
 
   history.entries = [];
   history.fails = false;
 
   store.entries.clear();
   store.setCalls.length = 0;
+  store.refuse = null;
   claims.mode = 'real';
   claims.released = 0;
 });
@@ -678,6 +734,40 @@ describe('the files the model is asked about', () => {
     expect(request?.changedFiles).toEqual(['src/café.ts']);
     expect(request?.prompt.user).toContain('src/café.ts');
   });
+
+  it('grounds a finding about a dropped file the platform spells differently', async () => {
+    // The join between the diffstat of the platform and the paths the filter
+    // dropped is **by spelling**. A file the platform spells differently is
+    // not recognised as dropped, so it stays in the diffstat of the platform
+    // that the model is given — but it is not among the files a finding may
+    // be about, and the diff the model reads does not hold it. It cannot
+    // produce a finding.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [
+          { path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
+          { path: 'package-lock.JSON', status: 'modified', linesAdded: 1, linesRemoved: 1 },
+        ],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.diff = { ok: true, value: DIFF_WITH_LOCKFILE, status: 200 };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const request = reasoning.requests[0];
+    // The set a finding is grounded in is the set of the filtered diff, and
+    // the filter dropped the lockfile.
+    expect(request?.changedFiles).toEqual(['src/export/report.ts']);
+    // The content of the dropped file is never sent.
+    expect(request?.prompt.user).not.toContain('lockfileVersion');
+  });
 });
 
 describe('the history of the bugs', () => {
@@ -696,6 +786,42 @@ describe('the history of the bugs', () => {
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_BUG_HISTORY_UNREADABLE,
     );
+  });
+
+  it('says that the history could not be read, and what the model could not tell', async () => {
+    // The audit has one slot, and what the model could not tell takes it.
+    // The history is the run's own degradation, so that it is not lost with
+    // the slot.
+    history.fails = true;
+    reasoning.answer = {
+      kind: 'answered',
+      value: {
+        coveredCriteria: [],
+        uncoveredCriteria: [],
+        mixedIntent: {
+          mixed: true,
+          couldNotTell: true,
+          reason: 'The files that would show a second intent were not changed.',
+          files: [],
+        },
+        contradictions: [],
+        summary: 'The export writes the timezone.',
+      },
+      model: 'claude-haiku-4-5-20251001',
+      fromCache: false,
+      cached: false,
+      grounding: null,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const reasons = result.degradations.map((degradation) => degradation.reason);
+    expect(reasons).toContain(REASON_BUG_HISTORY_UNREADABLE);
+    expect(reasons).toContain('The files that would show a second intent were not changed.');
   });
 });
 
@@ -775,6 +901,119 @@ describe('the claim of the check', () => {
 
     expect(reasoning.requests).toHaveLength(2);
     expect(reasoning.claimHeld).toEqual([true, true]);
+  });
+
+  it('judges the claim and the read of the cache with one clock', async () => {
+    // The claim checks the cache with the clock of the run, and the read of
+    // the cache uses the same one: one clock, so the two cannot disagree
+    // about the same entry.
+    const now = Date.now() + 60_000;
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+      now,
+    });
+
+    const record = [...store.entries.entries()].find(([key]) =>
+      key.endsWith('lastLlmRunAt'),
+    )?.[1] as { at: number } | undefined;
+    expect(record?.at).toBe(now);
+    expect(reasoning.requests[0]?.now).toBe(now);
+  });
+
+  it('does not ask the model when the claim saw an answer the read does not find', async () => {
+    // The claim says the pull request was already audited, and this run took
+    // no claim. A run that asks the model always holds a claim, so this one
+    // may not ask: the answer the claim saw is not there any more, and the
+    // run says so instead of spending a credit.
+    claims.mode = 'already-audited';
+    reasoning.cache.read = 'missing';
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.status).toBeNull();
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_ANSWER_NOT_CACHED,
+    );
+  });
+
+  it('reads the cache with the clock of the run when it holds no claim', async () => {
+    claims.mode = 'already-audited';
+    const now = Date.now() + 60_000;
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+      now,
+    });
+
+    expect(reasoning.cache.reads[0]?.now).toBe(now);
+  });
+
+  it('says that the cache could not be read, and asks nothing', async () => {
+    claims.mode = 'already-audited';
+    reasoning.cache.read = 'unreadable';
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CACHE_UNREADABLE,
+    );
+  });
+});
+
+describe('a store that refuses the write', () => {
+  it('says that the store could not be read, and releases the claim it took', async () => {
+    // The claim is taken and the record of it cannot be written: the run
+    // never learns that it holds a claim, so the store that took it releases
+    // it again — or the pull request would stay locked out of the model
+    // until the claim goes cold.
+    store.refuse = prLastLlmRunAtKey('repo-uuid', 2);
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_STORE_UNREADABLE,
+    );
+    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
+    // The run does not know what the store remembers, and it does not spend
+    // a credit as if it did.
+    expect(reasoning.requests).toHaveLength(0);
+  });
+
+  it('says that the store could not be read, and writes no state', async () => {
+    // The store refuses the state of the pull request: the check reached its
+    // verdict, and the verdict is not in the store.
+    store.refuse = prStateKey('repo-uuid', 2);
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_STORE_UNREADABLE,
+    );
+    expect(result.written).toBe(false);
+    expect(writtenState()).toBeNull();
   });
 });
 

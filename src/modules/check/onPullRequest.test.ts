@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onPullRequest } from './onPullRequest';
 import type { PullRequestEvent } from './onPullRequest';
+import { prClaimKey, prLastLlmRunAtKey } from '../../data/kvsStore';
 
 /**
  * The stand-ins of the boundary.
@@ -39,6 +40,8 @@ const model = vi.hoisted(() => ({
 const store = vi.hoisted(() => ({
   entries: new Map<string, unknown>(),
   setCalls: [] as { key: string; value: unknown }[],
+  /** The key the platform refuses to write, when it refuses one. */
+  refuse: null as string | null,
 }));
 
 vi.mock('../../api/bitbucket', () => ({
@@ -107,6 +110,9 @@ vi.mock('@forge/kvs', () => ({
       return store.entries.get(key);
     },
     async set(key: string, value: unknown) {
+      if (store.refuse === key) {
+        throw new Error('the platform refused the write');
+      }
       store.entries.set(key, value);
       store.setCalls.push({ key, value });
     },
@@ -401,5 +407,27 @@ describe('the trigger of the check', () => {
 
     const state = writtenState();
     expect(state).toBeNull();
+  });
+
+  it('does not throw when the store refuses a write, and says so', async () => {
+    // The claim is taken and the record of it cannot be written: the run
+    // never learns that it holds a claim, so the store that took it releases
+    // it again — or the pull request would stay locked out of the model
+    // until the claim goes cold.
+    store.refuse = prLastLlmRunAtKey('repo-uuid', 2);
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(onPullRequest(event())).resolves.toBeUndefined();
+
+    const lines = said.mock.calls.map((call) => String(call[0]));
+    expect(lines.some((line) => line.includes('the app could not read what it remembers'))).toBe(
+      true,
+    );
+    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
+    // The run does not know what the store remembers, and it does not spend
+    // a credit as if it did.
+    expect(model.chatCalls).toHaveLength(0);
+
+    said.mockRestore();
   });
 });

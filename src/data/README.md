@@ -16,7 +16,7 @@ sees when the store cannot answer.
 | Key | Value | Lifetime |
 |---|---|---|
 | `pr:{repoUuid}:{prId}:state` | `{ status, commitSha, decidedAt, failures[], assigneeHint }` | Deleted when the pull request is fulfilled or rejected |
-| `pr:{repoUuid}:{prId}:files` | `string[]` — the filtered changed paths | Same |
+| `pr:{repoUuid}:{prId}:files` | `string[]` — the changed paths of the platform | Same |
 | `pr:{repoUuid}:{prId}:lastLlmRunAt` | `{ id, at, diffHash, contextDigest }` — the last run | Same |
 | `pr:{repoUuid}:{prId}:claim` | `{ id, at, diffHash, contextDigest }` — the claim on the next run | Released when the run ends |
 | `openpr:{repoUuid}:{prId}` | `{ repoUuid, prId, updatedAt }` — one entry per open pull request | 30 days |
@@ -26,6 +26,11 @@ sees when the store cannot answer.
 `repoUuid` is stored **unwrapped**: Forge storage rejects the `{...}` form, so
 `unwrapUuid` runs once, at the boundary, and every key builder applies it
 again only because it has to be safe on its own.
+
+The changed paths under `pr:{repoUuid}:{prId}:files` are the changed paths
+of the **platform**, not the filtered ones: the filter is a rule about what
+the model is asked about, and not about what the pull request changed. The
+Watch module reads this key, and it has to read what the platform says.
 
 `audit:` and `guide:` are written down in `src/core/diffHash.ts`, next to the
 hashes they are built from, and `kvsStore` takes them from there. The
@@ -77,6 +82,15 @@ can be read**. The caller brings the check that says what an answer is
 envelope around a value that cannot be read is not an answer, and the run
 asks the model rather than holding no claim while it does. A run that failed
 leaves no answer, so the next run is allowed once the cooldown has passed.
+
+The claim judges the cache with the **clock of the run** (`now`), and the
+caller reads the cache with the same clock: one clock, so that the claim and
+the read cannot disagree about the same entry. A claim that is taken and
+whose last-run record cannot be written releases the claim again — the run
+that took it never learns that it holds one, so it can never release it, and
+a claim that is never released holds the pull request out of the model until
+it goes cold. The refusal is passed on to the caller, which reports it as
+what it is: a store that could not be written to.
 
 The **last-run record** is the record of when the model last ran. A record
 that cannot be read is not a record that is absent: this app does not know

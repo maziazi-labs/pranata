@@ -31,7 +31,9 @@ beside it as a code.
    `cachedAuditParser()`, and every reader of that cache uses it — the claim
    that says "already audited" and the read that answers from the cache have
    to agree, or a run may hold no claim while it asks the model for an answer
-   it already has.
+   it already has. They agree on the **clock** as well: both judge the entry
+   with the clock of the run, so an entry that expires between the two reads
+   cannot turn the second one into a miss.
 3. **The answer is data, and it is checked.** Every call declares a tool and
    forces it (`tool_choice` names the function), the answer is read out of the
    tool call, and the parser refuses what it cannot read — a wrong shape, an
@@ -152,9 +154,12 @@ cheap class (`claude-haiku-4-5-20251001`) stand in.
   overlap summary and the bug ranking arrive with their own rows (Decide,
   Watch, Trace), each with its own parser. The adapter takes the parser as an
   argument, so no row has to change this folder to add one.
-- **The Check pipeline is not wired to this yet.** That is the next row: it
-  fetches the context, packs the diff, builds the prompt and turns the answer
-  into findings.
+- **The Check pipeline is wired to this now.** It calls `auditDiff()` with the
+  prompt its own packer builds and the parser `cachedAuditParser()`, and it
+  reads the cache on its own through `readCachedAudit()` when it holds no
+  claim — a run that may not ask the model may only read what the cache
+  already holds, and it judges the entry with the clock of the run, so that
+  the claim and the read cannot disagree about the same entry.
 - **No live tool call has been measured.** The Day-0 recon measured a plain
   `chat()` call on the dev site, but not a call that asks the model to fill a
   tool. The fixtures in `__fixtures__/` are hand-written in the shape the

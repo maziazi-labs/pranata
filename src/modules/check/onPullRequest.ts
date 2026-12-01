@@ -20,6 +20,7 @@ import type { RepositoryRef } from '../../api/bitbucket';
 import { unwrapUuid } from '../../core/uuid';
 import { eventScope } from '../../data/kvsStore';
 import { runCheck } from './pipeline';
+import type { CheckRunResult } from './pipeline';
 
 /**
  * The payload of a pull request event.
@@ -74,11 +75,20 @@ export async function onPullRequest(event: PullRequestEvent): Promise<void> {
 
   const scope = eventScope(event);
 
-  const result = await runCheck({
-    repository,
-    pr: { repoUuid: repository.uuid, prId },
-    scope,
-  });
+  let result: CheckRunResult;
+  try {
+    result = await runCheck({
+      repository,
+      pr: { repoUuid: repository.uuid, prId },
+      scope,
+    });
+  } catch (error) {
+    // The check fell over in a way it did not plan for. The handler does not
+    // throw for a check that could not be given: the failure is said out
+    // loud, and the platform is not asked to run a check that failed again.
+    console.error(`pranata: check of ${repository.uuid}#${prId} fell over: ${messageOf(error)}`);
+    return;
+  }
 
   // The result of the check is written down, but the sentences a person reads
   // are worth saying out loud as well: until the panel of the pull request
@@ -87,6 +97,18 @@ export async function onPullRequest(event: PullRequestEvent): Promise<void> {
   for (const degradation of result.degradations) {
     console.warn(`pranata: check of ${repository.uuid}#${prId}: ${degradation.reason}`);
   }
+}
+
+/**
+ * The message of what was thrown.
+ *
+ * @param error what the platform threw
+ * @returns the message, or a short line when there is none
+ */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return 'the failure was not a message';
 }
 
 /**

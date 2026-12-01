@@ -60,7 +60,6 @@ import { toCheckResult, toHeuristicResult } from '../../core/checkResults';
 import { verdictBlocks, verdictDegradations, verdictFindings, verdictOutcome } from '../../core/checkVerdict';
 import { rankByRisk } from '../../core/riskRank';
 import type { BugHistoryEntry, RankedFile } from '../../core/riskRank';
-import { unwrapUuid } from '../../core/uuid';
 import type {
   CheckResult,
   CheckVerdict,
@@ -69,7 +68,7 @@ import type {
   PullRequestStatus,
   PrRef,
 } from '../../core/types';
-import { auditDiff } from '../../llm/client';
+import { auditDiff, readCachedAudit } from '../../llm/client';
 import type { LlmOutcome } from '../../llm/client';
 import { auditDiffRoom, auditUserMessageBudget, buildAuditPrompt } from '../../llm/prompts';
 import type { AuditPromptInput, BuiltPrompt, WrittenRule } from '../../llm/prompts';
@@ -82,7 +81,7 @@ import {
   savePrState,
   upsertOpenPr,
 } from '../../data/kvsStore';
-import type { WriteScope } from '../../data/kvsStore';
+import type { LlmClaim, WriteScope } from '../../data/kvsStore';
 import { readBugHistory } from '../../data/ownershipRepo';
 import { toAuditResult } from './audit';
 import {
@@ -91,6 +90,7 @@ import {
   REASON_OUT_OF_BUDGET,
 } from '../../llm/reasons';
 import {
+  REASON_ANSWER_NOT_CACHED,
   REASON_BUG_HISTORY_UNREADABLE,
   REASON_CHANGES_UNREADABLE,
   REASON_COMMENTS_UNREADABLE,
@@ -148,32 +148,46 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   const prId = input.pr.prId;
   const criteriaFields = input.criteriaFields ?? ACCEPTANCE_CRITERIA_FIELDS;
 
+  // The degradations the run carries **on its own**: the things that
+  // happened outside the verdict — a store that refused a write — and the
+  // things the audit had no slot for. The verdict keeps one slot per
+  // contributor, and a run that had more to say than one slot could hold
+  // would lose the rest of it.
+  const ownDegradations: Degradation[] = [];
+
   // The index of the open pull requests is written **first**, and on every
   // event: it says that the pull request is open, and that is true whatever
   // the check finds or fails to find. The Watch module reads it, and a
   // pull request the check could not read is still an open pull request.
   // Only an event may write it: a panel that renders is not an event.
   if (input.scope.kind === 'event') {
-    // The uuid is unwrapped here as well, so that the index and the state
-    // are written under the same spelling of the repository.
-    await upsertOpenPr(input.scope, unwrapUuid(input.pr.repoUuid), prId, now);
+    // The uuid is unwrapped once, at the boundary of the handler, so the
+    // index and the state are written under the same spelling of the
+    // repository.
+    try {
+      await upsertOpenPr(input.scope, input.pr.repoUuid, prId, now);
+    } catch {
+      // The store refused the write. The pull request is open whatever the
+      // store says, and the run says that the app could not write down what
+      // it remembers: a refused store is `unknown`, never a pass.
+      ownDegradations.push(storeUnreadable());
+    }
   }
 
   // The repository first: every other read is addressed to it. The spelling
   // of its path is resolved once here, and the reads below carry it.
   const repository = await resolveRepository(input.repository);
   if (!repository.ok) {
-    return undecided(input.pr, REASON_REPOSITORY_UNREADABLE);
+    return undecided(input.pr, REASON_REPOSITORY_UNREADABLE, ownDegradations);
   }
   const ref = repository.value;
-  const repoUuid = unwrapUuid(ref.uuid);
-  const pr: PrRef = { repoUuid, prId };
+  const pr: PrRef = { repoUuid: ref.uuid, prId };
 
   // The pull request: its title names the ticket, and its head commit is the
   // commit everything else is read at.
   const summary = await readPullRequest(ref, prId);
   if (!summary.ok) {
-    return undecided(pr, REASON_PR_UNREADABLE);
+    return undecided(pr, REASON_PR_UNREADABLE, ownDegradations);
   }
   const pull = summary.value;
 
@@ -198,7 +212,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   if (!diffstat.ok) {
     // Without the list of the changed files nothing can be said about the
     // pull request, and a check that cannot say anything holds nothing.
-    return undecided(pr, REASON_CHANGES_UNREADABLE);
+    return undecided(pr, REASON_CHANGES_UNREADABLE, ownDegradations);
   }
 
   const changedFiles = diffstat.value.files;
@@ -288,6 +302,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     prCreatedAt: pull.createdOn,
   });
   heuristics.push(audit.result);
+  ownDegradations.push(...audit.degradations);
 
   const verdict: CheckVerdict = { pr, checks, heuristics };
 
@@ -308,30 +323,50 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     const failures = verdictFindings(verdict).filter((finding) => finding.blocking);
     // The store says whether it wrote: a write that would say what the store
     // already says is skipped, and the result says that nothing was written.
-    const state = await savePrState(input.scope, repoUuid, prId, {
-      status,
-      commitSha: pull.headCommit,
-      decidedAt: new Date(now).toISOString(),
-      failures: failures.map((finding) => finding.message),
-    });
-    written = state.written;
+    try {
+      const state = await savePrState(input.scope, pr.repoUuid, prId, {
+        status,
+        commitSha: pull.headCommit,
+        decidedAt: new Date(now).toISOString(),
+        failures: failures.map((finding) => finding.message),
+      });
+      written = state.written;
+    } catch {
+      // The store refused the write. The check reached its verdict, and the
+      // verdict is not in the store: the run says so, and the state the pull
+      // request had is still the state it has.
+      ownDegradations.push(storeUnreadable());
+    }
   }
 
   if (changesAreWhole) {
     // The changed paths are what the Watch module reads, and they are worth
     // knowing even when the check held nothing.
-    await savePrFiles(
-      input.scope,
-      repoUuid,
-      prId,
-      changedFiles.map((file) => file.path),
-    );
+    try {
+      await savePrFiles(
+        input.scope,
+        pr.repoUuid,
+        prId,
+        changedFiles.map((file) => file.path),
+      );
+    } catch {
+      // The store refused the write: the Watch module does not learn what the
+      // pull request changed, and the run says that the app could not write
+      // down what it remembers.
+      ownDegradations.push(storeUnreadable());
+    }
   }
 
   // The degradations are the ones of the whole verdict: a deterministic check
   // that could not answer says so as well, and the audit's own degradation
-  // is in its heuristic.
-  return { status, verdict, written, degradations: verdictDegradations(verdict) };
+  // is in its heuristic. The run's own degradations are added to them: they
+  // are what the run could not do, and they are said out loud all the same.
+  return {
+    status,
+    verdict,
+    written,
+    degradations: [...verdictDegradations(verdict), ...ownDegradations],
+  };
 }
 
 /**
@@ -340,6 +375,14 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
 interface AuditRun {
   /** The audit as a contribution to the verdict. */
   result: HeuristicResult;
+  /**
+   * What the run could not tell, outside the one slot of the audit.
+   *
+   * The audit carries one degradation, and it is the one that matters most:
+   * what the model could not tell. A run that could not do something else as
+   * well says it here, so that it is not lost.
+   */
+  degradations: Degradation[];
 }
 
 /** What the audit needs to know. */
@@ -555,17 +598,27 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   }
 
   // The claim: the burst of pushes must not spend a credit on every push.
-  // The check the cached answer is read with is the one the read of the
-  // cache uses, so that "already audited" means what it says: the answer is
-  // in the cache, and the model is not asked for it.
-  const claim = await claimLlmRun(input.scope, {
-    repoUuid: input.pr.repoUuid,
-    prId: input.pr.prId,
-    now: input.now,
-    diffHash: hash,
-    contextDigest: digest,
-    parseCachedAnswer: cachedAuditParser,
-  });
+  // The check the cached answer is read with is the one the real read of the
+  // cache uses, and the clock is the one the run judges from, so that
+  // "already audited" means what it says: the answer is in the cache, and
+  // the model is not asked for it.
+  let claim: LlmClaim;
+  try {
+    claim = await claimLlmRun(input.scope, {
+      repoUuid: input.pr.repoUuid,
+      prId: input.pr.prId,
+      now: input.now,
+      diffHash: hash,
+      contextDigest: digest,
+      parseCachedAnswer: cachedAuditParser,
+    });
+  } catch {
+    // The store refused the write. The run does not know what it remembers,
+    // and it will not spend a credit as if it did: the claim is released by
+    // the store that took it, and the check says the store could not be
+    // read.
+    return unknownAudit(REASON_STORE_UNREADABLE);
+  }
 
   if (!claim.allowed && claim.reason !== 'already-audited') {
     // The claim was refused: the burst of pushes holds the run back, or the
@@ -576,21 +629,49 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   }
 
   let answer: LlmOutcome<PrAudit>;
-  try {
-    answer = await auditDiff({
+  if (claim.claimId === null) {
+    // The claim says the pull request was already audited, and this run took
+    // no claim. A run that asks the model always holds a claim, so this one
+    // may not ask: it reads the cache, with the clock the claim used, and
+    // answers from it or says why there is no answer.
+    const cached = await readCachedAudit({
       diffHash: hash,
       contextDigest: digest,
-      changedFiles: [...input.changedFiles],
-      prompt,
-      scope: input.scope,
+      now: input.now,
     });
-  } catch {
-    // The reasoning layer answers with a reason for every way a run can end,
-    // and it does not throw. A throw is a failure of the layer itself, and
-    // the check says so instead of crashing the handler.
-    return unknownAudit(REASON_MODEL_UNREACHABLE);
-  } finally {
-    if (claim.allowed && claim.claimId !== null) {
+    if (cached.kind === 'answered') {
+      answer = {
+        kind: 'answered',
+        value: cached.value,
+        model: null,
+        fromCache: true,
+        cached: true,
+        grounding: null,
+      };
+    } else {
+      // The answer the claim saw is not there any more, or the cache could
+      // not be read: there is nothing to answer from, and the model may not
+      // be asked for one.
+      return unknownAudit(
+        cached.kind === 'unreadable' ? cached.reason : REASON_ANSWER_NOT_CACHED,
+      );
+    }
+  } else {
+    try {
+      answer = await auditDiff({
+        diffHash: hash,
+        contextDigest: digest,
+        changedFiles: [...input.changedFiles],
+        prompt,
+        scope: input.scope,
+        now: input.now,
+      });
+    } catch {
+      // The reasoning layer answers with a reason for every way a run can end,
+      // and it does not throw. A throw is a failure of the layer itself, and
+      // the check says so instead of crashing the handler.
+      return unknownAudit(REASON_MODEL_UNREACHABLE);
+    } finally {
       // The claim is released only when this run took it, and the token of
       // the claim says whose it is: a run that answered from the cache took
       // no claim, and a run that releases a claim of another one would let a
@@ -610,12 +691,22 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   }
 
   const result = toAuditResult(answer.value, issueKey);
-  if (!historyAnswer.readable && result.degraded === null) {
+  const degradations: Degradation[] = [];
+  if (!historyAnswer.readable) {
     // The answer stands, and the run says what it could not do: the files
     // were ranked without the history of the bugs.
-    result.degraded = { status: 'skipped', reason: REASON_BUG_HISTORY_UNREADABLE };
+    //
+    // The degradation is the run's own when the audit already carries one:
+    // the audit has a single slot, and what the model could not tell takes
+    // it. A run that ranked the files by half of what it could read says so
+    // all the same.
+    if (result.degraded === null) {
+      result.degraded = { status: 'skipped', reason: REASON_BUG_HISTORY_UNREADABLE };
+    } else {
+      degradations.push({ status: 'skipped', reason: REASON_BUG_HISTORY_UNREADABLE });
+    }
   }
-  return { result };
+  return { result, degradations };
 }
 
 /** How many times the diff is packed again when the message does not fit. */
@@ -704,7 +795,20 @@ function unknownAudit(reason: string): AuditRun {
       findings: [],
       degraded: { status: 'unknown', reason },
     },
+    degradations: [],
   };
+}
+
+/**
+ * The degradation of a store that could not be written to.
+ *
+ * A store that refuses a write is `unknown` and never a pass: the check
+ * could not write down what it found, and a reader has to be told.
+ *
+ * @returns the degradation the run carries
+ */
+function storeUnreadable(): Degradation {
+  return { status: 'unknown', reason: REASON_STORE_UNREADABLE };
 }
 
 /**
@@ -712,13 +816,14 @@ function unknownAudit(reason: string): AuditRun {
  *
  * @param pr the pull request the check was about
  * @param reason the sentence a person reads
+ * @param own the degradations the run carries on its own
  * @returns a run that decided nothing and wrote nothing
  */
-function undecided(pr: PrRef, reason: string): CheckRunResult {
+function undecided(pr: PrRef, reason: string, own: Degradation[] = []): CheckRunResult {
   return {
     status: null,
     verdict: { pr, checks: [], heuristics: [] },
     written: false,
-    degradations: [{ status: 'unknown', reason }],
+    degradations: [{ status: 'unknown', reason }, ...own],
   };
 }
