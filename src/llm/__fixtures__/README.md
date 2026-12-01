@@ -65,8 +65,14 @@ are half a JSON object. The cut-off answer is not read as a shape that cannot
 be read — it is reported as an answer that was cut off, so the reason a person
 reads says what actually happened.
 
+## `chat-response-max-tokens.json`
+
+The same cut-off answer under the other name the model APIs use for it:
+`finish_reason` is `max_tokens`. Both are read as a cut-off, because the app
+does not know which of the two the platform sends.
+
 **The `finish_reason` vocabulary is not a measured one.** The one live value on
 record (`docs/09-RECON-BASELINE.md` §3b row 4) is `end_turn`; the values used
-here — `tool_calls`, `stop`, `length` — are the ones the platform's types
-allow and the ones the model APIs use. A live tool-calling call is still owed,
-and it is the call that settles the vocabulary.
+here — `tool_calls`, `stop`, `length`, `max_tokens` — are the ones the
+platform's types allow and the ones the model APIs use. A live tool-calling
+call is still owed, and it is the call that settles the vocabulary.

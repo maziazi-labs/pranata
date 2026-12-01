@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { actionScope, auditCacheKey } from '../data/kvsStore';
+import { actionScope, auditCacheKey, cutOffMarkerKey, eventScope } from '../data/kvsStore';
 import type { WriteScope } from '../data/kvsStore';
 import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
 import { AUDIT_TOOL } from './schemas';
@@ -13,6 +13,7 @@ import {
   REASON_AI_NOT_ENABLED,
   REASON_CUT_OFF,
   REASON_MODEL_BUSY,
+  REASON_MODEL_UNREACHABLE,
   REASON_NO_CHANGED_FILES,
   REASON_NO_MODEL,
   REASON_OUT_OF_CREDITS,
@@ -67,7 +68,11 @@ vi.mock('@forge/llm', () => ({
   },
   list: async () => {
     if (fake.switches.listFails) {
-      throw new Error('the catalogue could not be read');
+      throw {
+        status: 503,
+        code: 'CATALOGUE_UNREADABLE',
+        message: 'the catalogue could not be read',
+      };
     }
     return { models: fake.models };
   },
@@ -118,12 +123,23 @@ interface StoredAudit {
 }
 
 /**
- * The scope a write of the cache is made under.
+ * The scope a run from a pull request event is made under.
  *
  * The store only accepts a scope it handed out itself, so the test takes one
- * the same way a person pressing a button does.
+ * the same way an event handler does.
  */
 function scope(): WriteScope {
+  return eventScope({
+    eventType: 'avi:bitbucket:created:pullrequest',
+    repository: { uuid: '{repo-uuid}' },
+    pullrequest: { id: 2 },
+  });
+}
+
+/**
+ * The scope a run a person asked for is made under.
+ */
+function manualScope(): WriteScope {
   return actionScope({ payload: { actionId: 'run-check' } });
 }
 
@@ -430,6 +446,47 @@ describe('the reasoning layer', () => {
     expect(outcome.reason).toBe(REASON_MODEL_BUSY);
   });
 
+  it('says the model ran out of credits when the message says so, whatever the status is', async () => {
+    fake.chatError = { status: 403, message: 'the monthly quota of this app is used up' };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_OUT_OF_CREDITS);
+  });
+
+  it('says the model is busy when the message says so, whatever the status is', async () => {
+    fake.chatError = { status: 503, message: 'too many requests right now' };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_MODEL_BUSY);
+  });
+
+  it('does not read a failure about credentials as a failure about credits', async () => {
+    fake.chatError = { status: 401, message: 'the credentials of this app are not valid' };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_MODEL_UNREACHABLE);
+  });
+
+  it('says the answer was cut off when the platform stopped at the cap', async () => {
+    fake.response = readFixture('chat-response-max-tokens.json');
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_CUT_OFF);
+    expect(outcome.code).toBe('cut_off');
+  });
+
   it('says it could not check this one when the model answers in a shape it cannot read', async () => {
     fake.response = readFixture('chat-response-malformed.json');
 
@@ -474,13 +531,14 @@ describe('the reasoning layer', () => {
     expect(outcome.code).toBe('cut_off');
   });
 
-  it('does not pay for the same cut-off answer again', async () => {
+  it('does not pay for the same cut-off answer again, and marks the cut-off under a key of its own', async () => {
     fake.response = readFixture('chat-response-truncated.json');
 
     await auditDiff(request());
 
-    const stored = (fake.setCalls[0]?.value as { value: StoredAudit }).value;
-    expect(stored.kind).toBe('cutOff');
+    expect(fake.setCalls).toHaveLength(1);
+    expect(fake.setCalls[0]?.key).toBe(cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST));
+    expect(fake.store.has(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST))).toBe(false);
 
     fake.chatCalls.length = 0;
     const second = await auditDiff(request());
@@ -489,6 +547,34 @@ describe('the reasoning layer', () => {
     if (second.kind !== 'unknown') return;
     expect(second.reason).toBe(REASON_CUT_OFF);
     expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('asks again when a person asks, even with a fresh marker of a cut-off there', async () => {
+    fake.response = readFixture('chat-response-truncated.json');
+    await auditDiff(request());
+
+    fake.chatCalls.length = 0;
+    fake.response = readFixture('chat-response.json');
+    const manual = await auditDiff({ ...request(), scope: manualScope() });
+
+    expect(manual.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
+  });
+
+  it('asks again when the marker of a cut-off is older than an hour', async () => {
+    fake.response = readFixture('chat-response-truncated.json');
+    await auditDiff(request());
+
+    const key = cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST);
+    const stored = fake.store.get(key) as { writtenAt: number };
+    fake.store.set(key, { ...stored, writtenAt: stored.writtenAt - 2 * 60 * 60 * 1000 });
+
+    fake.chatCalls.length = 0;
+    fake.response = readFixture('chat-response.json');
+    const again = await auditDiff(request());
+
+    expect(again.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
   });
 
   it('says it could not check this one when the platform sent no answer at all', async () => {
@@ -539,6 +625,18 @@ describe('the reasoning layer', () => {
     expect(outcome.kind).toBe('answered');
     if (outcome.kind !== 'answered') return;
     expect(outcome.model).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it('falls back to the documented model when the catalogue cannot be read, and says what failed', async () => {
+    fake.switches.listFails = true;
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('answered');
+    if (outcome.kind !== 'answered') return;
+    expect(outcome.model).toBe('claude-haiku-4-5-20251001');
+    expect(outcome.detail?.status).toBe(503);
+    expect(outcome.detail?.platformCode).toBe('CATALOGUE_UNREADABLE');
   });
 
   it('says it could not check this one when the answer cache cannot be read', async () => {

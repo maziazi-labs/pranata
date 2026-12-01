@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildAuditPrompt, auditDiffBudget, auditUserMessageBudget } from './prompts';
+import { buildAuditPrompt, auditDiffBudget, auditDiffFrame, auditUserMessageBudget } from './prompts';
 import { AUDIT_TOOL } from './schemas';
-import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
+import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
 
 const prompt = buildAuditPrompt({
   issueKey: 'PROJ-114',
@@ -80,6 +80,20 @@ describe('the audit prompt', () => {
     ]);
     expect(prompt.allowed.documents).toEqual(['Payments Architecture']);
   });
+
+  it('leaves a blank line on the ticket out, in the prompt and in what it allows', () => {
+    const withBlank = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ['The export writes one file per invoice.', '   '],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    expect(withBlank.allowed.criteria).toEqual(['The export writes one file per invoice.']);
+    expect(withBlank.user).not.toContain('-   \n');
+  });
 });
 
 describe('the budget of the context', () => {
@@ -92,9 +106,30 @@ describe('the budget of the context', () => {
     ).toBeLessThanOrEqual(DEFAULT_TOKEN_BUDGET);
   });
 
-  it('leaves what the other sections cost to the diff', () => {
+  it('leaves what the other sections and the frame of the diff cost to the diff', () => {
     const other = '### Decisions written down\n<decisions>\n- Payments Architecture\n</decisions>';
+    const frame = auditDiffFrame(['src/export/report.ts'], null);
 
-    expect(auditDiffBudget(other)).toBe(auditUserMessageBudget() - estimateTokens(other));
+    expect(auditDiffBudget(other, frame)).toBe(
+      auditUserMessageBudget() - estimateTokens(other) - estimateTokens(frame),
+    );
+  });
+
+  it('leaves a diff of exactly the budget room inside the budget of the call', () => {
+    const other = '### Decisions written down\n<decisions>\n- Payments Architecture\n</decisions>';
+    const frame = auditDiffFrame(['src/export/report.ts'], null);
+    const room = auditDiffBudget(other, frame);
+    const packed = 'x'.repeat(room * CHAR_PER_TOKEN);
+
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: packed,
+      packedNote: null,
+    });
+
+    expect(estimateTokens(built.user)).toBeLessThanOrEqual(auditUserMessageBudget());
   });
 });

@@ -1,0 +1,23 @@
+{
+  "choices": [
+    {
+      "finish_reason": "max_tokens",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "index": 0,
+            "function": {
+              "name": "submit_pr_audit",
+              "arguments": "{\"coveredCriteria\": [{\"criterion\": \"The export writes one file per invoice.\", \"evidence\": \"report.ts loops"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

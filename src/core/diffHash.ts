@@ -64,6 +64,23 @@ export function guideKey(diffHashValue: string): string {
 }
 
 /**
+ * The key the cut-off marker is stored under.
+ *
+ * The marker is not an answer, so it does not live under the key of the
+ * answer: a key that holds a marker reads as a key that holds an answer, and
+ * a pull request whose answer was cut off would then look audited for as long
+ * as the marker lives. The marker has its own key, its own short lifetime,
+ * and it is read by the code that asks the model — not by the merge gate.
+ *
+ * @param diffHashValue the hash of the filtered diff
+ * @param contextDigestValue the hash of the sliced external context
+ * @returns the key, `cutoff:{diffHash}:{contextDigest}`
+ */
+export function cutOffKey(diffHashValue: string, contextDigestValue: string): string {
+  return `cutoff:${diffHashValue}:${contextDigestValue}`;
+}
+
+/**
  * The digest of a UTF-8 string.
  *
  * The encoding is named rather than left to the platform: the same bytes

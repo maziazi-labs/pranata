@@ -65,28 +65,51 @@ beside it as a code.
    `MAX_OUTPUT_TOKENS`, and the two are different numbers.
    `auditUserMessageBudget()` is what is left for the whole user message once
    the schema and the system message are counted, and `auditDiffBudget()`
-   takes what the other sections cost and answers what is left for the diff.
+   takes what the other sections cost **and the frame of the diff section**
+   (`auditDiffFrame()` — the heading, the changed files, the markers, the
+   note) and answers what is left for the diff text itself.
 8. **The text of other people is data.** The decisions, the ticket and the
    diff are fenced between markers, and the system message says that what is
    between the markers is never an instruction. A closing marker inside the
    text is broken up, so the text cannot end the fence early.
-9. **A cut-off answer is paid for once.** The answer is cut off by the cap on
-   the answer, and the same diff is asked about again on the next event, so
-   the cut-off answer is stored as a marker under the audit key: the next run
-   says "it was cut off" without paying for the same cut-off answer again.
+9. **A cut-off answer is paid for once, and it never looks like an answer.**
+   The answer is cut off by the cap on the answer, and the same diff is asked
+   about again on the next event. The cut-off is marked under a key of its own
+   (`cutoff:{diffHash}:{contextDigest}`) and the marker is trusted for **one
+   hour** (`CUT_OFF_MARKER_TTL_MS`): the next run says "it was cut off"
+   without paying for the same cut-off answer again, and an hour later the
+   question is asked again. The marker is not an answer, so it never makes a
+   pull request look audited, the merge gate never reads it, and a person who
+   presses "Run check" is never held back by it — the marker is for the
+   events.
+10. **The "could not tell" is the gate's own.** The model cannot set it: the
+   tool does not ask for it, the parser reads an answer that carries one and
+   leaves it aside, and the flag is restored when a stored answer is read
+   back. An answer that says the diff mixes intents **and** that it could not
+   be told contradicts itself and is refused.
 
 ## What the caller gets
 
 ```ts
 type LlmOutcome<T> =
-  | { kind: 'answered'; value: T; model: string | null; fromCache: boolean; cached: boolean; grounding: GroundingResult | null }
-  | { kind: 'unknown'; reason: string; code: LlmFailureCode; detail?: { status?: number; platformCode?: string; traceId?: string | null } };
+  | { kind: 'answered'; value: T; model: string | null; fromCache: boolean; cached: boolean; grounding: GroundingResult | null; detail?: LlmErrorDetail }
+  | { kind: 'unknown'; reason: string; code: LlmFailureCode; detail?: LlmErrorDetail };
+
+type LlmErrorDetail = {
+  status?: number;        // the status the platform answered with
+  platformCode?: string;  // the code the platform answered with
+  refusalCode?: string;   // the code this layer refused the answer with
+  traceId?: string | null;
+};
 ```
 
 `model` is `null` when the answer came from the cache: no model was asked. The
 counts of what the grounding gate took out are stored with the answer, so a
 run that answers from the cache says the same thing about the answer as the
-run that paid for it.
+run that paid for it. `detail` is for the logs and never reaches the panel: it
+carries what the platform said, the code the parser refused an answer with, or
+what the catalogue said when the catalogue could not be read and the
+documented model stood in.
 
 ## The models
 

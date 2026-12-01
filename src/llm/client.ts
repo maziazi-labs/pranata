@@ -1,6 +1,6 @@
 import { chat, list } from '@forge/llm';
 import type { ChatResponse, ModelDetails } from '@forge/llm';
-import { readAuditCache, writeAuditCache } from '../data/kvsStore';
+import { readAuditCache, readCutOffMarker, writeAuditCache, writeCutOffMarker } from '../data/kvsStore';
 import type { CacheRead, WriteScope } from '../data/kvsStore';
 import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
 import { AUDIT_TOOL, groundAudit, parseCachedAudit, parsePrAudit } from './schemas';
@@ -74,13 +74,20 @@ export const FALLBACK_MODEL = 'claude-haiku-4-5-20251001';
  * The answer is a fixed shape, so it is small; the cap is here so that a
  * model that keeps talking cannot make the call expensive.
  *
+ * The cap is a ceiling and not a reservation: a call costs what the model
+ * writes, and a call that is cut off in the middle has cost the whole thing
+ * for nothing. The cap is therefore high enough that a cut-off is the rare
+ * case — a pull request with a long list of criteria and many changed files
+ * can fill a thousand tokens of answer — and a cut-off that happens anyway
+ * is marked, not paid for again.
+ *
  * The cap is on the answer, not on the request: the budget of one call
  * (`DEFAULT_TOKEN_BUDGET`) is what goes *into* the call — the system
  * message, the context and the tool schema. A call is therefore bounded by
  * the budget plus this cap, and both numbers are written down rather than
  * assumed.
  */
-export const MAX_OUTPUT_TOKENS = 1_024;
+export const MAX_OUTPUT_TOKENS = 4_096;
 
 /**
  * What the platform said when it refused.
@@ -94,6 +101,14 @@ export interface LlmErrorDetail {
   status?: number;
   /** The code the platform answered with, when it gave one. */
   platformCode?: string;
+  /**
+   * The code this layer refused the answer with, when it refused it.
+   *
+   * It is not a code of the platform: it is the parser's own reason for
+   * refusing, and it is kept apart from `platformCode` so that the two are
+   * never read as one thing.
+   */
+  refusalCode?: string;
   /** The trace id of the call, when the platform gave one. */
   traceId?: string | null;
 }
@@ -123,6 +138,15 @@ export interface LlmAnswer<T> {
    * stored with it.
    */
   grounding: GroundingResult | null;
+  /**
+   * What the platform said, when something of the platform went wrong on the
+   * way to the answer.
+   *
+   * It is here for the logs: an answer that was reached with the documented
+   * model because the catalogue could not be read carries what the
+   * catalogue said. It never reaches the panel.
+   */
+  detail?: LlmErrorDetail;
 }
 
 /**
@@ -228,6 +252,7 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
       kind: 'unknown',
       reason: REASON_NO_MODEL,
       code: 'no_model',
+      ...(catalogue.detail ? { detail: catalogue.detail } : {}),
     };
   }
   if (model === undefined) {
@@ -235,6 +260,7 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
       kind: 'unknown',
       reason: REASON_NO_MODEL,
       code: 'no_model',
+      ...(catalogue.detail ? { detail: catalogue.detail } : {}),
     };
   }
 
@@ -279,8 +305,8 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
   if (finishReason === 'length' || finishReason === 'max_tokens') {
     // The answer was cut off in the middle of the JSON, so it is not a shape
     // this version can read. The reason says what happened, and the caller
-    // stores the cut-off answer so that the next run does not pay for the
-    // same cut-off answer again.
+    // marks the cut-off so that the next run does not pay for the same
+    // cut-off answer again.
     return {
       kind: 'unknown',
       reason: REASON_CUT_OFF,
@@ -314,11 +340,19 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
       kind: 'unknown',
       reason: REASON_UNREADABLE_SHAPE,
       code: 'unreadable_shape',
-      detail: { platformCode: parsed.code },
+      detail: { refusalCode: parsed.code },
     };
   }
 
-  return { kind: 'answered', value: parsed.value, model, fromCache: false, cached: false, grounding: null };
+  return {
+    kind: 'answered',
+    value: parsed.value,
+    model,
+    fromCache: false,
+    cached: false,
+    grounding: null,
+    ...(catalogue.detail ? { detail: catalogue.detail } : {}),
+  };
 }
 
 /**
@@ -350,8 +384,14 @@ export interface AuditRequest {
  * The order is the one the rules ask for: the cache first, then the model,
  * then the grounding gate, and only then the write back into the cache. An
  * answer that could not be reached comes back as `unknown` with the reason a
- * person reads, and nothing is written — a failed run leaves no answer, so
+ * person reads, and no answer is written — a failed run leaves no answer, so
  * the next run is allowed to try again.
+ *
+ * A cut-off answer leaves a marker of its own, under a key of its own, and
+ * the marker lives for an hour. It is not an answer, so it never makes the
+ * pull request look audited, and the merge gate never reads it. A person who
+ * presses "Run check" is not held back by it: the marker is for the events,
+ * not for the person asking.
  *
  * A pull request with no changed files is refused before anything is spent:
  * the grounding of an answer is against the files the diff changed, and an
@@ -389,15 +429,6 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
   }
 
   if (cached.kind === 'hit') {
-    if (cached.value.kind === 'cutOff') {
-      // The answer was cut off the last time, and the same diff is asked
-      // about again: the same answer would be cut off again.
-      return {
-        kind: 'unknown',
-        reason: REASON_CUT_OFF,
-        code: 'cut_off',
-      };
-    }
     const stored = cached.value;
     return {
       kind: 'answered',
@@ -415,6 +446,21 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     };
   }
 
+  if (request.scope.kind !== 'action') {
+    // The answer was cut off the last time and the marker of it is still
+    // fresh. Asking again would pay for the same cut-off answer again, so
+    // the run answers what is known instead. A person pressing the button is
+    // not held back by a marker: the marker is for the events.
+    const marker = await readCutOffMarker(request.diffHash, request.contextDigest);
+    if (marker.kind === 'fresh') {
+      return {
+        kind: 'unknown',
+        reason: REASON_CUT_OFF,
+        code: 'cut_off',
+      };
+    }
+  }
+
   const outcome = await runTool<PrAudit>({
     tool: AUDIT_TOOL,
     prompt: request.prompt,
@@ -425,13 +471,12 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
   if (outcome.kind !== 'answered') {
     if (outcome.code === 'cut_off') {
       // The answer was cut off. The same diff is asked about again on the
-      // next event, and it would be cut off again, so the cut-off answer is
-      // stored as a marker: the next run answers "it was cut off" without
-      // paying for the same cut-off answer twice.
+      // next event, and it would be cut off again, so the cut-off is marked
+      // under a key of its own: the next run answers "it was cut off"
+      // without paying for the same cut-off answer twice. The marker lives
+      // for an hour, and it never stands in for an answer.
       try {
-        await writeAuditCache(request.scope, request.diffHash, request.contextDigest, {
-          kind: 'cutOff',
-        });
+        await writeCutOffMarker(request.scope, request.diffHash, request.contextDigest);
       } catch {
         // The marker could not be stored. The reason still says what
         // happened, and the next run pays for the answer again.
@@ -469,6 +514,7 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     fromCache: false,
     cached: written,
     grounding,
+    ...(outcome.detail ? { detail: outcome.detail } : {}),
   };
 }
 
@@ -682,14 +728,18 @@ export function classifyLlmError(error: unknown): LlmFailure {
   // for a rate limit. Nothing on record says that the platform answers with
   // them, so the message is read as well: a quota that arrives as 403 still
   // has to read as a quota, not as a model that could not be reached.
+  //
+  // The module being off is read first, because it is the most specific of
+  // the three: a site whose AI is not enabled has not run out of credits,
+  // whatever else the message says.
+  if (mentionsThatTheModuleIsOff(message)) {
+    return { reason: REASON_AI_NOT_ENABLED, code: 'not_enabled', detail };
+  }
   if (detail.status === 402 || mentionsQuota(message)) {
     return { reason: REASON_OUT_OF_CREDITS, code: 'out_of_credits', detail };
   }
   if (detail.status === 429 || mentionsRateLimit(message)) {
     return { reason: REASON_MODEL_BUSY, code: 'busy', detail };
-  }
-  if (mentionsThatTheModuleIsOff(message)) {
-    return { reason: REASON_AI_NOT_ENABLED, code: 'not_enabled', detail };
   }
   return { reason: REASON_MODEL_UNREACHABLE, code: 'unreachable', detail };
 }
@@ -697,12 +747,20 @@ export function classifyLlmError(error: unknown): LlmFailure {
 /**
  * Whether the failure says that the credits ran out.
  *
+ * The words are matched whole: an authorisation failure that talks about
+ * credentials is not a quota, and a word boundary is what tells the two
+ * apart.
+ *
  * @param message the message the platform gave
  * @returns whether the message says the credits ran out
  */
 function mentionsQuota(message: string): boolean {
   const text = message.toLowerCase();
-  return text.includes('quota') || text.includes('credit') || text.includes('insufficient funds');
+  return (
+    /\bquota\b/.test(text) ||
+    /\bcredits?\b/.test(text) ||
+    /\binsufficient funds\b/.test(text)
+  );
 }
 
 /**

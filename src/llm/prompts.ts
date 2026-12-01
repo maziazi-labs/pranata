@@ -72,17 +72,18 @@ export interface AuditPromptInput {
  * @returns the prompt, in the order the sections are sent
  */
 export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
+  const criteria = input.acceptanceCriteria.filter((criterion) => criterion.trim().length > 0);
   return {
     system: auditSystemPrompt(),
     user: [
       writtenRulesSection(input.writtenRules),
-      acceptanceCriteriaSection(input.issueKey, input.acceptanceCriteria),
+      acceptanceCriteriaSection(input.issueKey, criteria),
       diffSection(input.changedFiles, input.packedDiff, input.packedNote),
     ]
       .filter((section) => section !== null)
       .join('\n\n'),
     allowed: {
-      criteria: [...input.acceptanceCriteria],
+      criteria: [...criteria],
       documents: input.writtenRules.map((rule) => rule.title),
     },
   };
@@ -122,14 +123,41 @@ export function auditUserMessageBudget(): number {
  * The budget the diff itself has to fit in.
  *
  * The caller builds the sections of the prompt that do not change with every
- * push first, and asks how much room is left for the diff. The diff is
- * packed to that number, and the packer is told about the rest.
+ * push first, and asks how much room is left for the diff. The frame of the
+ * diff section — the heading, the changed files, the markers and the note —
+ * is counted as well: a diff packed to the last token of the budget is a
+ * request that does not fit, because the frame is sent with it.
  *
- * @param otherSections the user message without the diff
- * @returns the tokens the diff may use
+ * @param otherSections the user message without the diff section
+ * @param diffFrame the frame of the diff section
+ * @returns the tokens the diff text may use
  */
-export function auditDiffBudget(otherSections: string): number {
-  return Math.max(0, auditUserMessageBudget() - estimateTokens(otherSections));
+export function auditDiffBudget(otherSections: string, diffFrame: string): number {
+  return Math.max(
+    0,
+    auditUserMessageBudget() -
+      estimateTokens(otherSections) -
+      estimateTokens(diffFrame),
+  );
+}
+
+/**
+ * The frame of the diff section: everything around the diff itself.
+ *
+ * The frame is the heading, the list of changed files, the markers the diff
+ * is written between, and the note about what the packer left out. It is
+ * what the diff section costs when the diff text is empty, and it is counted
+ * against the budget of the diff — the diff text is what is left over.
+ *
+ * @param changedFiles the files the pull request changed
+ * @param packedNote what the packer left out, when it left something out
+ * @returns the frame of the diff section
+ */
+export function auditDiffFrame(
+  changedFiles: readonly string[],
+  packedNote: string | null,
+): string {
+  return diffFramePieces(changedFiles, packedNote).join('\n');
 }
 
 /**
@@ -224,6 +252,32 @@ function diffSection(
     parts.push(`### What is missing from the diff`, ...fence('missing', packedNote));
   }
   return parts.join('\n');
+}
+
+/**
+ * The pieces of the diff section with the diff text left out.
+ *
+ * The pieces are the ones {@link diffSection} builds, with the diff between
+ * its markers and nothing in it: the heading, the changed files, the
+ * markers and the note. The frame is what the section costs besides the
+ * diff, and it is counted against the diff's own budget.
+ *
+ * @param changedFiles the files the pull request changed
+ * @param packedNote what the packer left out, when it left something out
+ * @returns the pieces of the frame
+ */
+function diffFramePieces(changedFiles: readonly string[], packedNote: string | null): string[] {
+  const parts: string[] = [
+    '### Changed files',
+    ...fence('changed-files', changedFiles.join('\n')),
+    '### Diff',
+    '<diff>',
+    '</diff>',
+  ];
+  if (packedNote !== null && packedNote.length > 0) {
+    parts.push(`### What is missing from the diff`, ...fence('missing', packedNote));
+  }
+  return parts;
 }
 
 /**

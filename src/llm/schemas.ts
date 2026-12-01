@@ -436,15 +436,6 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
       detail: 'the answer about the intent of the diff could not be read',
     };
   }
-  if (mixed === true && couldNotTell === true) {
-    // The model cannot both mix intents and not be able to tell; an answer
-    // that says both is an answer that cannot be read.
-    return {
-      ok: false,
-      code: 'mixed_intent_contradiction',
-      detail: 'the answer said the diff mixes intents and that it could not be told',
-    };
-  }
 
   const readContradictions: Contradiction[] = [];
   for (const entry of contradictions.value) {
@@ -478,7 +469,13 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
       uncoveredCriteria,
       mixedIntent: {
         mixed,
-        couldNotTell: couldNotTell === true,
+        // The flag is the gate's own, not the model's: the tool does not ask
+        // for it, so an answer that carries one is an answer that says it
+        // could not tell — and that is what the gate decides, after it has
+        // checked the files the model named. The value the model wrote is
+        // read for its shape and then left aside; it is restored when a
+        // stored answer is read back, in {@link parseCachedAudit}.
+        couldNotTell: false,
         reason: mixedReason,
         files: mixedFiles,
       },
@@ -531,25 +528,24 @@ export interface GroundingContext {
  * a run that answers from the cache can say the same thing about the answer
  * as the run that paid for it.
  *
- * A cut-off answer is stored too, as a marker of its own: the answer is the
- * same every time the same diff is asked about, so paying for it again on
- * every event buys the same cut-off answer again.
+ * A cut-off answer is not stored here: it is not an answer, and a key that
+ * holds one reads as a key that holds an answer. The cut-off is marked under
+ * a key of its own, by the store, for an hour.
  */
-export type CachedAudit =
-  | {
-      kind: 'answered';
-      /** The grounded audit. */
-      audit: PrAudit;
-      /** The paths that were dropped because the diff did not change them. */
-      droppedPaths: string[];
-      /** The findings that were removed because nothing in them was grounded. */
-      droppedFindings: number;
-      /** The covered criteria that were moved to the uncovered list. */
-      movedCoverage: number;
-      /** Whether a mixed-intent claim lost the file it was about. */
-      lostMixedClaim: boolean;
-    }
-  | { kind: 'cutOff' };
+export interface CachedAudit {
+  /** The stored value is an answer. */
+  kind: 'answered';
+  /** The grounded audit. */
+  audit: PrAudit;
+  /** The paths that were dropped because the diff did not change them. */
+  droppedPaths: string[];
+  /** The findings that were removed because nothing in them was grounded. */
+  droppedFindings: number;
+  /** The covered criteria that were moved to the uncovered list. */
+  movedCoverage: number;
+  /** Whether a mixed-intent claim lost the file it was about. */
+  lostMixedClaim: boolean;
+}
 
 /**
  * Reads an audit that was stored in the cache.
@@ -559,6 +555,12 @@ export type CachedAudit =
  * that holds something this version cannot read is `invalid`, and the run
  * asks the model again instead of answering from a shape it does not
  * understand.
+ *
+ * The "could not tell" of the gate is restored here: it is not a field of
+ * the answer the model gave — the model cannot set it — so it is read out of
+ * the stored value itself. A stored answer that says the diff mixes intents
+ * and that it could not be told is an answer that contradicts itself, and it
+ * is refused.
  *
  * @param value the value that was stored
  * @returns the audit and its counts, or the reason it could not be read
@@ -571,8 +573,12 @@ export function parseCachedAudit(value: unknown): ParseResult<CachedAudit> {
       detail: 'the cached answer is not an audit this version can read',
     };
   }
-  if (value['kind'] === 'cutOff') {
-    return { ok: true, value: { kind: 'cutOff' } };
+  if (value['kind'] !== 'answered') {
+    return {
+      ok: false,
+      code: 'cached_answer_unreadable',
+      detail: 'the cached value is not an answer this version can read',
+    };
   }
   const audit = parsePrAudit(value['audit']);
   if (!audit.ok) {
@@ -580,6 +586,23 @@ export function parseCachedAudit(value: unknown): ParseResult<CachedAudit> {
       ok: false,
       code: 'cached_answer_unreadable',
       detail: `the cached answer cannot be read: ${audit.detail}`,
+    };
+  }
+  const couldNotTell = readCouldNotTell(value['audit']);
+  if (couldNotTell === null) {
+    return {
+      ok: false,
+      code: 'cached_answer_unreadable',
+      detail: 'the cached answer does not say whether the intent could be told apart',
+    };
+  }
+  if (audit.value.mixedIntent.mixed && couldNotTell) {
+    // The stored answer says the diff mixes intents and that it could not be
+    // told. An answer that contradicts itself cannot be read.
+    return {
+      ok: false,
+      code: 'mixed_intent_contradiction',
+      detail: 'the cached answer said the diff mixes intents and that it could not be told',
     };
   }
   const droppedPaths = readTextArray(value['droppedPaths'], { optional: true });
@@ -602,13 +625,41 @@ export function parseCachedAudit(value: unknown): ParseResult<CachedAudit> {
     ok: true,
     value: {
       kind: 'answered',
-      audit: audit.value,
+      audit: {
+        ...audit.value,
+        mixedIntent: { ...audit.value.mixedIntent, couldNotTell },
+      },
       droppedPaths,
       droppedFindings,
       movedCoverage,
       lostMixedClaim,
     },
   };
+}
+
+/**
+ * Reads the "could not tell" out of a stored answer.
+ *
+ * The flag is the gate's own, so it is not part of the answer the model
+ * gave: it is read out of the stored value itself. An answer that was stored
+ * before the flag existed reads as `false`.
+ *
+ * @param stored the stored audit
+ * @returns the flag, or `null` when it is not one
+ */
+function readCouldNotTell(stored: unknown): boolean | null {
+  if (!isRecord(stored)) {
+    return null;
+  }
+  const mixedIntent = stored['mixedIntent'];
+  if (!isRecord(mixedIntent)) {
+    return null;
+  }
+  const flag = mixedIntent['couldNotTell'];
+  if (flag === undefined) {
+    return false;
+  }
+  return typeof flag === 'boolean' ? flag : null;
 }
 
 /**
@@ -744,7 +795,14 @@ export function groundAudit(
     [...coveredCriteria, ...uncoveredCriteria].map((entry) => normalizeText(entry.criterion)),
   );
   for (const criterion of context.criteria) {
-    if (answered.has(normalizeText(criterion))) {
+    const text = normalizeText(criterion);
+    if (text.length === 0) {
+      // A blank line on the ticket is not a criterion. Reporting it would
+      // put a criterion in the list that the parser refuses to read, and
+      // every answer that carries it would be read back as invalid.
+      continue;
+    }
+    if (answered.has(text)) {
       continue;
     }
     uncoveredCriteria.push({
@@ -795,10 +853,10 @@ export function groundAudit(
  * Puts a piece of text into the spelling a set of texts is compared by.
  *
  * A model may write a criterion with a space at the end of it, with a
- * different case, with quotes around it, with a checkbox in front of it, or
- * with two spaces where the ticket has one. The text is still the same text,
- * and a text that is dropped for a space at the end of it is a text that
- * silently disappeared from the report.
+ * different case, with quotes around it, with a checkbox in front of it, with
+ * the number of a list in front of it, or with two spaces where the ticket
+ * has one. The text is still the same text, and a text that is dropped for a
+ * space at the end of it is a text that silently disappeared from the report.
  *
  * @param text the text as it was written
  * @returns the text without its spaces, its case and its punctuation
@@ -808,8 +866,9 @@ function normalizeText(text: string): string {
     .trim()
     .replace(/^\[(?:x|X| )?\]\s*/, '')
     .replace(/^[-*]\s+/, '')
-    .replace(/^["\u201c\u2018']+/, '')
-    .replace(/["\u201c\u201d\u2018\u2019]+$/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .replace(/^["“‘']+/, '')
+    .replace(/["“”‘’]+$/, '')
     .replace(/\s+/g, ' ')
     .replace(/[.!?]+$/, '')
     .trim()

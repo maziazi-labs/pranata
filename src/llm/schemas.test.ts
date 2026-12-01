@@ -142,6 +142,44 @@ describe('the parser of the audit', () => {
 
     expect(parsed.ok).toBe(false);
   });
+
+  it('does not let the model set the "could not tell" of its own answer', () => {
+    const parsed = parsePrAudit({
+      coveredCriteria: [],
+      uncoveredCriteria: [],
+      mixedIntent: {
+        mixed: true,
+        couldNotTell: true,
+        reason: 'Could not tell.',
+        files: ['src/export/report.ts'],
+      },
+      contradictions: [],
+      summary: 'The export writes one file per invoice.',
+    });
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.mixedIntent.couldNotTell).toBe(false);
+  });
+
+  it('refuses an answer whose "could not tell" is not a yes or a no', () => {
+    const parsed = parsePrAudit({
+      coveredCriteria: [],
+      uncoveredCriteria: [],
+      mixedIntent: {
+        mixed: false,
+        couldNotTell: 'maybe',
+        reason: 'The diff only changes how the report is written.',
+        files: [],
+      },
+      contradictions: [],
+      summary: 'The export writes one file per invoice.',
+    });
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.code).toBe('mixed_intent_unreadable');
+  });
 });
 
 describe('the cached audit', () => {
@@ -188,12 +226,110 @@ describe('the cached audit', () => {
     expect(parsed.value.audit.mixedIntent.couldNotTell).toBe(true);
   });
 
-  it('is read as a cut-off marker', () => {
+  it('is refused when it is a cut-off marker, because a marker is not an answer', () => {
     const parsed = parseCachedAudit({ kind: 'cutOff' });
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.code).toBe('cached_answer_unreadable');
+  });
+
+  it('is refused when it says the diff mixes intents and that it could not be told', () => {
+    const audit = auditOf('audit-answer.json');
+    const parsed = parseCachedAudit({
+      kind: 'answered',
+      audit: {
+        ...audit,
+        mixedIntent: {
+          mixed: true,
+          couldNotTell: true,
+          reason: 'Could not tell.',
+          files: [],
+        },
+      },
+      droppedPaths: [],
+      droppedFindings: 0,
+      movedCoverage: 0,
+      lostMixedClaim: false,
+    });
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.code).toBe('mixed_intent_contradiction');
+  });
+
+  it('is refused when the "could not tell" it holds is not a yes or a no', () => {
+    const audit = auditOf('audit-answer.json');
+    const parsed = parseCachedAudit({
+      kind: 'answered',
+      audit: {
+        ...audit,
+        mixedIntent: {
+          mixed: false,
+          couldNotTell: 'maybe',
+          reason: 'Could not tell.',
+          files: [],
+        },
+      },
+      droppedPaths: [],
+      droppedFindings: 0,
+      movedCoverage: 0,
+      lostMixedClaim: false,
+    });
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.code).toBe('cached_answer_unreadable');
+  });
+
+  it('carries the remainder of the ticket and the moved coverage through the round trip', () => {
+    const audit = auditOf('audit-answer.json');
+    const grounded = groundAudit(
+      { ...audit, uncoveredCriteria: [] },
+      ['src/export/report.ts'],
+      CONTEXT,
+    );
+    const parsed = parseCachedAudit({
+      kind: 'answered',
+      audit: grounded.audit,
+      droppedPaths: grounded.droppedPaths,
+      droppedFindings: grounded.droppedFindings,
+      movedCoverage: grounded.movedCoverage,
+      lostMixedClaim: grounded.lostMixedClaim,
+    });
 
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(parsed.value.kind).toBe('cutOff');
+    const skipped = parsed.value.audit.uncoveredCriteria.filter(
+      (entry) => entry.reason === REASON_CRITERION_NOT_ANSWERED,
+    );
+    expect(skipped.map((entry) => entry.criterion)).toEqual([
+      "The export respects the user's timezone.",
+      'Currency conversion stays in the service layer.',
+    ]);
+    expect(parsed.value.movedCoverage).toBe(0);
+  });
+
+  it('carries a moved coverage through the round trip', () => {
+    const audit = auditOf('audit-answer-hallucinated.json');
+    const grounded = groundAudit(audit, ['src/export/timezone.ts'], CONTEXT);
+    const parsed = parseCachedAudit({
+      kind: 'answered',
+      audit: grounded.audit,
+      droppedPaths: grounded.droppedPaths,
+      droppedFindings: grounded.droppedFindings,
+      movedCoverage: grounded.movedCoverage,
+      lostMixedClaim: grounded.lostMixedClaim,
+    });
+
+    expect(grounded.movedCoverage).toBe(1);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.movedCoverage).toBe(1);
+    const moved = parsed.value.audit.uncoveredCriteria.find(
+      (entry) => entry.criterion === 'The export writes one file per invoice.',
+    );
+    expect(moved?.reason).toBe(REASON_COVERAGE_UNCONFIRMED);
   });
 
   it('is refused when the answer inside it is of a shape this version cannot read', () => {
@@ -393,5 +529,42 @@ describe('the grounding gate', () => {
     expect(grounded.audit.mixedIntent.couldNotTell).toBe(true);
     expect(grounded.audit.mixedIntent.mixed).toBe(false);
     expect(grounded.audit.mixedIntent.reason).toBe(REASON_MIXED_INTENT_UNTOLD);
+  });
+
+  it('leaves a blank line on the ticket out of the report', () => {
+    const audit = auditOf('audit-answer.json');
+    const withBlank: GroundingContext = {
+      ...CONTEXT,
+      criteria: [...CONTEXT.criteria, '   '],
+    };
+
+    const grounded = groundAudit(
+      { ...audit, uncoveredCriteria: [] },
+      ['src/export/report.ts'],
+      withBlank,
+    );
+
+    expect(
+      grounded.audit.uncoveredCriteria.some((entry) => entry.criterion.trim().length === 0),
+    ).toBe(false);
+  });
+
+  it('forgives the number of a list in front of a criterion', () => {
+    const audit = auditOf('audit-answer.json');
+    const numbered: PrAudit = {
+      ...audit,
+      coveredCriteria: [
+        {
+          criterion: '1. The export writes one file per invoice.',
+          evidence: audit.coveredCriteria[0]!.evidence,
+          files: ['src/export/report.ts'],
+        },
+      ],
+    };
+
+    const grounded = groundAudit(numbered, ['src/export/report.ts'], CONTEXT);
+
+    expect(grounded.audit.coveredCriteria).toHaveLength(1);
+    expect(grounded.droppedFindings).toBe(0);
   });
 });

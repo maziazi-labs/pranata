@@ -7,6 +7,8 @@ import {
   claimLlmRun,
   cleanupPullRequest,
   completeLlmRun,
+  CUT_OFF_MARKER_TTL_MS,
+  cutOffMarkerKey,
   DEFAULT_LLM_COOLDOWN_MS,
   eventScope,
   guideCacheKey,
@@ -25,6 +27,7 @@ import {
   prLastLlmRunAtKey,
   prStateKey,
   readAuditCache,
+  readCutOffMarker,
   readGuideCache,
   readLastLlmRun,
   readOpenPrIndex,
@@ -35,6 +38,7 @@ import {
   savePrState,
   upsertOpenPr,
   writeAuditCache,
+  writeCutOffMarker,
   writeGuideCache,
   type ActionScope,
   type CacheParser,
@@ -726,6 +730,28 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.retryAfterMs).toBe(0);
   });
 
+  it('does not take a cut-off marker for an answer, and locks nobody out', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+    await writeCutOffMarker(eventScope(EVENT), 'diff-1', 'ctx-1', 1_000);
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+
+    expect(claim.allowed).toBe(true);
+    expect(claim.reason).toBe('claimed');
+  });
+
   it('answers again when the answer it had is not in the cache', async () => {
     await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
@@ -1063,6 +1089,40 @@ describe('kvsStore — the caches', () => {
     );
 
     failingSet.mockRestore();
+  });
+});
+
+describe('kvsStore — the cut-off marker', () => {
+  it('is kept under a key of its own, not under the key of the answer', async () => {
+    await writeCutOffMarker(eventScope(EVENT), 'diff', 'ctx');
+
+    expect(fake.store.has(cutOffMarkerKey('diff', 'ctx'))).toBe(true);
+    expect(fake.store.has(auditCacheKey('diff', 'ctx'))).toBe(false);
+  });
+
+  it('is fresh for an hour and stale after that', async () => {
+    await writeCutOffMarker(eventScope(EVENT), 'diff', 'ctx', 1_000);
+
+    expect(await readCutOffMarker('diff', 'ctx', 1_000)).toEqual({ kind: 'fresh' });
+    expect(await readCutOffMarker('diff', 'ctx', 1_000 + CUT_OFF_MARKER_TTL_MS - 1)).toEqual({
+      kind: 'fresh',
+    });
+    expect(await readCutOffMarker('diff', 'ctx', 1_000 + CUT_OFF_MARKER_TTL_MS)).toEqual({
+      kind: 'stale',
+    });
+  });
+
+  it('is absent when there is none, and unreadable when the store cannot be reached', async () => {
+    expect(await readCutOffMarker('diff', 'ctx')).toEqual({ kind: 'absent' });
+
+    fake.switches.failGet = true;
+    expect(await readCutOffMarker('diff', 'ctx')).toEqual({ kind: 'unreadable' });
+  });
+
+  it('is unreadable when what the store holds is not a marker', async () => {
+    fake.store.set(cutOffMarkerKey('diff', 'ctx'), { value: { cutOff: true } });
+
+    expect(await readCutOffMarker('diff', 'ctx')).toEqual({ kind: 'unreadable' });
   });
 });
 
