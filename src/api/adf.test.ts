@@ -97,4 +97,33 @@ describe('the words of a document', () => {
     expect(adfToText(null)).toBeNull();
     expect(adfToText({})).toBeNull();
   });
+
+  it('gives a block card a line of its own', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'blockCard',
+          attrs: { url: 'https://site.atlassian.net/wiki/pages/98765' },
+        },
+        {
+          type: 'blockCard',
+          attrs: { url: 'https://site.atlassian.net/wiki/pages/98766' },
+        },
+      ],
+    });
+
+    expect(text).toBe(
+      'https://site.atlassian.net/wiki/pages/98765\nhttps://site.atlassian.net/wiki/pages/98766\n',
+    );
+  });
+
+  it('stops at the depth a document may have', () => {
+    let node: Record<string, unknown> = { type: 'text', text: 'the words' };
+    for (let depth = 0; depth < 60; depth += 1) {
+      node = { type: 'paragraph', content: [node] };
+    }
+
+    expect(adfToText(node)).not.toContain('the words');
+  });
 });

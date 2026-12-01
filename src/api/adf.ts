@@ -31,7 +31,6 @@ const INLINE_NODES = new Set([
   'emoji',
   'date',
   'inlineCard',
-  'blockCard',
   'link',
   'underline',
   'textColor',
@@ -46,6 +45,15 @@ const INLINE_NODES = new Set([
  * end with an empty one.
  */
 const CONTAINER_NODES = new Set(['doc']);
+
+/**
+ * How deep a document may be.
+ *
+ * A document is a tree, and a tree that is very deep is a tree nobody wrote.
+ * The depth is bounded so that a document cannot make this reader work
+ * forever.
+ */
+const MAX_DEPTH = 50;
 
 /**
  * The text of a field that may be written in the document format.
@@ -70,6 +78,19 @@ export function readTextField(value: unknown): string | null {
  * @returns the text of the document, or `null` when the value is not one
  */
 export function adfToText(value: unknown): string | null {
+  return adfText(value, 0);
+}
+
+/**
+ * The words of a document, one block per line.
+ *
+ * @param value the value to read
+ * @param depth how deep this node is
+ * @returns the text of the document, or `null` when the value is not one
+ */
+function adfText(value: unknown, depth: number): string | null {
+  if (depth > MAX_DEPTH) return '';
+
   const node = readRecord(value);
   if (node === null) return null;
 
@@ -85,18 +106,22 @@ export function adfToText(value: unknown): string | null {
   if (type === 'date') {
     return readString(readRecord(node['attrs'])?.['timestamp']) ?? '';
   }
-  if (type === 'inlineCard' || type === 'blockCard') {
+  if (type === 'inlineCard') {
     return readString(readRecord(node['attrs'])?.['url']) ?? '';
+  }
+  if (type === 'blockCard') {
+    // A block card is a block: it has a line of its own.
+    return `${readString(readRecord(node['attrs'])?.['url']) ?? ''}\n`;
   }
 
   let text = '';
   for (const child of children ?? []) {
-    const part = adfToText(child);
+    const part = adfText(child, depth + 1);
     if (part !== null) text += part;
   }
 
   // A node that carries words rather than a block does not end a line; every
-  // other node does.
+  // other node does. A block card is a block, and it ends a line of its own.
   if (type !== null && (INLINE_NODES.has(type) || CONTAINER_NODES.has(type))) return text;
   return `${text}\n`;
 }

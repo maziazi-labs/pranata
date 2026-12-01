@@ -46,6 +46,10 @@ this file is the contract a reviewer needs.
    the status it came with, and so does a read that failed: a 200 that could
    not be read is a different thing from a 404, and the logs have to say
    which one it was.
+8. **What could not be read is named.** A field the site refused, an entry
+   that was left out, a directory that was not walked: the answer says so,
+   so that the caller can tell a thing that is not there from a thing that
+   could not be read.
 
 ## What a caller gets
 
@@ -79,7 +83,7 @@ A status the platform answers with that is none of these (a 302, a 429) is
 
 `refused` is its own code because a request the platform **refused** is not a
 request that was forbidden: a site that has no acceptance-criteria field
-answers a 400, and the issue is read again without that field.
+answers a 400, and the fields are then asked for one at a time.
 
 ## The reads
 
@@ -90,7 +94,7 @@ answers a 400, and the issue is read again without that field.
 | `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, and the lines it changed |
 | `readPullRequestCommits` | `…/commits` | The commits and the first line of each message |
 | `listRepositoryPaths` | `…/src/{commit}/…` | The paths of the files of the repository, and whether the listing saw all of them |
-| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text |
+| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text, and the criteria fields the site refused |
 | `readJiraComments` | `GET /rest/api/3/issue/{key}/comment` | The comments, and whether every page of them was read |
 | `readJiraRemoteLinks` | `GET /rest/api/3/issue/{key}/remotelink` | The links of the ticket that point outside Jira |
 | `readConfluencePage` | `GET /wiki/api/v2/pages/{id}?body-format=storage` | The page, its title and its body |
@@ -100,8 +104,17 @@ carries the UUID and no slug. The slug form of the path is used when the
 caller knows both halves of it — the panel knows them from the page's URL, a
 trigger does not.
 
+The platform spells its uuid in more than one way, and a spelling it does
+not know answers that there is no such thing. The spellings are therefore
+tried in turn — the slugs, the bare uuid, and the uuid with the braces the
+platform writes it with — and the one that answers is the one the read goes
+on with. The braces are written into the path **encoded**, because a path may
+not hold them raw.
+
 The diff is read as **text**: the platform answers that endpoint with
-`text/plain`, and `src/core/filterCleanDiff.ts` reads that format.
+`text/plain`, and `src/core/filterCleanDiff.ts` reads that format. A body
+that is not a diff is refused rather than read as an empty diff: an empty
+body is an empty diff, and anything else is a body this client cannot read.
 
 The page is read in the **storage** format, which is the format the decisions
 are written in. A page read in the wrong format has no headings, and a page
@@ -113,27 +126,33 @@ them.
 The fields of a ticket are written in the **Atlassian Document Format**, and
 the text of them is flattened at the boundary, in `adf.ts` — one block per
 line. Everything above the boundary reads text, and the slice in
-`src/core/contextSlice.ts` reads a criterion out of a line.
+`src/core/contextSlice.ts` reads a criterion out of a line. A criteria field
+that the platform sends as a **list** of criteria is kept as a list, because
+that is what the slice reads.
 
 The acceptance criteria are read from whichever field the ticket keeps them
 in: Jira Cloud's own field is `customfield_10111`, a team that keeps them in
 a field of its own names that field, and `pickAcceptanceCriteriaField()`
 answers which one carries them. The field that carries them is asked for by
 name, and a field that is not asked for is not returned. A site that **has
-no such field** answers a 400, and the issue is read again without it: a
-ticket without criteria is a ticket without criteria, not a ticket that could
-not be read.
+no such field** answers a 400, and the fields are then asked for **one at a
+time**, so that one field the site does not have does not take the other
+fields with it. The fields the site refused are named in the answer
+(`refusedCriteriaFields`): a refused field is not a ticket without criteria,
+it is a ticket whose criteria could not be read, and the caller says
+`unknown` rather than `skipped` when the list is not empty.
 
 A Confluence page is attached to a ticket as a **remote link**, not as an
 issue link — an issue link is a relation between two tickets. The page the
 check is made against is therefore found in the remote links
-(`readJiraRemoteLinks` and `findConfluencePageIdInRemoteLinks`). The older
-issue-link shape is still read by `findLinkedConfluencePageId`.
+(`readJiraRemoteLinks` and `findConfluencePageIdInRemoteLinks`), and the id
+of the page is read out of the address of the link.
 
 The comments of a ticket are read in pages, and the page that was asked for
 does not decide where the reading ends: the platform says where the next
-page begins, how many comments there are in all, and whether the page is the
-last one.
+page begins — by an index or by a cursor — how many comments there are in
+all, and whether the page is the last one. A page that is short **and** that
+the platform says is not the last one does not end the reading.
 
 ## What is bounded
 
@@ -143,14 +162,19 @@ last one.
 | Pages of one list | 20 |
 | Directories of one level of the tree | 16 |
 | Levels of the tree | 3 |
+| Calls of one listing of the tree | 40 |
 | Comments of one issue | 20 pages of 100 |
+| Reads of one issue when the site refuses the fields | 4 |
 | Characters of one path segment | 128 |
 | Characters of one name in the tree | 128 |
+| Depth of one document | 50 |
 
 What does not fit is **reported**, not hidden: a diffstat that ran out of
 pages answers `complete: false`, a list of commits answers `complete: false`,
 the tree answers `complete: false`, and a comment that could not be read
-answers `complete: false` as well.
+answers `complete: false` as well. The tree answers `complete: false` when
+its calls are spent too: the bounds of the tree multiply, and a walk that
+outruns the time of the function is a walk that never answers at all.
 
 ## What was measured, and what was not
 
@@ -171,13 +195,18 @@ The **acceptance-criteria retry** was not measured against a live site either:
 the 400 that a site without the field answers was taken from the platform's
 own answer to a request for a field it does not have.
 
+The **uuid paths of a repository** were not measured either: the recon read
+the repository by its slugs. The spellings are tried in turn, and the one
+that answers is used, because a spelling the platform does not know answers
+that there is no such thing.
+
 ## The scopes the reads need
 
 | Read | Scope |
 |---|---|
 | The pull request | `read:pullrequest:bitbucket` |
 | The diff and the diffstat | `read:repository:bitbucket` |
-| The issue and its comments | `read:jira-work` |
+| The issue, its comments and its remote links | `read:jira-work` |
 | The body of a page | `read:page:confluence` |
 
 The **diff and the diffstat are refused with a 403 without

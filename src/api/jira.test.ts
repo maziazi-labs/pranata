@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   findConfluencePageIdInRemoteLinks,
-  findLinkedConfluencePageId,
   pickAcceptanceCriteriaField,
   readJiraComments,
   readJiraIssue,
@@ -112,6 +111,20 @@ function queue(method: string, status: number, body: string): void {
   fake.queues.set(method, list);
 }
 
+/** A document of one paragraph of words. */
+function document(text: string): Record<string, unknown> {
+  return {
+    type: 'doc',
+    version: 1,
+    content: [
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text }],
+      },
+    ],
+  };
+}
+
 describe('the Jira client', () => {
   beforeEach(() => {
     fake.calls.length = 0;
@@ -133,9 +146,10 @@ describe('the Jira client', () => {
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
-    expect(answer.value.key).toBe('PROJ-114');
-    expect(answer.value.id).toBe('10001');
-    expect(answer.value.fields?.summary).toBe('Export respects the timezone');
+    expect(answer.value.issue.key).toBe('PROJ-114');
+    expect(answer.value.issue.id).toBe('10001');
+    expect(answer.value.issue.fields?.summary).toBe('Export respects the timezone');
+    expect(answer.value.refusedCriteriaFields).toEqual([]);
   });
 
   it('asks for the fields it needs', async () => {
@@ -146,7 +160,7 @@ describe('the Jira client', () => {
     // The fields of a query are written as they are encoded, so the commas
     // between them arrive as `%2C`.
     expect(fake.calls[0]?.url).toBe(
-      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2Cissuelinks%2Ccustomfield_10111%2CacceptanceCriteria',
+      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2Ccustomfield_10111%2CacceptanceCriteria',
     );
   });
 
@@ -181,15 +195,7 @@ describe('the Jira client', () => {
         key: 'PROJ-114',
         fields: {
           summary: 'Export respects the timezone',
-          description: {
-            type: 'doc',
-            content: [
-              {
-                type: 'paragraph',
-                content: [{ type: 'text', text: 'The export uses the ticket timezone.' }],
-              },
-            ],
-          },
+          description: document('The export uses the ticket timezone.'),
         },
       }),
     );
@@ -198,7 +204,9 @@ describe('the Jira client', () => {
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
-    expect(answer.value.fields?.description).toContain('The export uses the ticket timezone.');
+    expect(answer.value.issue.fields?.description).toContain(
+      'The export uses the ticket timezone.',
+    );
   });
 
   it('reads the acceptance criteria as text', async () => {
@@ -208,15 +216,7 @@ describe('the Jira client', () => {
       JSON.stringify({
         key: 'PROJ-114',
         fields: {
-          customfield_10111: {
-            type: 'doc',
-            content: [
-              {
-                type: 'paragraph',
-                content: [{ type: 'text', text: 'The export uses the ticket timezone.' }],
-              },
-            ],
-          },
+          customfield_10111: document('The export uses the ticket timezone.'),
         },
       }),
     );
@@ -225,9 +225,43 @@ describe('the Jira client', () => {
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
-    expect(answer.value.fields?.['customfield_10111']).toContain(
+    expect(answer.value.issue.fields?.['customfield_10111']).toContain(
       'The export uses the ticket timezone.',
     );
+  });
+
+  it('reads the acceptance criteria as a list, and keeps the list', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { customfield_10111: ['The export uses the ticket timezone.'] },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.issue.fields?.['customfield_10111']).toEqual([
+      'The export uses the ticket timezone.',
+    ]);
+  });
+
+  it('does not carry a summary that is not a text against its type', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({ key: 'PROJ-114', fields: { summary: null, labels: ['export'] } }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.issue.fields?.summary).toBeUndefined();
+    expect(answer.value.issue.fields?.['labels']).toEqual(['export']);
   });
 
   it('asks again without the criteria fields when the site refuses them', async () => {
@@ -237,15 +271,28 @@ describe('the Jira client', () => {
       200,
       JSON.stringify({ key: 'PROJ-114', fields: { summary: 'Export respects the timezone' } }),
     );
+    queue('jira', 400, '{"errorMessages":["Field customfield_10111 does not exist"]}');
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'Export respects the timezone', acceptanceCriteria: 'One criterion' },
+      }),
+    );
 
     const answer = await readJiraIssue('PROJ-114');
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
-    expect(answer.value.fields?.summary).toBe('Export respects the timezone');
-    expect(fake.calls[0]?.url).toContain('customfield_10111');
+    expect(answer.value.issue.fields?.summary).toBe('Export respects the timezone');
+    expect(answer.value.issue.fields?.['acceptanceCriteria']).toBe('One criterion');
+    expect(answer.value.refusedCriteriaFields).toEqual(['customfield_10111']);
     expect(fake.calls[1]?.url).toBe(
-      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2Cissuelinks',
+      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels',
+    );
+    expect(fake.calls[3]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2CacceptanceCriteria',
     );
   });
 
@@ -285,6 +332,22 @@ describe('the Jira client', () => {
     expect(fake.calls[0]?.url).toBe(
       '/rest/api/3/issue/PROJ-114/comment?maxResults=100&startAt=0',
     );
+  });
+
+  it('reads a comment whose body is written as a document', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: document('Please split this.') }],
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments[0]?.body).toContain('Please split this.');
   });
 
   it('reads a page of comments that is a plain list', async () => {
@@ -357,6 +420,65 @@ describe('the Jira client', () => {
     );
   });
 
+  it('follows the cursor the platform names in the address of the next page', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        isLast: false,
+        nextPage: 'https://site.atlassian.net/rest/api/3/issue/PROJ-114/comment?cursor=abc%3D',
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&cursor=abc%3D',
+    );
+  });
+
+  it('goes on when the platform says there is more, however short the page was', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        isLast: false,
+        maxResults: 100,
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    expect(answer.value.complete).toBe(true);
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&startAt=1',
+    );
+  });
+
   it('says a comment that could not be read is missing', async () => {
     queue(
       'jira',
@@ -374,6 +496,15 @@ describe('the Jira client', () => {
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(false);
     expect(answer.value.comments).toHaveLength(1);
+  });
+
+  it('says the whole read failed when a page after the first cannot be read', async () => {
+    queue('jira', 200, JSON.stringify({ comments: [{ id: '1', body: 'A comment' }], isLast: false }));
+    queue('jira', 500, 'oops');
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
   });
 
   it('reads the links of an issue that point outside Jira', async () => {
@@ -406,6 +537,11 @@ describe('the Jira client', () => {
     expect(
       findConfluencePageIdInRemoteLinks([
         { url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' },
+      ]),
+    ).toBe('98765');
+    expect(
+      findConfluencePageIdInRemoteLinks([
+        { url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' },
       ]),
     ).toBe('98765');
     expect(findConfluencePageIdInRemoteLinks([{ url: 'https://example.com/other' }])).toBeNull();
@@ -455,37 +591,5 @@ describe('the acceptance criteria of an issue', () => {
     const issue: JiraIssuePayload = { fields: { customfield_10111: ['  '] } };
 
     expect(pickAcceptanceCriteriaField(issue)).toBeNull();
-  });
-});
-
-describe('the page an issue links to', () => {
-  it('finds the page of a Confluence link', () => {
-    const issue: JiraIssuePayload = {
-      fields: {
-        issuelinks: [
-          { link: { url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Design' } },
-        ],
-      },
-    };
-
-    expect(findLinkedConfluencePageId(issue)).toBe('98765');
-  });
-
-  it('finds the page of an old content link', () => {
-    const issue: JiraIssuePayload = {
-      fields: { issuelinks: [{ link: { url: 'https://site.atlassian.net/wiki/content/4242' } }] },
-    };
-
-    expect(findLinkedConfluencePageId(issue)).toBe('4242');
-  });
-
-  it('finds no page when the issue links to none', () => {
-    const issue: JiraIssuePayload = {
-      fields: { issuelinks: [{ link: { url: 'https://example.com/other' } }] },
-    };
-
-    expect(findLinkedConfluencePageId(issue)).toBeNull();
-    expect(findLinkedConfluencePageId({ fields: {} })).toBeNull();
-    expect(findLinkedConfluencePageId({})).toBeNull();
   });
 });

@@ -170,6 +170,35 @@ describe('the Bitbucket client', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it('tries the next spelling of the repository when the platform has no such thing', async () => {
+    queue('bitbucket', 404, '{"message":"no such repository"}');
+    queue('bitbucket', 200, pullRequestBody());
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/%7Brepo-uuid-1%7D/pullrequests/7');
+  });
+
+  it('reads a repository whose uuid the platform spells with braces', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    await readPullRequest({ uuid: '{repo-uuid-1}' }, 7);
+
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
+  });
+
+  it('says there is no such thing when no spelling of the repository answers', async () => {
+    queue('bitbucket', 404, '{"message":"no such repository"}');
+    queue('bitbucket', 404, '{"message":"no such repository"}');
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'not_found', status: 404 } });
+  });
+
   it('refuses a pull request number that is not one', async () => {
     const answer = await readPullRequest(repository, 0);
 
@@ -206,6 +235,30 @@ describe('the Bitbucket client', () => {
     const answer = await readPullRequest(repository, 7);
 
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a pull request that has no title', async () => {
+    queue('bitbucket', 200, JSON.stringify({ id: 7 }));
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a body that is not a diff, rather than believing it', async () => {
+    queue('bitbucket', 200, '<html>not a diff</html>');
+
+    const answer = await readPullRequestDiff(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('reads an empty diff as an empty diff', async () => {
+    queue('bitbucket', 200, '');
+
+    const answer = await readPullRequestDiff(repository, 7);
+
+    expect(answer).toEqual({ ok: true, value: '', status: 200 });
   });
 
   it('reads the diff as the text it is', async () => {
@@ -495,6 +548,36 @@ describe('the Bitbucket client', () => {
     expect(answer.value.commits).toHaveLength(0);
   });
 
+  it('says the commits were cut off when the pages run out', async () => {
+    for (let page = 0; page < 20; page += 1) {
+      queue(
+        'bitbucket',
+        200,
+        JSON.stringify({
+          values: [{ hash: `abc${page}`, message: { raw: 'fix: one' } }],
+          next: 'https://api.bitbucket.org/2.0/next',
+        }),
+      );
+    }
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.commits).toHaveLength(20);
+    expect(answer.status).toBe(200);
+  });
+
+  it('says the whole read failed when a page of commits after the first cannot be read', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [], next: 'https://api.bitbucket.org/next' }));
+    queue('bitbucket', 500, 'oops');
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+  });
+
   it('reads every page of a directory', async () => {
     queue(
       'bitbucket',
@@ -570,5 +653,41 @@ describe('the Bitbucket client', () => {
     expect(fake.calls[1]?.url).toBe(
       '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder?pagelen=100&page=1',
     );
+  });
+
+  it('says the listing is a part of the tree when the calls run out', async () => {
+    // Every directory of the level answers with a directory of its own, so
+    // the walk keeps going until the calls of the listing are spent.
+    for (let call = 0; call < 60; call += 1) {
+      queue(
+        'bitbucket',
+        200,
+        JSON.stringify({
+          values: [{ path: `dir-${call}`, type: 'commit_directory' }],
+        }),
+      );
+    }
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(fake.calls.length).toBeLessThanOrEqual(40);
+  });
+
+  it('says the listing is a part of the tree when a name is a path from the root', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/index.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.paths).toEqual(['src/index.ts']);
   });
 });

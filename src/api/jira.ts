@@ -8,7 +8,9 @@
  * The acceptance criteria are read from whichever field the ticket keeps them
  * in. Jira Cloud's own field is `customfield_10111`; a team that keeps them
  * in a field of its own names that field, and the caller says which fields
- * to ask for.
+ * to ask for. A site that does not have one of them refuses the request, and
+ * the fields are then asked for one at a time: a field the site does not have
+ * must not take the other fields with it.
  *
  * The fields of a ticket are written in the **Atlassian Document Format**,
  * and the text of them is flattened here, at the boundary — see
@@ -38,7 +40,7 @@ const MAX_COMMENT_PAGES = 20;
 export const ACCEPTANCE_CRITERIA_FIELDS = ['customfield_10111', 'acceptanceCriteria'] as const;
 
 /** The fields every read of an issue asks for. */
-const ISSUE_FIELDS = ['summary', 'description', 'labels', 'issuelinks'] as const;
+const ISSUE_FIELDS = ['summary', 'description', 'labels'] as const;
 
 /** A link from a ticket to something outside Jira. */
 export interface JiraRemoteLink {
@@ -48,63 +50,84 @@ export interface JiraRemoteLink {
   title?: string;
 }
 
+/** An issue that was read, and what the site refused to answer. */
+export interface JiraIssueRead {
+  /** The issue, as the platform spells it. */
+  issue: JiraIssuePayload;
+  /**
+   * The acceptance-criteria fields the site does not have.
+   *
+   * A refused field is not a ticket without criteria: it is a ticket whose
+   * criteria this client could not read, and the caller says `unknown` rather
+   * than `skipped` when the list is not empty.
+   */
+  refusedCriteriaFields: string[];
+}
+
 /**
  * Reads one issue.
  *
- * A site that does not have the acceptance-criteria field answers a 400 to a
- * request that asks for it. The read is then made again without that field,
- * so a ticket without criteria is a ticket without criteria and not a ticket
- * that could not be read.
+ * A site that does not have one of the acceptance-criteria fields refuses the
+ * request that asks for it. The issue is then read without the criteria, and
+ * each criteria field is asked for on its own, so that one field the site
+ * does not have does not take the other fields with it. The fields the site
+ * refused are named in the answer, because a caller that is told nothing
+ * would report a ticket without criteria where the truth is that they could
+ * not be read.
  *
  * @param issueKey the key of the issue, such as `PROJ-114`
  * @param criteriaFields the fields the acceptance criteria may live in
- * @returns the issue, or the reason there is no answer
+ * @returns the issue and the refused fields, or the reason there is no answer
  */
 export async function readJiraIssue(
   issueKey: string,
   criteriaFields: readonly string[] = ACCEPTANCE_CRITERIA_FIELDS,
-): Promise<ApiResult<JiraIssuePayload>> {
+): Promise<ApiResult<JiraIssueRead>> {
   const key = safeIssueKey(issueKey);
   if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
   const wanted = [...ISSUE_FIELDS, ...criteriaFields];
-  let body = await readIssue(key, wanted);
-  if (!body.ok && body.failure.code === 'refused' && criteriaFields.length > 0) {
-    body = await readIssue(key, [...ISSUE_FIELDS]);
+  const first = await readIssue(key, wanted);
+  if (first.ok) {
+    const issue = readIssueFields(first.value, criteriaFields);
+    if (issue === null) {
+      return { ok: false, failure: { code: 'unreadable', status: first.status } };
+    }
+    return { ok: true, value: { issue, refusedCriteriaFields: [] }, status: first.status };
   }
-  if (!body.ok) return body;
+  if (first.failure.code !== 'refused' || criteriaFields.length === 0) {
+    return { ok: false, failure: first.failure };
+  }
 
-  const record = readRecord(body.value);
-  const issueFields = readRecord(record?.['fields']);
-  if (record === null || issueFields === null) {
+  // The site refused the request. The issue is read without the criteria
+  // first, so that a ticket is a ticket even when the site has no field for
+  // the criteria at all.
+  const base = await readIssue(key, ISSUE_FIELDS);
+  if (!base.ok) return { ok: false, failure: base.failure };
+
+  const refusedCriteriaFields: string[] = [];
+  let body = base;
+  for (const candidate of criteriaFields) {
+    const probe = await readIssue(key, [...ISSUE_FIELDS, candidate]);
+    if (probe.ok) {
+      body = probe;
+      break;
+    }
+    if (probe.failure.code !== 'refused') {
+      return { ok: false, failure: probe.failure };
+    }
+    refusedCriteriaFields.push(candidate);
+  }
+
+  const issue = readIssueFields(body.value, criteriaFields);
+  if (issue === null) {
     return { ok: false, failure: { code: 'unreadable', status: body.status } };
   }
-
-  // The fields of a ticket are a bag of whatever the site keeps on it, and
-  // the slice in `src/core/contextSlice.ts` reads the ones it knows. The
-  // fields that carry text are read as text here, and the rest is carried as
-  // it is.
-  const fields: JiraIssueFields = {};
-  const summary = readString(issueFields['summary']);
-  if (summary !== null) fields.summary = summary;
-  const description = readTextField(issueFields['description']);
-  if (description !== null) fields.description = description;
-  for (const candidate of criteriaFields) {
-    const text = readTextField(issueFields[candidate]);
-    if (text !== null) fields[candidate] = text;
-  }
-  for (const [name, value] of Object.entries(issueFields)) {
-    if (name in fields) continue;
-    fields[name] = value;
-  }
-
-  const payload: JiraIssuePayload = { fields };
-  const issueKeyValue = readString(record['key']);
-  if (issueKeyValue !== null) payload.key = issueKeyValue;
-  const numericId = readString(record['id']);
-  if (numericId !== null) payload.id = numericId;
-
-  return { ok: true, value: payload, status: body.status };
+  return {
+    ok: true,
+    value: { issue, refusedCriteriaFields },
+    status: body.status,
+  };
 }
 
 /**
@@ -123,6 +146,79 @@ async function readIssue(
     () => api.asApp().requestJira(route`/rest/api/3/issue/${key}?${query}`),
     isRecord,
   );
+}
+
+/**
+ * Reads the fields of an issue.
+ *
+ * The fields of a ticket are a bag of whatever the site keeps on it, and the
+ * slice in `src/core/contextSlice.ts` reads the ones it knows. The fields
+ * that carry text are read as text here, and the rest is carried as it is.
+ *
+ * @param body the body of the answer
+ * @param criteriaFields the fields the acceptance criteria may live in
+ * @returns the issue
+ */
+function readIssueFields(
+  body: unknown,
+  criteriaFields: readonly string[],
+): JiraIssuePayload | null {
+  const record = readRecord(body);
+  const issueFields = readRecord(record?.['fields']);
+  if (issueFields === null) return null;
+
+  const fields: JiraIssueFields = {};
+
+  const summary = readString(issueFields['summary']);
+  if (summary !== null) fields.summary = summary;
+
+  const description = readTextField(issueFields['description']);
+  if (description !== null) fields.description = description;
+
+  for (const candidate of criteriaFields) {
+    const value = issueFields[candidate];
+    if (value === undefined) continue;
+
+    // A list of criteria is carried as a list: the slice in the core reads
+    // a list of criteria, and a document is flattened into text.
+    const list = readArray(value);
+    if (list !== null) {
+      const texts: string[] = [];
+      let allText = true;
+      for (const entry of list) {
+        if (typeof entry !== 'string') {
+          allText = false;
+          break;
+        }
+        texts.push(entry);
+      }
+      if (allText) {
+        fields[candidate] = texts;
+        continue;
+      }
+    }
+
+    const text = readTextField(value);
+    if (text !== null) fields[candidate] = text;
+  }
+
+  for (const [name, value] of Object.entries(issueFields)) {
+    // The fields that were read are not read again: a field that is not a
+    // text — a summary that is `null`, say — must not be carried against
+    // the type it is declared with.
+    if (name === 'summary' || name === 'description') continue;
+    if (criteriaFields.includes(name)) continue;
+    if (name in fields) continue;
+    fields[name] = value;
+  }
+
+  const payload: JiraIssuePayload = { fields };
+  const issueKey = readString(record?.['key']);
+  if (issueKey !== null) payload.key = issueKey;
+  const numericId = readString(record?.['id']);
+  if (numericId !== null) payload.id = numericId;
+
+  return payload;
 }
 
 /**
@@ -145,12 +241,14 @@ export async function readJiraComments(
   const comments: JiraCommentPayload[] = [];
   let complete = true;
   let startAt = 0;
+  let cursor: string | null = null;
+  let status = 200;
 
   for (let round = 0; round < MAX_COMMENT_PAGES; round += 1) {
-    const query = new URLSearchParams({
-      maxResults: String(COMMENT_PAGE_SIZE),
-      startAt: String(startAt),
-    });
+    const query = new URLSearchParams({ maxResults: String(COMMENT_PAGE_SIZE) });
+    if (cursor !== null) query.set('cursor', cursor);
+    else query.set('startAt', String(startAt));
+
     const body = await readJson(
       () => api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment?${query}`),
       isCommentPage,
@@ -158,6 +256,7 @@ export async function readJiraComments(
     if (!body.ok) {
       return round === 0 ? body : { ok: false, failure: body.failure };
     }
+    status = body.status;
 
     const envelope = readRecord(body.value);
     const values = readCommentValues(body.value);
@@ -172,14 +271,15 @@ export async function readJiraComments(
       comments.push(comment);
     }
 
-    const next = nextStartAt(envelope, startAt, values.length);
-    if (next === null) {
+    const next = nextPageOf(envelope, startAt, values.length);
+    if (next.startAt === null && next.cursor === null) {
       return { ok: true, value: { comments, complete }, status: body.status };
     }
-    startAt = next;
+    if (next.startAt !== null) startAt = next.startAt;
+    cursor = next.cursor;
   }
 
-  return { ok: true, value: { comments, complete: false }, status: 200 };
+  return { ok: true, value: { comments, complete: false }, status };
 }
 
 /**
@@ -205,7 +305,7 @@ export async function readJiraRemoteLinks(
   if (!body.ok) return body;
 
   const links: JiraRemoteLink[] = [];
-  for (const entry of body.value as unknown[]) {
+  for (const entry of readArray(body.value) ?? []) {
     const object = readRecord(readRecord(entry)?.['object']);
     const url = readString(object?.['url']);
     if (url === null) continue;
@@ -245,33 +345,6 @@ export function pickAcceptanceCriteriaField(
 }
 
 /**
- * Finds the Confluence page an issue links to.
- *
- * The link is what says which page is about this work: the app does not
- * guess a page by its title. A ticket that links to no page has no written
- * decision to check the diff against, and the caller says so.
- *
- * The links read here are the **issue links** — the relation between two
- * tickets, which carried a Confluence page in the older shape of the API.
- * The remote links of the ticket are read by `readJiraRemoteLinks()`, and
- * the page is found in them by `findConfluencePageIdInRemoteLinks()`.
- *
- * @param issue the issue that was read
- * @returns the id of the page, or `null` when the issue links to no page
- */
-export function findLinkedConfluencePageId(issue: JiraIssuePayload): string | null {
-  const links = issue.fields?.['issuelinks'];
-  for (const entry of readArray(links) ?? []) {
-    const link = readRecord(readRecord(entry)?.['link']);
-    const url = readString(link?.['url']) ?? readString(link?.['href']);
-    if (url === null) continue;
-    const id = pageIdOf(url);
-    if (id !== null) return id;
-  }
-  return null;
-}
-
-/**
  * Finds the Confluence page among the remote links of a ticket.
  *
  * @param links the links the ticket carries
@@ -294,47 +367,104 @@ export function findConfluencePageIdInRemoteLinks(
  * @returns the id of the page, or `null` when the link names no page
  */
 function pageIdOf(url: string): string | null {
-  const match = /\/pages\/(\d+)/.exec(url) ?? /\/content\/(\d+)/.exec(url);
+  const match =
+    /\/pages\/(\d+)/.exec(url) ??
+    /\/content\/(\d+)/.exec(url) ??
+    /[?&]pageId=(\d+)/.exec(url);
   if (match === null) return null;
   const id = match[1];
   return id === undefined ? null : id;
 }
 
 /**
- * Where the next page of comments starts.
+ * Where the next page of comments begins.
  *
  * The platform says how many comments there are in all, and where the next
- * page begins. A page that says no more comments are left is the last page;
- * a page that holds fewer entries than were asked for is the last page as
- * well. Neither is guessed from the size of the page that was asked for.
+ * page begins. A page that says no more comments are left is the last page; a
+ * page that holds fewer entries than were asked for is the last page as
+ * well — unless the platform said that there is more, in which case the read
+ * goes on. Neither is guessed from the size of the page that was asked for.
  *
  * @param envelope the page of the answer
  * @param startAt where this page started
  * @param count how many entries the page held
- * @returns where the next page starts, or `null` when there is no next page
+ * @returns where the next page begins
  */
-function nextStartAt(
+function nextPageOf(
   envelope: Record<string, unknown> | null,
   startAt: number,
   count: number,
-): number | null {
-  if (envelope === null) return null;
+): { startAt: number | null; cursor: string | null } {
+  if (envelope === null) return { startAt: null, cursor: null };
 
   const isLast = envelope['isLast'];
-  if (isLast === true) return null;
+  if (isLast === true) return { startAt: null, cursor: null };
+
+  const next = readNextPage(envelope['nextPage']);
+  if (next !== null) return next;
 
   const total = readNumber(envelope['total']);
-  if (total !== null && startAt + count >= total) return null;
+  if (total !== null && startAt + count >= total) return { startAt: null, cursor: null };
+
+  if (isLast === false) {
+    // The platform says that there is more and did not say where: the read
+    // goes on by the number of entries it has read.
+    return { startAt: startAt + count, cursor: null };
+  }
 
   const maxResults = readNumber(envelope['maxResults']);
-  if (maxResults !== null && count < maxResults) return null;
+  if (maxResults !== null && count < maxResults) return { startAt: null, cursor: null };
+  if (count < COMMENT_PAGE_SIZE) return { startAt: null, cursor: null };
+  return { startAt: startAt + count, cursor: null };
+}
 
-  const nextPage = readRecord(envelope['nextPage']);
-  const nextStart = readNumber(nextPage?.['startAt']);
-  if (nextStart !== null) return nextStart;
+/**
+ * Where the platform says the next page begins.
+ *
+ * The next page is named either as an object with a `startAt` or a `cursor`,
+ * or as the address of the next page, which carries the cursor in it.
+ *
+ * @param value what the platform said
+ * @returns where the next page begins, or `null` when nothing was said
+ */
+function readNextPage(value: unknown): { startAt: number | null; cursor: string | null } | null {
+  const record = readRecord(value);
+  if (record !== null) {
+    const startAt = readNumber(record['startAt']);
+    if (startAt !== null) return { startAt, cursor: null };
+    const cursor = readString(record['cursor']);
+    if (cursor !== null) return { startAt: null, cursor };
+    return null;
+  }
 
-  if (count < COMMENT_PAGE_SIZE) return null;
-  return startAt + count;
+  const address = readString(value);
+  if (address === null) return null;
+
+  const cursor = /[?&]cursor=([^&]+)/.exec(address);
+  if (cursor !== null) {
+    const decoded = decodeCursor(cursor[1] ?? '');
+    if (decoded !== null) return { startAt: null, cursor: decoded };
+  }
+  const startAt = /[?&]startAt=(\d+)/.exec(address);
+  if (startAt !== null) {
+    const index = Number(startAt[1]);
+    if (Number.isSafeInteger(index) && index >= 0) return { startAt: index, cursor: null };
+  }
+  return null;
+}
+
+/**
+ * Reads a cursor out of an address.
+ *
+ * @param value the encoded cursor
+ * @returns the cursor, or `null` when it cannot be read
+ */
+function decodeCursor(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
 }
 
 /**

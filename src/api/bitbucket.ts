@@ -9,8 +9,10 @@
  * the repository's UUID and no slug, and the slug form of the path
  * (`/2.0/repositories/{workspace}/{slug}`) is only usable when the caller
  * knows both halves of it — the panel knows them from the page's URL, a
- * trigger does not. When the caller does know them, they are used, because
- * that form is the one the Day-0 recon measured.
+ * trigger does not. The platform spells its uuid in more than one way, and
+ * the spellings are tried in turn: a spelling the platform does not know
+ * answers that there is no such thing, and the read goes on with the next
+ * one.
  *
  * Every path is built with `route`, and every segment that goes into one is
  * checked first: `route` refuses a segment that would change the path by
@@ -24,6 +26,7 @@ import api, { route } from '@forge/api';
 import type { Route } from '@forge/api';
 
 import { toChangedFileStatus } from '../core/guards';
+import { unwrapUuid } from '../core/uuid';
 import type { ChangedFileStatus } from '../core/types';
 import {
   isPathName,
@@ -51,13 +54,23 @@ const MAX_DIRECTORIES = 16;
 const MAX_TREE_ROUNDS = 3;
 
 /**
+ * How many calls one listing of the tree may make.
+ *
+ * The tree is read a directory at a time, and every directory is read a page
+ * at a time: the bounds of the tree multiply, and a walk that outruns the
+ * time of the function is a walk that never answers at all. The listing stops
+ * when the calls are spent and says that it is a part of the tree.
+ */
+const MAX_TREE_CALLS = 40;
+
+/**
  * The repository a read is about.
  *
  * The UUID is the one thing every caller has. The two slugs are used when
  * they are known, and the UUID is the fallback.
  */
 export interface RepositoryRef {
-  /** The repository's UUID, unwrapped — no braces. */
+  /** The repository's UUID — with or without the braces the platform spells it with. */
   uuid: string;
   /** The workspace slug, when the caller knows it. */
   workspace?: string;
@@ -139,6 +152,12 @@ export interface RepositoryListing {
   complete: boolean;
 }
 
+/** How many calls a listing of the tree has spent. */
+interface CallBudget {
+  /** The calls that were made. */
+  used: number;
+}
+
 /**
  * Reads one pull request.
  *
@@ -150,16 +169,21 @@ export async function readPullRequest(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<PullRequestSummary>> {
-  const target = pullRequestTarget(repository, prId);
-  if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+  const roots = repositoryRoots(repository);
+  const target = pullRequestId(prId);
+  if (roots.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
 
-  const body = await readJson(
-    () => api.asApp().requestBitbucket(route`${target.root}/pullrequests/${target.prId}`),
-    isRecord,
+  const first = await firstAnswering(roots, (root) =>
+    readJson(
+      () => api.asApp().requestBitbucket(route`${root}/pullrequests/${target}`),
+      isRecord,
+    ),
   );
-  if (!body.ok) return body;
+  if (!first.answer.ok) return first.answer;
 
-  return readSummary(body.value, body.status);
+  return readSummary(first.answer.value, first.answer.status);
 }
 
 /**
@@ -177,12 +201,27 @@ export async function readPullRequestDiff(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<string>> {
-  const target = pullRequestTarget(repository, prId);
-  if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+  const roots = repositoryRoots(repository);
+  const target = pullRequestId(prId);
+  if (roots.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
 
-  return readText(() =>
-    api.asApp().requestBitbucket(route`${target.root}/pullrequests/${target.prId}/diff`),
+  const first = await firstAnswering(roots, (root) =>
+    readText(() => api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/diff`)),
   );
+  if (!first.answer.ok) return first.answer;
+
+  // A body that is not a diff is not a diff. The platform answers this
+  // endpoint with a raw diff, and a body without a file in it is a body
+  // this client cannot read: it is read as a failure and not as an empty
+  // diff.
+  const diff = first.answer.value;
+  if (diff.length > 0 && !diff.includes('diff --git')) {
+    return { ok: false, failure: { code: 'unreadable', status: first.answer.status } };
+  }
+
+  return first.answer;
 }
 
 /**
@@ -201,27 +240,43 @@ export async function readPullRequestDiffstat(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<DiffstatListing>> {
-  const target = pullRequestTarget(repository, prId);
-  if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+  const roots = repositoryRoots(repository);
+  const target = pullRequestId(prId);
+  if (roots.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
 
   const files: DiffstatFile[] = [];
   let complete = true;
+  let status = 200;
+  let root: Route | undefined;
 
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const body = await readJson(
-      () =>
-        api.asApp().requestBitbucket(
-          route`${target.root}/pullrequests/${target.prId}/diffstat?${pageOf(page)}`,
-        ),
-      isPagedList,
-    );
-    if (!body.ok) {
+    const read = (candidate: Route): Promise<ApiResult<unknown>> =>
+      readJson(
+        () =>
+          api.asApp().requestBitbucket(
+            route`${candidate}/pullrequests/${target}/diffstat?${pageOf(page)}`,
+          ),
+        isPagedList,
+      );
+
+    let answer: ApiResult<unknown>;
+    if (root === undefined) {
+      const first = await firstAnswering(roots, read);
+      root = first.root;
+      answer = first.answer;
+    } else {
+      answer = await read(root);
+    }
+    if (!answer.ok) {
       // A page that could not be read makes the whole list a part of one,
       // which is a list nobody may draw a conclusion from.
-      return page === 1 ? body : { ok: false, failure: body.failure };
+      return { ok: false, failure: answer.failure };
     }
+    status = answer.status;
 
-    const envelope = readRecord(body.value);
+    const envelope = readRecord(answer.value);
     for (const entry of readArray(envelope?.['values']) ?? []) {
       const file = readDiffstatEntry(entry);
       if (file === null) {
@@ -233,12 +288,12 @@ export async function readPullRequestDiffstat(
       files.push(file);
     }
 
-    if (!hasNextPage(envelope)) return { ok: true, value: { files, complete }, status: body.status };
+    if (!hasNextPage(envelope)) return { ok: true, value: { files, complete }, status };
   }
 
   // The last page that was read still had a page after it: the list was cut
   // off, and the caller has to know that.
-  return { ok: true, value: { files, complete: false }, status: 200 };
+  return { ok: true, value: { files, complete: false }, status };
 }
 
 /**
@@ -256,25 +311,39 @@ export async function readPullRequestCommits(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<CommitListing>> {
-  const target = pullRequestTarget(repository, prId);
-  if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+  const roots = repositoryRoots(repository);
+  const target = pullRequestId(prId);
+  if (roots.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
 
   const commits: CommitSummary[] = [];
   let complete = true;
+  let status = 200;
+  let root: Route | undefined;
 
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const body = await readJson(
-      () =>
-        api.asApp().requestBitbucket(
-          route`${target.root}/pullrequests/${target.prId}/commits?${pageOf(page)}`,
-        ),
-      isPagedList,
-    );
-    if (!body.ok) {
-      return page === 1 ? body : { ok: false, failure: body.failure };
-    }
+    const read = (candidate: Route): Promise<ApiResult<unknown>> =>
+      readJson(
+        () =>
+          api.asApp().requestBitbucket(
+            route`${candidate}/pullrequests/${target}/commits?${pageOf(page)}`,
+          ),
+        isPagedList,
+      );
 
-    const envelope = readRecord(body.value);
+    let answer: ApiResult<unknown>;
+    if (root === undefined) {
+      const first = await firstAnswering(roots, read);
+      root = first.root;
+      answer = first.answer;
+    } else {
+      answer = await read(root);
+    }
+    if (!answer.ok) return { ok: false, failure: answer.failure };
+    status = answer.status;
+
+    const envelope = readRecord(answer.value);
     for (const entry of readArray(envelope?.['values']) ?? []) {
       const commit = readCommitEntry(entry);
       if (commit === null) {
@@ -284,10 +353,10 @@ export async function readPullRequestCommits(
       commits.push(commit);
     }
 
-    if (!hasNextPage(envelope)) return { ok: true, value: { commits, complete }, status: body.status };
+    if (!hasNextPage(envelope)) return { ok: true, value: { commits, complete }, status };
   }
 
-  return { ok: true, value: { commits, complete: false }, status: 200 };
+  return { ok: true, value: { commits, complete: false }, status };
 }
 
 /**
@@ -308,19 +377,20 @@ export async function listRepositoryPaths(
   repository: RepositoryRef,
   ref: string,
 ): Promise<ApiResult<RepositoryListing>> {
-  const root = repositoryPath(repository);
+  const roots = repositoryRoots(repository);
   const segment = safeSegment(ref);
-  if (root === null || segment === null) {
+  if (roots.length === 0 || segment === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
   const paths: string[] = [];
   let directories: string[][] = [[]];
   let complete = true;
+  const budget: CallBudget = { used: 0 };
 
   for (let round = 0; round < MAX_TREE_ROUNDS && directories.length > 0; round += 1) {
     const listed = await Promise.all(
-      directories.map((directory) => readDirectory(root, segment, directory)),
+      directories.map((directory) => readDirectory(roots, segment, directory, budget)),
     );
     const failed = listed.find((entry) => !entry.ok);
     if (failed !== undefined && !failed.ok) return failed;
@@ -365,32 +435,65 @@ interface DirectoryListing {
  * entries in it is a folder whose rest was never listed, and a listing that
  * stopped at the first page would say the tree was whole.
  *
- * @param root the path of the repository
+ * @param roots the spellings of the repository's path
  * @param ref the commit the listing is made at
  * @param segments the segments of the directory, empty for the root
+ * @param budget the calls the listing may still make
  * @returns what the directory holds, or the reason there is no answer
  */
 async function readDirectory(
-  root: Route,
+  roots: readonly Route[],
   ref: string,
   segments: readonly string[],
+  budget: CallBudget,
 ): Promise<ApiResult<DirectoryListing>> {
-  const prefix = route`${root}/src/${ref}`;
   const files: string[] = [];
   const directories: string[][] = [];
   let complete = true;
+  let status = 200;
+  let root: Route | undefined;
 
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const path = routeOfSegments(prefix, segments);
-    const body = await readJson(
-      () => api.asApp().requestBitbucket(route`${path}?${pageOf(page)}`),
-      isPagedList,
-    );
-    if (!body.ok) {
-      return page === 1 ? body : { ok: false, failure: body.failure };
-    }
+    const read = async (candidate: Route): Promise<ApiResult<unknown>> => {
+      if (budget.used >= MAX_TREE_CALLS) {
+        return { ok: false, failure: { code: 'unreadable', status: null } };
+      }
+      budget.used += 1;
 
-    const envelope = readRecord(body.value);
+      let path: Route;
+      try {
+        path = routeOfSegments(route`${candidate}/src/${ref}`, segments);
+      } catch {
+        // A name that cannot be written into a path is a directory this
+        // client does not read: the tree is not whole.
+        return { ok: false, failure: { code: 'unreadable', status: null } };
+      }
+
+      return readJson(
+        () => api.asApp().requestBitbucket(route`${path}?${pageOf(page)}`),
+        isPagedList,
+      );
+    };
+
+    let answer: ApiResult<unknown>;
+    if (root === undefined) {
+      const first = await firstAnswering(roots, read);
+      root = first.root;
+      answer = first.answer;
+    } else {
+      answer = await read(root);
+    }
+    if (!answer.ok) {
+      if (answer.failure.code === 'unreadable') {
+        // The call was not made, or the answer could not be read: the
+        // directory is a part of one.
+        return { ok: true, value: { files, directories, complete: false }, status };
+      }
+      return { ok: false, failure: answer.failure };
+    }
+    status = answer.status;
+
+    const envelope = readRecord(answer.value);
     for (const entry of readArray(envelope?.['values']) ?? []) {
       const record = readRecord(entry);
       const name = readString(record?.['path']);
@@ -407,17 +510,23 @@ async function readDirectory(
           continue;
         }
         directories.push([...segments, name]);
+      } else if (name.includes('/')) {
+        // The platform named a path from the root where a name in this
+        // directory was expected. The path is taken as it is given, and the
+        // listing says that it is a part of the tree.
+        complete = false;
+        files.push(name);
       } else {
         files.push([...segments, name].join('/'));
       }
     }
 
     if (!hasNextPage(envelope)) {
-      return { ok: true, value: { files, directories, complete }, status: body.status };
+      return { ok: true, value: { files, directories, complete }, status };
     }
   }
 
-  return { ok: true, value: { files, directories, complete: false }, status: 200 };
+  return { ok: true, value: { files, directories, complete: false }, status };
 }
 
 /**
@@ -434,7 +543,8 @@ async function readDirectory(
 function readSummary(body: unknown, status: number): ApiResult<PullRequestSummary> {
   const record = readRecord(body);
   const id = readNumber(record?.['id']);
-  if (id === null) {
+  const title = readString(record?.['title']);
+  if (id === null || title === null) {
     return { ok: false, failure: { code: 'unreadable', status } };
   }
 
@@ -445,7 +555,7 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
     ok: true,
     value: {
       id,
-      title: readString(record?.['title']) ?? '',
+      title,
       description: readString(record?.['description']) ?? '',
       sourceBranch: readString(readRecord(source?.['branch'])?.['name']) ?? '',
       destinationBranch: readString(readRecord(destination?.['branch'])?.['name']) ?? '',
@@ -558,39 +668,69 @@ function pageOf(page: number): URLSearchParams {
 }
 
 /**
- * The path of the repository.
+ * The spellings of the path of a repository, in the order they are tried.
+ *
+ * The platform knows a repository under its slugs and under its uuid, and it
+ * spells the uuid with braces. A spelling the platform does not know answers
+ * that there is no such thing, so the spellings are tried in turn and the
+ * one that answers is the one the read goes on with.
  *
  * @param repository the repository to address
- * @returns the path, or `null` when the caller gave a path that cannot be used
+ * @returns the paths of the repository
  */
-function repositoryPath(repository: RepositoryRef): Route | null {
+function repositoryRoots(repository: RepositoryRef): Route[] {
+  const roots: Route[] = [];
+
   const workspace = repository.workspace === undefined ? null : safeSegment(repository.workspace);
   const slug = repository.slug === undefined ? null : safeSegment(repository.slug);
-
   if (workspace !== null && slug !== null) {
-    return route`/2.0/repositories/${workspace}/${slug}`;
+    roots.push(route`/2.0/repositories/${workspace}/${slug}`);
   }
 
-  const uuid = safeSegment(repository.uuid);
-  if (uuid === null) return null;
-  return route`/2.0/repositories/${uuid}`;
+  const uuid = safeSegment(unwrapUuid(repository.uuid));
+  if (uuid !== null) {
+    roots.push(route`/2.0/repositories/${uuid}`);
+    // The braces of the uuid are written into the path encoded: the path
+    // holds them, and a path may not hold them raw.
+    roots.push(route`/2.0/repositories/${encodeURIComponent(`{${uuid}}`)}`);
+  }
+
+  return roots;
 }
 
 /**
- * The repository and the pull request a read is about.
+ * Reads through the spellings of the repository's path.
  *
- * @param repository the repository the pull request is in
- * @param prId the pull request's number
- * @returns the root of the repository and the number, or `null` when either cannot be used
+ * @param roots the paths of the repository, in the order they are tried
+ * @param read the read to make, with the path to use
+ * @returns the root that answered, and its answer
  */
-function pullRequestTarget(
-  repository: RepositoryRef,
-  prId: number,
-): { root: Route; prId: number } | null {
-  const root = repositoryPath(repository);
-  if (root === null) return null;
+async function firstAnswering<T>(
+  roots: readonly Route[],
+  read: (root: Route) => Promise<ApiResult<T>>,
+): Promise<{ root: Route; answer: ApiResult<T> }> {
+  const first = roots[0] as Route;
+  let root = first;
+  let answer = await read(root);
+
+  for (let index = 1; index < roots.length; index += 1) {
+    if (answer.ok || answer.failure.code !== 'not_found') break;
+    root = roots[index] as Route;
+    answer = await read(root);
+  }
+
+  return { root, answer };
+}
+
+/**
+ * The number of a pull request.
+ *
+ * @param prId the number the caller gave
+ * @returns the number, or `null` when it is not one
+ */
+function pullRequestId(prId: number): number | null {
   if (!Number.isSafeInteger(prId) || prId <= 0) return null;
-  return { root, prId };
+  return prId;
 }
 
 /**
