@@ -49,7 +49,11 @@ this file is the contract a reviewer needs.
    platform may have cut short, and the list says `complete: false` for that
    reason too. A page that came back full is full by the length the
    **platform** names, and by the length that was **asked for** when the
-   platform names none.
+   platform names none. The **links of a ticket** are answered in a plain
+   list that names no page and no count, so this client knows nothing of a
+   list the platform may have cut short: the list is read as the whole list
+   it is given, and the number of links that are read is bounded. A list
+   that holds more links than the bound is a part of one, and it says so.
 6. **The shape of the answer is this client's business.** The body is read
    with readers that return `null` for what they cannot read, and a value
    that is not the shape the caller needs is refused — the answer is not
@@ -65,7 +69,11 @@ this file is the contract a reviewer needs.
    in a shape this client cannot read, a probe that could not be read, an
    entry of the tree whose type could not be read, a directory that was not
    walked: the answer says so, so that the caller can tell a thing that is
-   not there from a thing that could not be read.
+   not there from a thing that could not be read. A field is named **once**,
+   however many times it came by: one field that was not read is one thing
+   that went wrong. An answer that carries **no fields at all** names every
+   field of the ticket and goes on — one shape of answer has one answer,
+   whether it came from the batch or from a probe.
 9. **What was not asked for is not carried.** A field of the site that this
    client did not ask for travels in the answer only as a name: it would
    travel in a shape nobody read, and the shape of the acceptance criteria
@@ -187,7 +195,14 @@ The fields the site refused are named in the answer
 this client cannot read** — a checklist, say (`unreadableCriteriaFields`). A
 field the site answered for with a body that carries **no fields at all** is
 named too: whether the field is there is not known, and a field that is not
-known to be there is not a ticket without criteria.
+known to be there is not a ticket without criteria. The read of the ticket
+**goes on** when that happens: one shape of answer has one answer, whether it
+came from the batch that asks for the issue and the criteria at once or from
+the probe that asks for one field on its own.
+
+The fields the criteria may live in are one list, and the slice in
+`src/core/contextSlice.ts` reads the same one: a slice that read a field the
+boundary never carried would answer that the ticket has no criteria.
 
 A field the site answered for **without carrying it** is named as well — in
 the batch that asks for the issue and the criteria at once, and in the probe
@@ -249,7 +264,7 @@ could not read.
 A Confluence page is attached to a ticket as a **remote link**, not as an
 issue link — an issue link is a relation between two tickets. The page the
 check is made against is therefore found in the remote links
-(`readJiraRemoteLinks` and `findConfluencePageIdInRemoteLinks`), and the id
+(`readJiraRemoteLinks` and `findConfluencePageInRemoteLinks`), and the id
 of the page is read out of the address of the link.
 
 Two things about the links are said rather than guessed:
@@ -257,7 +272,9 @@ Two things about the links are said rather than guessed:
 - A link this client cannot read is a link that is **not known to be there**.
   The read answers `complete: false`, and a caller that got a part of the
   links may not say that the ticket links to **no page** — the page may be in
-  the link that was not read.
+  the link that was not read. The page answer says so as well: it carries
+  the id of the page **and** whether it may be trusted, because "no link
+  names a page" and "the page was not looked for" are two different things.
 - The address of a link is only read as a page when it names a page of the
   site the **ticket** lives on. The shape of a page link is not enough: a
   link to another site that happens to carry the same shape — another team
@@ -265,7 +282,8 @@ Two things about the links are said rather than guessed:
   made against a page that has nothing to do with the ticket. The host of the
   site is the one the platform names in the address of the issue itself,
   and `readJiraIssue` carries it (`siteHost`). A site this client could not
-  name names **no** page: a caller that cannot name the site may not say
+  name names **no** page, and the page answer says that it may not be
+  trusted: a caller that cannot name the site may not say
   that the ticket links to no page. Whether a live issue always carries that
   address was not measured; a site that does not name itself therefore has
   no page in this client's answer, which is the safe side of the mistake.
@@ -307,11 +325,17 @@ the page and the read goes where the platform says.
 | Rounds of the tree | 3 |
 | Calls of one listing of the tree | 40 |
 | Comments of one issue | 20 pages of 100 |
+| Links of one ticket | 100 |
 | Criteria fields one read of an issue asks for | 2 |
 | Reads of one issue when the site refuses the fields | 4 |
 | Characters of one path segment | 128 |
 | Characters of one name in the tree | 128 |
 | Depth of one document | 50 |
+
+A document that is **deeper** than the depth bound is not read: the words
+below the bound would be missing, and a field with missing words is a field
+that was not read. The field is named among the fields that could not be
+read.
 
 What does not fit is **reported**, not hidden: a diffstat that ran out of
 pages answers `complete: false`, a list of commits answers `complete: false`,
@@ -388,6 +412,12 @@ documents, and the clients read them defensively: a body that is a plain list
 of comments is read as well as one that carries a `comments` or a `values`
 envelope, and a commit message is read as an object with a `raw` text or as a
 plain string.
+
+The **remote-link endpoint** is the one whose completeness this client knows
+nothing about: it is answered in a plain list that names no page and no
+count, and whether the platform ever cuts such a list short was not measured.
+The list is therefore read as the whole list it is given, and the number of
+links that are read is bounded.
 
 A path that the platform reported as **empty** is not a path: a removed file
 has no new path, and the diffstat entry of a removed file is read by its old

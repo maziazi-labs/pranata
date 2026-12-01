@@ -72,6 +72,23 @@ describe('sliceExternalContext — acceptance criteria', () => {
     expect(slice.acceptanceCriteria).toEqual(['The export writes one file per invoice.']);
   });
 
+  it('reads the criteria from the field of the site when the caller names none', () => {
+    // The boundary asks for the fields of the criteria and carries the one
+    // that has them. A slice that read one field only, and that field is not
+    // the one the boundary carried, would answer that the ticket has no
+    // criteria.
+    const slice = sliceExternalContext({
+      jiraIssue: {
+        fields: {
+          'customfield_10111': ["The export respects the user's timezone."],
+          summary: 'Export respects the timezone',
+        },
+      },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual(["The export respects the user's timezone."]);
+  });
+
   it('degrades to an empty list when the issue carries no criteria', () => {
     expect(sliceExternalContext({ jiraIssue: { fields: { acceptanceCriteria: [] } } }).acceptanceCriteria).toEqual([]);
     expect(sliceExternalContext({ jiraIssue: { fields: {} } }).acceptanceCriteria).toEqual([]);

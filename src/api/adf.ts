@@ -74,11 +74,17 @@ export function readTextField(value: unknown): string | null {
 /**
  * The words of a document, one block per line.
  *
+ * A document that is deeper than the depth bound is **not** read: the words
+ * below the bound would be missing, and a field that is missing words is a
+ * field that was not read.
+ *
  * @param value the value to read
- * @returns the text of the document, or `null` when the value is not one
+ * @returns the text of the document, or `null` when the value is not one or is too deep
  */
 export function adfToText(value: unknown): string | null {
-  return adfText(value, 0);
+  const words = adfText(value, 0);
+  if (words === null) return null;
+  return words.cut ? null : words.text;
 }
 
 /**
@@ -86,10 +92,12 @@ export function adfToText(value: unknown): string | null {
  *
  * @param value the value to read
  * @param depth how deep this node is
- * @returns the text of the document, or `null` when the value is not one
+ * @returns the words of the document, and whether the depth bound cut them short
  */
-function adfText(value: unknown, depth: number): string | null {
-  if (depth > MAX_DEPTH) return '';
+function adfText(value: unknown, depth: number): AdfWords | null {
+  // The depth bound is reached: the words below it are left out, and the
+  // document is not read whole.
+  if (depth > MAX_DEPTH) return { text: '', cut: true };
 
   const node = readRecord(value);
   if (node === null) return null;
@@ -98,30 +106,43 @@ function adfText(value: unknown, depth: number): string | null {
   const children = readArray(node['content']);
   if (type === null && children === null) return null;
 
-  if (type === 'text') return readString(node['text']) ?? '';
-  if (type === 'hardBreak') return '\n';
+  if (type === 'text') return { text: readString(node['text']) ?? '', cut: false };
+  if (type === 'hardBreak') return { text: '\n', cut: false };
   if (type === 'mention' || type === 'emoji') {
-    return readString(readRecord(node['attrs'])?.['text']) ?? '';
+    return { text: readString(readRecord(node['attrs'])?.['text']) ?? '', cut: false };
   }
   if (type === 'date') {
-    return readString(readRecord(node['attrs'])?.['timestamp']) ?? '';
+    return { text: readString(readRecord(node['attrs'])?.['timestamp']) ?? '', cut: false };
   }
   if (type === 'inlineCard') {
-    return readString(readRecord(node['attrs'])?.['url']) ?? '';
+    return { text: readString(readRecord(node['attrs'])?.['url']) ?? '', cut: false };
   }
   if (type === 'blockCard') {
     // A block card is a block: it has a line of its own.
-    return `${readString(readRecord(node['attrs'])?.['url']) ?? ''}\n`;
+    return { text: `${readString(readRecord(node['attrs'])?.['url']) ?? ''}\n`, cut: false };
   }
 
   let text = '';
+  let cut = false;
   for (const child of children ?? []) {
     const part = adfText(child, depth + 1);
-    if (part !== null) text += part;
+    if (part === null) continue;
+    text += part.text;
+    if (part.cut) cut = true;
   }
 
   // A node that carries words rather than a block does not end a line; every
   // other node does. A block card is a block, and it ends a line of its own.
-  if (type !== null && (INLINE_NODES.has(type) || CONTAINER_NODES.has(type))) return text;
-  return `${text}\n`;
+  if (type !== null && (INLINE_NODES.has(type) || CONTAINER_NODES.has(type))) {
+    return { text, cut };
+  }
+  return { text: `${text}\n`, cut };
+}
+
+/** The words of a document, and whether the depth bound cut them short. */
+interface AdfWords {
+  /** The words that were read. */
+  text: string;
+  /** Whether a part of the document was left out because it was too deep. */
+  cut: boolean;
 }

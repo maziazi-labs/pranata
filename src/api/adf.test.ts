@@ -118,12 +118,23 @@ describe('the words of a document', () => {
     );
   });
 
-  it('stops at the depth a document may have', () => {
+  it('refuses a document that is deeper than the bound', () => {
     let node: Record<string, unknown> = { type: 'text', text: 'the words' };
     for (let depth = 0; depth < 60; depth += 1) {
       node = { type: 'paragraph', content: [node] };
     }
 
-    expect(adfToText(node)).not.toContain('the words');
+    // The words below the bound would be missing, so the document is not read
+    // at all: a field with missing words is a field that was not read.
+    expect(adfToText(node)).toBeNull();
+  });
+
+  it('reads a document that is as deep as the bound allows', () => {
+    let node: Record<string, unknown> = { type: 'text', text: 'the words' };
+    for (let depth = 0; depth < 45; depth += 1) {
+      node = { type: 'paragraph', content: [node] };
+    }
+
+    expect(adfToText(node)).toContain('the words');
   });
 });

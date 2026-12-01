@@ -111,14 +111,27 @@ export interface SlicedContext {
 export interface SliceExternalContextOptions {
   /**
    * The field of the Jira issue that holds the acceptance criteria.
-   * Defaults to `acceptanceCriteria`; a team that keeps them in a custom
-   * field passes that field's id instead.
+   *
+   * A team that keeps them in a field of its own names that field. When the
+   * caller names none, the criteria are read from the first of
+   * {@link ACCEPTANCE_CRITERIA_FIELDS} that carries them.
    */
   acceptanceCriteriaField?: string;
 }
 
-/** The field the acceptance criteria are read from unless the caller says otherwise. */
-export const DEFAULT_ACCEPTANCE_CRITERIA_FIELD = 'acceptanceCriteria';
+/**
+ * The fields the acceptance criteria may live in.
+ *
+ * The first is Jira Cloud's own field; the second is the name this app's
+ * fixtures use. The boundary asks for these fields, and the slice reads
+ * them, so that a read of an issue and a slice of it agree on where the
+ * criteria are: a slice that read a field the boundary never carried would
+ * answer that the ticket has no criteria.
+ *
+ * A team that keeps the criteria in a field of its own names that field
+ * through {@link SliceExternalContextOptions.acceptanceCriteriaField}.
+ */
+export const ACCEPTANCE_CRITERIA_FIELDS = ['customfield_10111', 'acceptanceCriteria'] as const;
 
 /**
  * Slices the external context of a pull request.
@@ -158,6 +171,11 @@ export function slicedContextText(slice: SlicedContext): string {
  * The criteria are read from one field, which may hold a list of strings or
  * one string with one criterion per line. A list that is empty, a field that
  * is absent and an issue that is absent all yield an empty list.
+ *
+ * The caller names the field when the team keeps the criteria in one of its
+ * own. Without a name, the criteria are read from the first known field that
+ * carries them: a slice that read one field only, and that field is not the
+ * one the boundary carried, would answer that the ticket has no criteria.
  */
 function sliceAcceptanceCriteria(
   issue: JiraIssuePayload | null | undefined,
@@ -166,8 +184,8 @@ function sliceAcceptanceCriteria(
   const fields = issue?.fields;
   if (fields === null || fields === undefined) return [];
 
-  const field = options?.acceptanceCriteriaField ?? DEFAULT_ACCEPTANCE_CRITERIA_FIELD;
-  const value = fields[field];
+  const named = options?.acceptanceCriteriaField;
+  const value = named === undefined ? firstCriteriaField(fields) : fields[named];
   if (value === null || value === undefined) return [];
 
   const criteria: string[] = [];
@@ -178,6 +196,22 @@ function sliceAcceptanceCriteria(
   }
 
   return criteria;
+}
+
+/**
+ * The value of the first known field that carries criteria.
+ *
+ * A field that is there but empty does not carry criteria: the criteria of
+ * the ticket are the ones of the field that has them.
+ */
+function firstCriteriaField(fields: JiraIssueFields): unknown {
+  for (const candidate of ACCEPTANCE_CRITERIA_FIELDS) {
+    if (!Object.hasOwn(fields, candidate)) continue;
+    const value = fields[candidate];
+    const carries = criteriaLines(value).some((line) => line.trim() !== '');
+    if (carries) return value;
+  }
+  return undefined;
 }
 
 /**

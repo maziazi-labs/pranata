@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  findConfluencePageIdInRemoteLinks,
+  findConfluencePageInRemoteLinks,
   pickAcceptanceCriteriaField,
   readJiraComments,
   readJiraIssue,
@@ -171,12 +171,22 @@ describe('the Jira client', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
-  it('refuses an answer that is not an issue', async () => {
+  it('names every field of the ticket when the answer carries no fields at all', async () => {
+    // One shape of answer has one answer: the site answered, and the answer
+    // carries no fields at all. Nothing of the ticket is known to be there,
+    // so every field of it is named — and the read goes on.
     queue('jira', 200, JSON.stringify({ key: 'PROJ-114' }));
 
     const answer = await readJiraIssue('PROJ-114');
 
-    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['summary', 'description', 'labels']);
+    expect(answer.value.unreadableCriteriaFields).toEqual([
+      'customfield_10111',
+      'acceptanceCriteria',
+    ]);
+    expect(answer.value.refusedCriteriaFields).toEqual([]);
   });
 
   it('says the platform forbade the read when it answers 403', async () => {
@@ -767,6 +777,36 @@ describe('the Jira client', () => {
     expect(answer.value.issue.fields?.['customfield_10111']).toBe('A criterion');
   });
 
+  it('names a field once, however many times it came by', async () => {
+    // The site carried a field of its own in the issue and volunteered it to
+    // a probe as well. It is one field that was not read, and a list that
+    // names it twice says that two things went wrong.
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'A ticket', description: null, labels: [], status: 'Open' },
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { customfield_10111: 'A criterion', status: 'Open' },
+      }),
+    );
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['status']);
+  });
+
   it('does not read a field named `__proto__` as a field of the ticket', async () => {
     // `__proto__` is a name every object carries, and a name that the
     // platform sends is a name of its own: it is not a field of the ticket,
@@ -1104,6 +1144,24 @@ describe('the Jira client', () => {
     expect(answer.value.complete).toBe(false);
   });
 
+  it('says the links are a part of the list when there are more of them than are read', async () => {
+    // The endpoint answers with a plain list and names no page and no count.
+    // The number of links this client reads is bounded, and a list that holds
+    // more than the bound is a part of one: the links that were not read are
+    // not known to be there.
+    const links = Array.from({ length: 101 }, (_, index) => ({
+      object: { url: `https://example.com/link/${index}` },
+    }));
+    queue('jira', 200, JSON.stringify(links));
+
+    const answer = await readJiraRemoteLinks('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.links).toHaveLength(100);
+    expect(answer.value.complete).toBe(false);
+  });
+
   it('says the links could not be read when the answer is not a list', async () => {
     queue('jira', 200, JSON.stringify({ links: [] }));
 
@@ -1122,66 +1180,92 @@ describe('the Jira client', () => {
 
   it('finds the page among the links of an issue', async () => {
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
         'site.atlassian.net',
+        true,
       ),
-    ).toBe('98765');
+    ).toEqual({ pageId: '98765', known: true });
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' }],
         'site.atlassian.net',
+        true,
       ),
-    ).toBe('98765');
+    ).toEqual({ pageId: '98765', known: true });
     expect(
-      findConfluencePageIdInRemoteLinks([{ url: 'https://example.com/other' }], 'site.atlassian.net'),
-    ).toBeNull();
-    expect(findConfluencePageIdInRemoteLinks([], 'site.atlassian.net')).toBeNull();
+      findConfluencePageInRemoteLinks(
+        [{ url: 'https://example.com/other' }],
+        'site.atlassian.net',
+        true,
+      ),
+    ).toEqual({ pageId: null, known: true });
+    expect(findConfluencePageInRemoteLinks([], 'site.atlassian.net', true)).toEqual({
+      pageId: null,
+      known: true,
+    });
   });
 
   it('does not read a link to another site as a page of this one', () => {
     // The shape of a page link is not enough: the link has to name a page of
     // the site the ticket lives on.
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://example.com/wiki/spaces/DOC/pages/98765/Export' }],
         'site.atlassian.net',
+        true,
       ),
-    ).toBeNull();
+    ).toEqual({ pageId: null, known: true });
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://site.atlassian.net/pages/98765/Export' }],
         'site.atlassian.net',
+        true,
       ),
-    ).toBeNull();
+    ).toEqual({ pageId: null, known: true });
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' }],
         'site.atlassian.net',
+        true,
       ),
-    ).toBe('98765');
+    ).toEqual({ pageId: '98765', known: true });
   });
 
   it('does not read a link to another Atlassian site as a page of this one', () => {
     // Another site of Atlassian has pages of its own, with ids of its own:
     // the id of a page of another site is not a page of this one.
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://other-team.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
         'site.atlassian.net',
+        true,
       ),
-    ).toBeNull();
+    ).toEqual({ pageId: null, known: true });
   });
 
-  it('names no page when the site of the ticket could not be named', () => {
+  it('says the page is not known when the site of the ticket could not be named', () => {
     // A site this client could not name names no page: a caller that cannot
     // name the site may not say that the ticket links to no page.
     expect(
-      findConfluencePageIdInRemoteLinks(
+      findConfluencePageInRemoteLinks(
         [{ url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
         null,
+        true,
       ),
-    ).toBeNull();
+    ).toEqual({ pageId: null, known: false });
+  });
+
+  it('says the page is not known when the links are a part of one', () => {
+    // The page may be in a link that was not read: the answer is not "the
+    // ticket links to no page", it is "the page is not known".
+    expect(
+      findConfluencePageInRemoteLinks(
+        [{ url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
+        'site.atlassian.net',
+        false,
+      ),
+    ).toEqual({ pageId: null, known: false });
   });
 
   it('names the site the ticket lives on', async () => {
