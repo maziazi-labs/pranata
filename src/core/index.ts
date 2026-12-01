@@ -14,6 +14,9 @@ export type {
 export { auditKey, canonicalJson, contextDigest, diffHash, guideKey } from './diffHash';
 export {
   ACCEPTANCE_CRITERIA_FIELDS,
+  TICKET_FIELDS,
+  carriesAcceptanceCriteria,
+  isTicketField,
   sliceExternalContext,
   slicedContextText,
 } from './contextSlice';

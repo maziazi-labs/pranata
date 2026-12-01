@@ -71,14 +71,26 @@ this file is the contract a reviewer needs.
    walked: the answer says so, so that the caller can tell a thing that is
    not there from a thing that could not be read. A field is named **once**,
    however many times it came by: one field that was not read is one thing
-   that went wrong. An answer that carries **no fields at all** names every
-   field of the ticket and goes on — one shape of answer has one answer,
-   whether it came from the batch or from a probe.
+   that went wrong. A name is in **one** list as well: a field of the ticket
+   that the caller also named as a field of the criteria is named among the
+   criteria — the check asks about the criteria first — and it is not named
+   again among the fields of the ticket. An answer that carries **no fields
+   at all** names every field of the ticket and goes on — one shape of
+   answer has one answer, whether it came from the batch or from a probe.
 9. **What was not asked for is not carried.** A field of the site that this
    client did not ask for travels in the answer only as a name: it would
    travel in a shape nobody read, and the shape of the acceptance criteria
    is read by name — a field nobody looked for may not become the criteria
    of the ticket.
+10. **The fields of the ticket are never the fields of the criteria.** The
+   title, the description and the labels are the ticket's own fields, and
+   they are named in one place — `TICKET_FIELDS` in
+   `src/core/contextSlice.ts`. A caller that names one of them as a field
+   of the criteria gets no criteria out of it: the boundary refuses to read
+   the criteria of such a field, the picker never picks it, and the slice in
+   the core does not read it either. A title is not the acceptance criteria
+   of a ticket, and a picker that handed the title to the model would answer
+   with the title.
 
 ## What a caller gets
 
@@ -180,6 +192,16 @@ line. Everything above the boundary reads text, and the slice in
 that the platform sends as a **list** of criteria is kept as a list, because
 that is what the slice reads.
 
+A document is read **whole** or not at all. A document that is deeper than
+the depth bound is not read, and neither is a document that holds a node
+this client cannot read: a child that is not a record, a record that
+carries neither a type nor children, a **text** node whose text is not a
+text, and an inline node — a mention, an emoji, a date, a card — whose words
+cannot be read. The words of such a node would be missing, and a field with
+missing words is a field that was not read: the field is named among the
+fields that could not be read. A **hard break** is a newline and no words,
+and a document that is empty reads as the empty text.
+
 The acceptance criteria are read from whichever field the ticket keeps them
 in: Jira Cloud's own field is `customfield_10111`, a team that keeps them in
 a field of its own names that field, and `pickAcceptanceCriteriaField()`
@@ -189,6 +211,28 @@ no such field** answers a 400, and the fields are then asked for **one at a
 time** and in **one batch**: one field the site does not have must not take
 the other fields with it, and a field that is there but empty must not hide
 the field behind it that carries the criteria.
+
+**One rule says whether a field carries the criteria**, and both layers
+read it: `carriesAcceptanceCriteria()` in `src/core/contextSlice.ts`. A
+value carries the criteria when at least one of its lines is not empty
+**after the bullet is stripped** — a field that holds a bullet and nothing
+else holds no criterion. The picker in `jira.ts` and the slice in the core
+ask the same question of the same value, so that the two of them cannot
+disagree: a field the picker calls empty is a field the slice reads as
+empty.
+
+The **fields of the ticket** — the title, the description and the labels —
+are never the fields of the criteria. They are named in one place, in
+`TICKET_FIELDS` in `src/core/contextSlice.ts`, and both layers refuse them:
+the picker does not pick a field of the ticket, and the slice does not read
+one as the criteria. A caller that names the title as a field of the
+criteria gets no criteria out of it — the title is not the acceptance
+criteria of a ticket, and the slice of it would answer with the title.
+
+The slice in the core reads the criteria from the field the caller names,
+and the caller may also name the **list of fields** to look at
+(`acceptanceCriteriaFields`): the slice then reads the first of those fields
+that carries the criteria, and not a field the boundary never carried.
 
 The fields the site refused are named in the answer
 (`refusedCriteriaFields`), and so are the fields that are **there but that
@@ -224,6 +268,14 @@ is a list of labels. A title is not empty — a ticket always has one — so a
 summary that is not a text, and a summary that is empty, are named even when
 the site sent them. The labels follow the same rule: `null` is not a list of
 labels, and it is named.
+
+A name is in **one** list. A field of the ticket that the caller also named
+as a field of the criteria — whether the site refused that field or whether
+it could not be read — is named among the **criteria**: the check asks about
+the criteria first, and "the criteria of that field could not be read" is the
+fact that holds the run back. It is not named again among the fields of the
+ticket. One thing that went wrong is one thing that went wrong, and two
+lists that name it say that two things went wrong.
 
 A field of the site that this client **did not ask for** is named as well,
 and it is not carried: it would travel in the answer in a shape nobody read,
@@ -275,6 +327,11 @@ Two things about the links are said rather than guessed:
   the link that was not read. The page answer says so as well: it carries
   the id of the page **and** whether it may be trusted, because "no link
   names a page" and "the page was not looked for" are two different things.
+  The id that a link **that was read** names is carried all the same — the
+  id is a fact, and only the trust of the answer is in doubt. The answer is
+  `{ pageId: '98765', known: false }` when the links are a part of one and
+  one of them names a page, and `{ pageId: null, known: false }` when none
+  of them does.
 - The address of a link is only read as a page when it names a page of the
   site the **ticket** lives on. The shape of a page link is not enough: a
   link to another site that happens to carry the same shape — another team
@@ -335,7 +392,8 @@ the page and the read goes where the platform says.
 A document that is **deeper** than the depth bound is not read: the words
 below the bound would be missing, and a field with missing words is a field
 that was not read. The field is named among the fields that could not be
-read.
+read. The same holds for a document that holds a node this client cannot
+read — the words of that node would be missing as well.
 
 What does not fit is **reported**, not hidden: a diffstat that ran out of
 pages answers `complete: false`, a list of commits answers `complete: false`,

@@ -115,8 +115,55 @@ export interface SliceExternalContextOptions {
    * A team that keeps them in a field of its own names that field. When the
    * caller names none, the criteria are read from the first of
    * {@link ACCEPTANCE_CRITERIA_FIELDS} that carries them.
+   *
+   * A field of the ticket itself is never the field of the criteria: the
+   * title, the description and the labels are the ticket's own fields, and a
+   * ticket that keeps its criteria in its title keeps its title there.
    */
   acceptanceCriteriaField?: string;
+  /**
+   * The fields the acceptance criteria may live in.
+   *
+   * A caller that knows where its team keeps the criteria names the fields
+   * to look at, and the slice reads the first of them that carries them. The
+   * fields are the ones the boundary was asked for, so that a slice does
+   * not read a field the boundary never carried.
+   */
+  acceptanceCriteriaFields?: readonly string[];
+}
+
+/**
+ * The fields of a ticket itself: the title, the description and the labels.
+ *
+ * A field of this list is the ticket's own field and never the field of the
+ * acceptance criteria. The boundary reads them into the shape they are
+ * declared with, and the criteria of such a field are not read as criteria.
+ */
+export const TICKET_FIELDS = ['summary', 'description', 'labels'] as const;
+
+/**
+ * Whether the name is the name of a field of the ticket.
+ *
+ * @param name the name to check
+ * @returns whether the name is a field of the ticket
+ */
+export function isTicketField(name: string): boolean {
+  return (TICKET_FIELDS as readonly string[]).includes(name);
+}
+
+/**
+ * Whether the value carries at least one criterion — the rule both layers use.
+ *
+ * The bullet is stripped before the question is asked: a field that holds a
+ * bullet and nothing else holds no criterion. The boundary and the slice
+ * ask the same question of the same value, so that a field one of them
+ * calls empty the other one calls empty as well.
+ *
+ * @param value the value of the field
+ * @returns whether the value carries the acceptance criteria
+ */
+export function carriesAcceptanceCriteria(value: unknown): boolean {
+  return criteriaLines(value).some((line) => line !== '');
 }
 
 /**
@@ -185,7 +232,14 @@ function sliceAcceptanceCriteria(
   if (fields === null || fields === undefined) return [];
 
   const named = options?.acceptanceCriteriaField;
-  const value = named === undefined ? firstCriteriaField(fields) : fields[named];
+  // A field of the ticket is never the field of the criteria: the title is
+  // the title, and the labels are the labels.
+  if (named !== undefined && isTicketField(named)) return [];
+
+  const value =
+    named === undefined
+      ? firstCriteriaField(fields, options?.acceptanceCriteriaFields)
+      : fields[named];
   if (value === null || value === undefined) return [];
 
   const criteria: string[] = [];
@@ -202,14 +256,20 @@ function sliceAcceptanceCriteria(
  * The value of the first known field that carries criteria.
  *
  * A field that is there but empty does not carry criteria: the criteria of
- * the ticket are the ones of the field that has them.
+ * the ticket are the ones of the field that has them. The list of fields is
+ * the one the caller named, when it named one, and the list this module
+ * reads otherwise.
  */
-function firstCriteriaField(fields: JiraIssueFields): unknown {
-  for (const candidate of ACCEPTANCE_CRITERIA_FIELDS) {
+function firstCriteriaField(
+  fields: JiraIssueFields,
+  candidates: readonly string[] = ACCEPTANCE_CRITERIA_FIELDS,
+): unknown {
+  for (const candidate of candidates) {
+    // A field of the ticket is never the field of the criteria.
+    if (isTicketField(candidate)) continue;
     if (!Object.hasOwn(fields, candidate)) continue;
     const value = fields[candidate];
-    const carries = criteriaLines(value).some((line) => line.trim() !== '');
-    if (carries) return value;
+    if (carriesAcceptanceCriteria(value)) return value;
   }
   return undefined;
 }

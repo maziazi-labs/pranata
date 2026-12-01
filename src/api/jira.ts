@@ -20,7 +20,12 @@
 import api, { route } from '@forge/api';
 
 import type { JiraCommentPayload, JiraIssueFields, JiraIssuePayload } from '../core/contextSlice';
-import { ACCEPTANCE_CRITERIA_FIELDS } from '../core/contextSlice';
+import {
+  ACCEPTANCE_CRITERIA_FIELDS,
+  TICKET_FIELDS,
+  carriesAcceptanceCriteria,
+  isTicketField,
+} from '../core/contextSlice';
 import { isRecord, readArray, readJson, readNumber, readRecord, readString } from './http';
 import type { ApiResult } from './http';
 import { readTextField } from './adf';
@@ -52,7 +57,7 @@ const MAX_REMOTE_LINKS = 100;
 export { ACCEPTANCE_CRITERIA_FIELDS };
 
 /** The fields every read of an issue asks for. */
-const ISSUE_FIELDS = ['summary', 'description', 'labels'] as const;
+const ISSUE_FIELDS = TICKET_FIELDS;
 
 /**
  * The fields of the ticket that this client reads for itself.
@@ -62,7 +67,7 @@ const ISSUE_FIELDS = ['summary', 'description', 'labels'] as const;
  * declares for it, and a field that cannot be read that way is named — see
  * `unreadableFields`.
  */
-const TICKET_FIELDS = new Set<string>(ISSUE_FIELDS);
+const TICKET_FIELD_NAMES = new Set<string>(TICKET_FIELDS);
 
 /**
  * How many criteria fields one read of an issue may ask for.
@@ -201,13 +206,14 @@ export async function readJiraIssue(
     }
     const read = readIssueFields(first.value, asked, criteriaValues, criteriaFields);
     for (const name of read.unreadableCriteriaFields) unreadable.add(name);
+    const criteria = orderedFields(unreadable, criteriaFields);
     return {
       ok: true,
       value: {
         issue: read.issue,
         refusedCriteriaFields: [],
-        unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
-        unreadableFields: read.unreadableFields,
+        unreadableCriteriaFields: criteria,
+        unreadableFields: withoutNames(read.unreadableFields, criteria),
         siteHost: siteHostOf(first.value),
       },
       status: first.status,
@@ -269,7 +275,7 @@ export async function readJiraIssue(
       // the ticket are read from the issue itself; a field the caller named
       // is named already.
       if (name === candidate) continue;
-      if (TICKET_FIELDS.has(name)) continue;
+      if (TICKET_FIELD_NAMES.has(name)) continue;
       if (criteriaFields.includes(name)) continue;
       volunteered.add(name);
     }
@@ -286,17 +292,38 @@ export async function readJiraIssue(
     ...volunteered,
   ]);
   for (const name of read.unreadableCriteriaFields) unreadable.add(name);
+  const criteria = orderedFields(unreadable, criteriaFields);
   return {
     ok: true,
     value: {
       issue: read.issue,
       refusedCriteriaFields,
-      unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
-      unreadableFields: read.unreadableFields,
+      unreadableCriteriaFields: criteria,
+      unreadableFields: withoutNames(read.unreadableFields, [
+        ...refusedCriteriaFields,
+        ...criteria,
+      ]),
       siteHost: siteHostOf(base.value),
     },
     status: base.status,
   };
+}
+
+/**
+ * The names of one list, without the names another list already carries.
+ *
+ * A name is in one list: one field that went wrong is one thing that went
+ * wrong. A field of the ticket that the caller also named as a field of the
+ * criteria is named among the criteria — the check asks about the criteria
+ * first — and it is not named again among the fields of the ticket.
+ *
+ * @param names the names of the first list
+ * @param excluded the names the other list already carries
+ * @returns the names of the first list, without the names of the other
+ */
+function withoutNames(names: readonly string[], excluded: readonly string[]): string[] {
+  const taken = new Set(excluded);
+  return names.filter((name) => !taken.has(name));
 }
 
 /**
@@ -459,7 +486,7 @@ function readIssueFields(
     const value = criteriaValues.get(candidate);
     if (value === undefined || value === null) continue;
 
-    if (TICKET_FIELDS.has(candidate)) {
+    if (TICKET_FIELD_NAMES.has(candidate)) {
       // A field of the ticket that the caller also named as a field of the
       // criteria: the ticket's own field is the one that is read, and the
       // criteria of that field are not read as criteria.
@@ -481,7 +508,7 @@ function readIssueFields(
     // The fields that were read are not read again: a field that is not a
     // text — a summary that is `null`, say — must not be carried against
     // the type it is declared with.
-    if (TICKET_FIELDS.has(name)) continue;
+    if (TICKET_FIELD_NAMES.has(name)) continue;
     // Every field the caller named is left out, and not only the ones that
     // were asked for: a field beyond the bound of the read is named as one
     // this client could not read, and the answer may not carry it as well.
@@ -687,6 +714,14 @@ export async function readJiraRemoteLinks(
 /**
  * Picks the field the acceptance criteria of an issue live in.
  *
+ * A field of the ticket is never picked: the title, the description and the
+ * labels are the ticket's own fields, and a picker that handed the title to
+ * the model as the acceptance criteria would answer with the title.
+ *
+ * A field that carries a bullet and nothing else carries no criteria: the
+ * rule is the one the core reads, so that the two layers do not disagree
+ * about the same value.
+ *
  * @param issue the issue that was read
  * @param candidates the fields to look at
  * @returns the field that carries criteria, or `null` when none of them does
@@ -699,15 +734,9 @@ export function pickAcceptanceCriteriaField(
   if (fields === null || fields === undefined) return null;
 
   for (const candidate of candidates) {
+    if (isTicketField(candidate)) continue;
     if (!Object.hasOwn(fields, candidate)) continue;
-    const value = fields[candidate];
-    if (Array.isArray(value)) {
-      if (value.some((entry) => typeof entry === 'string' && entry.trim().length > 0)) {
-        return candidate;
-      }
-    } else if (typeof value === 'string' && value.trim().length > 0) {
-      return candidate;
-    }
+    if (carriesAcceptanceCriteria(fields[candidate])) return candidate;
   }
 
   return null;
@@ -717,7 +746,15 @@ export function pickAcceptanceCriteriaField(
  * What the links of a ticket say about the Confluence page it is checked against.
  */
 export interface ConfluencePageAnswer {
-  /** The id of the page, when a link names one. */
+  /**
+   * The id of the page, when a link that was read names one.
+   *
+   * The id is carried even when the answer may not be trusted: the link that
+   * was read names a page, and the id of it is a fact. What is not known is
+   * whether it is **the** page of the ticket — the links may be a part of
+   * one, and the page the ticket is checked against may be in a link that
+   * was not read.
+   */
   pageId: string | null;
   /**
    * Whether the answer may be trusted.
@@ -741,7 +778,9 @@ export interface ConfluencePageAnswer {
  * The answer says whether it may be trusted, because "no link names a page"
  * and "the page was not looked for" are two different things: the first is
  * a ticket that links to no page, and the second is a ticket whose page is
- * not known.
+ * not known. The id of a page that a link **that was read** names is carried
+ * all the same — the id is a fact, and only the trust of the answer is in
+ * doubt.
  *
  * @param links the links the ticket carries
  * @param siteHost the host of the site the ticket lives on, from `readJiraIssue`
@@ -753,15 +792,22 @@ export function findConfluencePageInRemoteLinks(
   siteHost: string | null,
   complete: boolean,
 ): ConfluencePageAnswer {
-  // The links are a part of one, or the site of the ticket is not known: the
-  // page is not known either.
-  if (!complete || siteHost === null) return { pageId: null, known: false };
+  // The site of the ticket is not known: no link can be read as a page of
+  // it, and the page is not known either.
+  if (siteHost === null) return { pageId: null, known: false };
 
+  let pageId: string | null = null;
   for (const link of links) {
     const id = pageIdOf(link.url, siteHost);
-    if (id !== null) return { pageId: id, known: true };
+    if (id !== null) {
+      pageId = id;
+      break;
+    }
   }
-  return { pageId: null, known: true };
+
+  // The links are a part of one: the id that was found is carried, but the
+  // answer may not be trusted — the page may be in a link that was not read.
+  return { pageId, known: complete };
 }
 
 /**
@@ -1014,10 +1060,15 @@ function isList(value: unknown): boolean {
 /**
  * Whether a text is an issue key.
  *
+ * A project key may hold an underscore, so the key is `PROJ_1-114` as well
+ * as `PROJ-114`. Everything the key may not hold is refused: a key goes into
+ * the path as one segment, and a character that has a meaning in a path
+ * would change the path that is called.
+ *
  * @param issueKey the key to check
  * @returns the key, or `null` when it is not one
  */
 function safeIssueKey(issueKey: string): string | null {
-  if (!/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(issueKey)) return null;
+  if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(issueKey)) return null;
   return issueKey;
 }

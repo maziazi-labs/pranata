@@ -137,4 +137,63 @@ describe('the words of a document', () => {
 
     expect(adfToText(node)).toContain('the words');
   });
+
+  it('refuses a document that holds a child it cannot read', () => {
+    // A child that is not a record carries words this client cannot read:
+    // the words of the document would be missing, so the document is not
+    // read at all.
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the words' }] }, 'not a node'],
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a document that holds a child with neither a type nor children', () => {
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the words' }] }, {}],
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a document that holds a text node without words', () => {
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text' }] }],
+      }),
+    ).toBeNull();
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 42 }] }],
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a document that holds an inline node whose words cannot be read', () => {
+    const withoutWords = (type: string): unknown => ({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type }] }],
+    });
+
+    expect(adfToText(withoutWords('mention'))).toBeNull();
+    expect(adfToText(withoutWords('emoji'))).toBeNull();
+    expect(adfToText(withoutWords('date'))).toBeNull();
+    expect(adfToText(withoutWords('inlineCard'))).toBeNull();
+    expect(adfToText(withoutWords('blockCard'))).toBeNull();
+  });
+
+  it('keeps a line break working', () => {
+    // A hard break is a newline and no words: the document is read whole.
+    const text = adfToText({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'The export ' }, { type: 'hardBreak' }, { type: 'text', text: 'uses the ticket timezone.' }],
+    });
+
+    expect(text).toBe('The export \nuses the ticket timezone.\n');
+  });
 });

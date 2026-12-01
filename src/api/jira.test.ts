@@ -171,6 +171,17 @@ describe('the Jira client', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it('reads a key whose project holds an underscore', async () => {
+    // A project key may hold an underscore: such a ticket is a ticket, and
+    // refusing it would send the whole check to unknown.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ_1-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('PROJ_1-114');
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[0]?.url).toContain('/rest/api/3/issue/PROJ_1-114?');
+  });
+
   it('names every field of the ticket when the answer carries no fields at all', async () => {
     // One shape of answer has one answer: the site answered, and the answer
     // carries no fields at all. Nothing of the ticket is known to be there,
@@ -684,6 +695,21 @@ describe('the Jira client', () => {
     expect(answer.value.issue.fields?.summary).toBe('A ticket');
     expect(answer.value.issue.fields?.['labels']).toEqual(['export']);
     expect(answer.value.unreadableCriteriaFields).toEqual(['summary']);
+  });
+
+  it('names a field of the ticket that the caller named as a field of the criteria once', async () => {
+    // The site did not carry the title, and the caller named the title as a
+    // field of the criteria. One thing went wrong, and it is named once: the
+    // check asks about the criteria first, and the title is not named again
+    // among the fields of the ticket.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { labels: [] } }));
+
+    const answer = await readJiraIssue('PROJ-114', ['summary']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual(['summary']);
+    expect(answer.value.unreadableFields).toEqual(['description']);
   });
 
   it('does not let a field of the prototype change the prototype of the world', async () => {
@@ -1258,10 +1284,19 @@ describe('the Jira client', () => {
 
   it('says the page is not known when the links are a part of one', () => {
     // The page may be in a link that was not read: the answer is not "the
-    // ticket links to no page", it is "the page is not known".
+    // ticket links to no page", it is "the page is not known". The id that
+    // was found is carried all the same — the id is a fact, and only the
+    // trust of the answer is in doubt.
     expect(
       findConfluencePageInRemoteLinks(
         [{ url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
+        'site.atlassian.net',
+        false,
+      ),
+    ).toEqual({ pageId: '98765', known: false });
+    expect(
+      findConfluencePageInRemoteLinks(
+        [{ url: 'https://example.com/other' }],
         'site.atlassian.net',
         false,
       ),
@@ -1495,6 +1530,38 @@ describe('the acceptance criteria of an issue', () => {
 
   it('names no field when the field is there but empty', () => {
     const issue: JiraIssuePayload = { fields: { customfield_10111: ['  '] } };
+
+    expect(pickAcceptanceCriteriaField(issue)).toBeNull();
+  });
+
+  it('never names a field of the ticket', () => {
+    // The title, the description and the labels are the ticket's own fields:
+    // a picker that named one of them would hand the title to the model as
+    // the acceptance criteria of the ticket.
+    const issue: JiraIssuePayload = {
+      fields: {
+        summary: 'Export respects the timezone',
+        description: 'The export uses the ticket timezone.',
+        labels: ['export'],
+      },
+    };
+
+    expect(pickAcceptanceCriteriaField(issue, ['summary'])).toBeNull();
+    expect(pickAcceptanceCriteriaField(issue, ['description'])).toBeNull();
+    expect(pickAcceptanceCriteriaField(issue, ['labels'])).toBeNull();
+    expect(
+      pickAcceptanceCriteriaField(
+        { fields: { summary: 'Export respects the timezone', customfield_10111: ['A criterion'] } },
+        ['summary', 'customfield_10111'],
+      ),
+    ).toBe('customfield_10111');
+  });
+
+  it('names no field when the field carries a bullet and nothing else', () => {
+    // The rule the core reads: the bullet is stripped before the question is
+    // asked, and a field that holds a bullet and nothing else holds no
+    // criterion. The two layers must not disagree about the same value.
+    const issue: JiraIssuePayload = { fields: { customfield_10111: '- ' } };
 
     expect(pickAcceptanceCriteriaField(issue)).toBeNull();
   });

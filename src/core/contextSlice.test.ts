@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { sliceExternalContext, slicedContextText } from './contextSlice';
+import {
+  TICKET_FIELDS,
+  carriesAcceptanceCriteria,
+  isTicketField,
+  sliceExternalContext,
+  slicedContextText,
+} from './contextSlice';
 import type { ConfluencePagePayload } from './contextSlice';
 import {
   isConfluencePage,
@@ -93,6 +99,100 @@ describe('sliceExternalContext — acceptance criteria', () => {
     expect(sliceExternalContext({ jiraIssue: { fields: { acceptanceCriteria: [] } } }).acceptanceCriteria).toEqual([]);
     expect(sliceExternalContext({ jiraIssue: { fields: {} } }).acceptanceCriteria).toEqual([]);
     expect(sliceExternalContext({}).acceptanceCriteria).toEqual([]);
+  });
+
+  it('does not read a field of the ticket as the criteria', () => {
+    // The title, the description and the labels are the ticket's own fields.
+    // A caller that names one of them as the field of the criteria gets no
+    // criteria — the title is not the acceptance criteria of the ticket.
+    const slice = sliceExternalContext(
+      {
+        jiraIssue: {
+          fields: {
+            summary: 'Export respects the timezone',
+            description: 'The export uses the ticket timezone.',
+            labels: ['export'],
+          },
+        },
+      },
+      { acceptanceCriteriaField: 'summary' },
+    );
+
+    expect(slice.acceptanceCriteria).toEqual([]);
+  });
+
+  it('does not pick a field of the ticket as the criteria', () => {
+    const slice = sliceExternalContext({
+      jiraIssue: {
+        fields: {
+          summary: 'Export respects the timezone',
+          customfield_10111: ['The export uses the ticket timezone.'],
+        },
+      },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual(['The export uses the ticket timezone.']);
+  });
+
+  it('reads the criteria from the field list the caller names', () => {
+    // The caller says where its team keeps the criteria: the slice reads the
+    // first of those fields that carries them, and not a field the boundary
+    // never carried.
+    const slice = sliceExternalContext(
+      {
+        jiraIssue: {
+          fields: {
+            customfield_10111: ['A criterion this field does not hold.'],
+            teamCriteria: ['The export uses the ticket timezone.'],
+          },
+        },
+      },
+      { acceptanceCriteriaFields: ['teamCriteria', 'customfield_10111'] },
+    );
+
+    expect(slice.acceptanceCriteria).toEqual(['The export uses the ticket timezone.']);
+  });
+
+  it('reads no criteria from a field that carries a bullet and nothing else', () => {
+    // The rule both layers use: a field whose lines are all empty once the
+    // bullet is stripped carries no criteria.
+    const slice = sliceExternalContext({
+      jiraIssue: { fields: { customfield_10111: '- ' } },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual([]);
+  });
+});
+
+describe('the fields of a ticket', () => {
+  it('names the title, the description and the labels', () => {
+    expect(TICKET_FIELDS).toEqual(['summary', 'description', 'labels']);
+  });
+
+  it('knows a field of the ticket from another name', () => {
+    expect(isTicketField('summary')).toBe(true);
+    expect(isTicketField('description')).toBe(true);
+    expect(isTicketField('labels')).toBe(true);
+    expect(isTicketField('customfield_10111')).toBe(false);
+  });
+});
+
+describe('carriesAcceptanceCriteria', () => {
+  it('says a value that carries a criterion carries the criteria', () => {
+    expect(carriesAcceptanceCriteria('One criterion')).toBe(true);
+    expect(carriesAcceptanceCriteria(['One criterion'])).toBe(true);
+    expect(carriesAcceptanceCriteria('- One criterion')).toBe(true);
+  });
+
+  it('says a value that carries no criterion carries none', () => {
+    // The bullet is stripped before the question is asked: a field that
+    // holds a bullet and nothing else holds no criterion.
+    expect(carriesAcceptanceCriteria('- ')).toBe(false);
+    expect(carriesAcceptanceCriteria(['  '])).toBe(false);
+    expect(carriesAcceptanceCriteria('')).toBe(false);
+    expect(carriesAcceptanceCriteria([])).toBe(false);
+    expect(carriesAcceptanceCriteria(null)).toBe(false);
+    expect(carriesAcceptanceCriteria(42)).toBe(false);
   });
 });
 
