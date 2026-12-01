@@ -37,6 +37,7 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 
 import { auditKey, cutOffKey, guideKey } from '../core/diffHash';
+import { isPanelPressAction } from '../core/panelContext';
 import { PULL_REQUEST_STATUSES, type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
@@ -468,14 +469,17 @@ export function actionScope(request: unknown): ActionScope {
 /**
  * Take a press scope for the request of a button somebody pressed.
  *
- * The request has to name the action that was pressed: a request that names
- * none is refused, and a panel that renders never asks for a scope at all.
+ * The request has to name the action that was pressed, and the action has to
+ * be **one of the panel's own**: a request that names none is refused, a
+ * request that names an action the app does not know is refused as well, and
+ * a panel that renders never asks for a scope at all.
  *
  * @param request the request the platform delivered
  * @returns the scope, when the request names a pressed action
  */
 export function pressScope(request: unknown): PressScope {
-  if (pressMarkerOf(request) === null) {
+  const marker = pressMarkerOf(request);
+  if (marker === null || !isPanelPressAction(marker)) {
     throw new KvsStoreError(
       'This screen can only read — only a person asking may write.',
       'not-a-pressed-action',
@@ -1629,8 +1633,8 @@ async function forceClaim(
 ): Promise<ClaimOutcome> {
   const before = await readClaim(key);
   if (before.kind === 'unreadable') {
-    // The claim could not be read: this caller does not know whether a run
-    // is holding one, and it may not take a claim it could not see. Two runs
+    // The claim could not be read: this caller does not know whether a run is
+    // holding one, and it may not take a claim it could not see. Two runs
     // asking the model at once spend two credits for one answer.
     return { outcome: 'unavailable' };
   }
@@ -1646,9 +1650,43 @@ async function forceClaim(
     }
   }
   try {
-    await kvs.set(key, record);
+    // A claim that is **not there** is taken with the policy that fails when
+    // the key is there: two presses that arrive in the same instant may both
+    // read an absent key, and only one of them may write. A claim that has
+    // gone **cold** is overwritten instead — nobody is holding it, and the
+    // press is the person waiting for the answer.
+    if (before.kind === 'absent') {
+      await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
+    } else {
+      await kvs.set(key, record);
+    }
   } catch {
-    return { outcome: 'unavailable' };
+    if (before.kind !== 'absent') {
+      // The claim that was there has gone cold and the write failed: the
+      // store could not be reached, and the run may not claim what it could
+      // not write.
+      return { outcome: 'unavailable' };
+    }
+    // Somebody else took the claim in the same instant. The read back says
+    // whose it is.
+    const stored = await readClaim(key);
+    if (stored.kind !== 'found') {
+      return { outcome: 'unavailable' };
+    }
+    const other = parseLlmRun(stored.value);
+    if (other === null) {
+      return { outcome: 'unavailable' };
+    }
+    if (other.id === record.id) {
+      // Our own claim is stored: the answer was lost on the way back.
+      return { outcome: 'taken' };
+    }
+    const age = Math.max(0, now - other.at);
+    return {
+      outcome: 'other',
+      other,
+      retryAfterMs: Math.max(0, holdMs - age),
+    };
   }
   const stored = await readClaim(key);
   if (stored.kind !== 'found') {

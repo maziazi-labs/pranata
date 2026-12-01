@@ -25,6 +25,7 @@
  */
 
 import type { PanelAnswer } from '../core/checkPanel';
+import type { CheckOutcome } from '../core/types';
 import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 
 /** What a page is showing. */
@@ -86,4 +87,35 @@ export function noticeOf(stage: PageStage): string | null {
  */
 function assertNever(value: never): never {
   throw new Error(`pranata: the check page does not know the stage ${String(value)}`);
+}
+
+/**
+ * The colour of the badge of an outcome.
+ *
+ * The badge is the same badge on the panel and on the card, and it says the
+ * same thing about the same state on both — so the colour is decided here,
+ * once, and the two pages cannot drift apart: a hold is red, a clearance is
+ * green, and the two answers that are not a pass are the two colours that
+ * say so without pretending.
+ *
+ * @param outcome what the page concluded
+ * @returns the appearance of the badge
+ */
+export function appearanceOf(outcome: CheckOutcome):
+  | 'success'
+  | 'danger'
+  | 'warning'
+  | 'neutral' {
+  switch (outcome) {
+    case 'pass':
+      return 'success';
+    case 'fail':
+      return 'danger';
+    case 'unknown':
+      return 'warning';
+    case 'skipped':
+      return 'neutral';
+    default:
+      return assertNever(outcome);
+  }
 }

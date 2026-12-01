@@ -40,7 +40,7 @@ import {
 } from '../modules/check/reasons';
 import { askRun, askStatus } from './ask';
 import { clipboardOf, copyText } from './clipboard';
-import { noticeOf, stageOf } from './page';
+import { appearanceOf, noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
 
 /**
@@ -169,34 +169,6 @@ const App = () => {
     </Stack>
   );
 };
-
-/**
- * The colour of the badge of an outcome.
- *
- * A hold is red, a clearance is green, and the two answers that are not a
- * pass are the two colours that say so without pretending.
- *
- * @param outcome what the panel concluded
- * @returns the appearance of the badge
- */
-function appearanceOf(outcome: PanelView['outcome']):
-  | 'success'
-  | 'danger'
-  | 'warning'
-  | 'neutral' {
-  switch (outcome) {
-    case 'pass':
-      return 'success';
-    case 'fail':
-      return 'danger';
-    case 'unknown':
-      return 'warning';
-    case 'skipped':
-      return 'neutral';
-    default:
-      return 'neutral';
-  }
-}
 
 ForgeReconciler.render(
   <React.StrictMode>

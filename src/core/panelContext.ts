@@ -64,6 +64,25 @@ export type PanelPayload = {
 export const PANEL_ACTION_RUN_CHECK = 'runCheck';
 
 /**
+ * The actions the panel's own buttons press.
+ *
+ * It is the **closed set** of them: a request that names another action is
+ * not a press of the panel's button, and the store that takes the scope of a
+ * press knows the set as well as the resolver that refuses the request does.
+ */
+export const PANEL_PRESS_ACTIONS: readonly string[] = [PANEL_ACTION_RUN_CHECK];
+
+/**
+ * Whether an action is one of the panel's own buttons.
+ *
+ * @param action the name of the action
+ * @returns whether the panel has a button that presses it
+ */
+export function isPanelPressAction(action: string): boolean {
+  return PANEL_PRESS_ACTIONS.includes(action);
+}
+
+/**
  * Reads the name of the action that was pressed out of the payload.
  *
  * @param payload the payload the page sent
@@ -98,15 +117,25 @@ export function readPanelContextTarget(context: unknown): PanelTarget | null {
   const root = isRecord(context) ? context : {};
   const extension = isRecord(root.extension) ? root.extension : {};
 
-  const pullRequest = firstRecord(extension.pullRequest, root.pullRequest);
-  const repository = firstRecord(extension.repository, root.repository);
-
-  const prId = positiveIntOf(pullRequest.id);
-  const uuid = stringOf(repository.uuid);
-  if (prId === null || uuid === null) {
+  const prId = firstPositiveInt(
+    idOf(extension.pullRequest),
+    idOf(root.pullRequest),
+  );
+  if (prId === null) {
     return null;
   }
-  return targetOf(uuid, prId);
+
+  for (const uuid of [uuidOf(extension.repository), uuidOf(root.repository)]) {
+    const spelled = stringOf(uuid);
+    if (spelled === null) {
+      continue;
+    }
+    const target = targetOf(spelled, prId);
+    if (target !== null) {
+      return target;
+    }
+  }
+  return null;
 }
 
 /**
@@ -150,12 +179,42 @@ function targetOf(uuid: string, prId: number): PanelTarget | null {
   return { repoUuid, prId };
 }
 
-/** The first of two values that is an object. */
-function firstRecord(...values: unknown[]): Record<string, unknown> {
+/**
+ * The id of a pull request, when the value is an object that names one.
+ *
+ * @param value the value to look at
+ * @returns the id it carries, or `undefined` when it carries none
+ */
+function idOf(value: unknown): unknown {
+  return isRecord(value) ? value.id : undefined;
+}
+
+/**
+ * The uuid of a repository, when the value is an object that names one.
+ *
+ * @param value the value to look at
+ * @returns the uuid it carries, or `undefined` when it carries none
+ */
+function uuidOf(value: unknown): unknown {
+  return isRecord(value) ? value.uuid : undefined;
+}
+
+/**
+ * The first of several values that is the number of a pull request.
+ *
+ * The candidates are read one after the other, and the first that names a
+ * pull request wins — a candidate that names nothing is not the end of the
+ * search.
+ *
+ * @param values the values to look at, in order
+ * @returns the number of the pull request, or `null` when none names one
+ */
+function firstPositiveInt(...values: unknown[]): number | null {
   for (const value of values) {
-    if (isRecord(value)) return value;
+    const parsed = positiveIntOf(value);
+    if (parsed !== null) return parsed;
   }
-  return {};
+  return null;
 }
 
 /** Whether a value is an object and not an array. */

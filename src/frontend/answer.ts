@@ -10,11 +10,18 @@
  * page says that it could not tell, and it shows nothing it does not know.
  */
 
-import type { PanelAnswer } from '../core/checkPanel';
+import type { PanelAnswer, PanelView } from '../core/checkPanel';
+import type { CheckOutcome, Degradation, PullRequestStatus } from '../core/types';
 import { CHECK_OUTCOMES, PULL_REQUEST_STATUSES } from '../core/types';
 
 /**
  * The answer of the server, when there is one the page can show.
+ *
+ * The answer that comes back is **read**, not taken as it is: a field that is
+ * absent is a field that says nothing, and the answer the page gets holds it
+ * as `null` — the shape the core writes. A field that is absent is not a
+ * field that is wrong: `JSON.stringify` drops an absent field, and an answer
+ * that came through a transport that drops one is still an answer.
  *
  * @param response what the page received
  * @returns the answer, or `null` when the response is not one
@@ -23,14 +30,23 @@ export function answerOf(response: unknown): PanelAnswer | null {
   if (!isRecord(response)) {
     return null;
   }
-  if ('body' in response) {
-    return isAnswer(response.body) ? response.body : null;
+  const candidate = 'body' in response ? response.body : response;
+  if (!isRecord(candidate)) {
+    return null;
   }
-  return isAnswer(response) ? response : null;
+  const view = readView(candidate.view);
+  if (view === null) {
+    return null;
+  }
+  const degradations = readDegradations(candidate.degradations);
+  if (degradations === null) {
+    return null;
+  }
+  return { view, degradations };
 }
 
 /**
- * Whether a value is an answer of the panel.
+ * Reads the view of an answer.
  *
  * Every field the page reads is **checked**, and not asserted: the page
  * reads `view.failures.length` and maps `degradations` without a guard of
@@ -39,35 +55,74 @@ export function answerOf(response: unknown): PanelAnswer | null {
  * sentence that says the app could not answer.
  *
  * @param value the value to look at
- * @returns whether it is an answer the page can show
+ * @returns the view, or `null` when it is not one the page can show
  */
-function isAnswer(value: unknown): value is PanelAnswer {
+function readView(value: unknown): PanelView | null {
   if (!isRecord(value)) {
-    return false;
+    return null;
   }
-  const view = value.view;
-  if (!isRecord(view)) {
-    return false;
+  if (!isOutcome(value.outcome)) {
+    return null;
   }
-  if (!isOutcome(view.outcome)) {
-    return false;
+  if (typeof value.badge !== 'string') {
+    return null;
   }
-  if (typeof view.badge !== 'string') {
-    return false;
+  if (typeof value.headline !== 'string') {
+    return null;
   }
-  if (typeof view.headline !== 'string') {
-    return false;
+  if (!isStringArray(value.failures)) {
+    return null;
   }
-  if (!isStringArray(view.failures)) {
-    return false;
+  const checkedAt = readNothingOrText(value.checkedAt);
+  if (checkedAt === undefined) {
+    return null;
   }
-  if (view.checkedAt !== null && typeof view.checkedAt !== 'string') {
-    return false;
+  const status = readNothingOrStatus(value.status);
+  if (status === undefined) {
+    return null;
   }
-  if (view.status !== null && !isStatus(view.status)) {
-    return false;
+  return {
+    outcome: value.outcome,
+    badge: value.badge,
+    headline: value.headline,
+    failures: value.failures,
+    checkedAt,
+    status,
+  };
+}
+
+/**
+ * A text that says nothing, when the value is one.
+ *
+ * A value that is **absent** says nothing, and a value that is **null** says
+ * nothing: the two are the same to the page, and both are the `null` the
+ * core writes. A value that is neither is a value the page cannot read.
+ *
+ * @param value the value to look at
+ * @returns the text, `null` when it says nothing, `undefined` when it is wrong
+ */
+function readNothingOrText(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) {
+    return null;
   }
-  return isDegradations(value.degradations);
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * A status of the core, when the value is one.
+ *
+ * The same rule as the text: an absent status and a `null` status are both
+ * "no status", and a status the core does not know is a value the page
+ * cannot read.
+ *
+ * @param value the value to look at
+ * @returns the status, `null` when there is none, `undefined` when it is wrong
+ */
+function readNothingOrStatus(value: unknown): PullRequestStatus | null | undefined {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return isStatus(value) ? value : undefined;
 }
 
 /**
@@ -76,7 +131,7 @@ function isAnswer(value: unknown): value is PanelAnswer {
  * @param value the value to look at
  * @returns whether the core knows it
  */
-function isOutcome(value: unknown): boolean {
+function isOutcome(value: unknown): value is CheckOutcome {
   return typeof value === 'string' && (CHECK_OUTCOMES as readonly string[]).includes(value);
 }
 
@@ -86,8 +141,10 @@ function isOutcome(value: unknown): boolean {
  * @param value the value to look at
  * @returns whether the core knows it
  */
-function isStatus(value: unknown): boolean {
-  return typeof value === 'string' && (PULL_REQUEST_STATUSES as readonly string[]).includes(value);
+function isStatus(value: unknown): value is PullRequestStatus {
+  return (
+    typeof value === 'string' && (PULL_REQUEST_STATUSES as readonly string[]).includes(value)
+  );
 }
 
 /**
@@ -101,24 +158,29 @@ function isStringArray(value: unknown): value is string[] {
 }
 
 /**
- * Whether a value is the list of what a run could not tell.
+ * Reads the list of what a run could not tell.
  *
  * @param value the value to look at
- * @returns whether every entry of it is a degradation
+ * @returns the list, or `null` when it is not one
  */
-function isDegradations(value: unknown): boolean {
+function readDegradations(value: unknown): Degradation[] | null {
   if (!Array.isArray(value)) {
-    return false;
+    return null;
   }
-  return value.every((entry) => {
+  const degradations: Degradation[] = [];
+  for (const entry of value) {
     if (!isRecord(entry)) {
-      return false;
+      return null;
     }
     if (entry.status !== 'unknown' && entry.status !== 'skipped') {
-      return false;
+      return null;
     }
-    return typeof entry.reason === 'string';
-  });
+    if (typeof entry.reason !== 'string') {
+      return null;
+    }
+    degradations.push({ status: entry.status, reason: entry.reason });
+  }
+  return degradations;
 }
 
 /**

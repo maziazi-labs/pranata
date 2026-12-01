@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { noticeOf, stageOf } from './page';
+import { appearanceOf, noticeOf, stageOf } from './page';
 import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 import type { PanelAnswer } from '../core/checkPanel';
 
@@ -55,5 +55,16 @@ describe('the sentence of a stage', () => {
   it('says nothing while it waits and while it shows an answer', () => {
     expect(noticeOf('waiting')).toBeNull();
     expect(noticeOf('showing')).toBeNull();
+  });
+});
+
+describe('the colour of a badge', () => {
+  it('is the colour of what the page concluded', () => {
+    // The panel and the card show the same badge about the same state, and
+    // the colour is decided in one place so that the two cannot drift apart.
+    expect(appearanceOf('pass')).toBe('success');
+    expect(appearanceOf('fail')).toBe('danger');
+    expect(appearanceOf('unknown')).toBe('warning');
+    expect(appearanceOf('skipped')).toBe('neutral');
   });
 });

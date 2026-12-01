@@ -19,7 +19,7 @@ import ForgeReconciler, { Lozenge, Spinner, Stack, Text } from '@forge/react';
 import type { PanelAnswer } from '../core/checkPanel';
 import { askStatus } from './ask';
 import { cardContentOf } from './card';
-import { noticeOf, stageOf } from './page';
+import { appearanceOf, noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
 
 /**
@@ -76,34 +76,6 @@ const App = () => {
     </Stack>
   );
 };
-
-/**
- * The colour of the badge of an outcome.
- *
- * A hold is red, a clearance is green, and the two answers that are not a
- * pass are the two colours that say so without pretending.
- *
- * @param outcome what the card concluded
- * @returns the appearance of the badge
- */
-function appearanceOf(outcome: PanelAnswer['view']['outcome']):
-  | 'success'
-  | 'danger'
-  | 'warning'
-  | 'neutral' {
-  switch (outcome) {
-    case 'pass':
-      return 'success';
-    case 'fail':
-      return 'danger';
-    case 'unknown':
-      return 'warning';
-    case 'skipped':
-      return 'neutral';
-    default:
-      return 'neutral';
-  }
-}
 
 ForgeReconciler.render(
   <React.StrictMode>

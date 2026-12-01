@@ -67,6 +67,40 @@ describe('the answer of the server', () => {
     expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, checkedAt: 42 } })).toBeNull();
   });
 
+  it('takes an absent commit and an absent status for nothing', () => {
+    // `JSON.stringify` drops a field that is absent, and a transport that
+    // drops one has still sent an answer: an absent field says nothing, and
+    // nothing is what the core writes.
+    expect(
+      answerOf({ ...ANSWER, view: { ...ANSWER.view, checkedAt: undefined } }),
+    ).toEqual({ ...ANSWER, view: { ...ANSWER.view, checkedAt: null } });
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, status: undefined } })).toEqual({
+      ...ANSWER,
+      view: { ...ANSWER.view, status: null },
+    });
+    expect(
+      answerOf({
+        view: {
+          outcome: 'pass',
+          badge: 'Cleared',
+          headline: 'Cleared for review',
+          failures: [],
+        },
+        degradations: [],
+      }),
+    ).toEqual({
+      view: {
+        outcome: 'pass',
+        badge: 'Cleared',
+        headline: 'Cleared for review',
+        failures: [],
+        checkedAt: null,
+        status: null,
+      },
+      degradations: [],
+    });
+  });
+
   it('is nothing when what the run could not tell is not a list', () => {
     expect(answerOf({ ...ANSWER, degradations: 'the store could not be read' })).toBeNull();
     expect(

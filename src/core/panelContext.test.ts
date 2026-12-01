@@ -53,6 +53,26 @@ describe('the context of a panel', () => {
     ).toEqual({ repoUuid: BARE, prId: 12 });
   });
 
+  it('reads past a candidate that names nothing', () => {
+    // The context carries both spellings, and one of them may hold an object
+    // that names no pull request: the first one that **names** a pull request
+    // wins, not the first one that is an object.
+    expect(
+      readPanelContextTarget({
+        extension: { pullRequest: {}, repository: { uuid: BRACED } },
+        pullRequest: { id: 12 },
+        repository: { uuid: BARE },
+      }),
+    ).toEqual({ repoUuid: BARE, prId: 12 });
+    expect(
+      readPanelContextTarget({
+        extension: { pullRequest: { id: 7 }, repository: {} },
+        pullRequest: { id: 12 },
+        repository: { uuid: BARE },
+      }),
+    ).toEqual({ repoUuid: BARE, prId: 7 });
+  });
+
   it('names nothing when the context names no pull request', () => {
     expect(readPanelContextTarget(context())).not.toBeNull();
     expect(readPanelContextTarget({ extension: { repository: { uuid: BRACED } } })).toBeNull();

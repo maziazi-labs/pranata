@@ -711,6 +711,51 @@ describe('kvsStore — the burst debounce', () => {
     expect(await completeLlmRun(eventScope(EVENT), REPO, 7, inFlight.claimId ?? '')).toBe(true);
   });
 
+  it('does not let a press take a claim that is not a claim at all', async () => {
+    // A value that is not a claim is not a claim: nothing is holding it, and
+    // the press may take it over.
+    fake.store.set(prClaimKey(REPO, 7), 'not a claim at all');
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 2_000,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(true);
+    expect(press.reason).toBe('bypassed');
+  });
+
+  it('lets only one of two presses at the same instant win', async () => {
+    // The read and the write are not one step, so two presses may both read
+    // an absent key: the write that fails when the key is there is what makes
+    // one of them the winner, and the other is told that the run is held.
+    const [first, second] = await Promise.all([
+      claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+        repoUuid: REPO,
+        prId: 7,
+        now: 2_000,
+        bypass: true,
+      }),
+      claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+        repoUuid: REPO,
+        prId: 7,
+        now: 2_000,
+        bypass: true,
+      }),
+    ]);
+
+    const claims = [first, second];
+    const winners = claims.filter((claim) => claim.allowed);
+    const losers = claims.filter((claim) => !claim.allowed);
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0]?.reason).toBe('held');
+    expect(losers[0]?.claimId).toBeNull();
+  });
+
   it('keeps the cooldown of one pull request out of another', async () => {
     await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
 

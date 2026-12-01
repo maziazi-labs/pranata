@@ -1,0 +1,47 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * The page of the panel.
+ *
+ * The page is a React component, and this repository does not render React
+ * in a test — so the page is held by **reading it**, the way the page of the
+ * card is held. What is held here is what a person would break by accident:
+ * the panel asks the server always, it holds exactly the two buttons, and
+ * the button is disabled while a run is in flight.
+ */
+
+const source = readFileSync(new URL('./panel.tsx', import.meta.url), 'utf8');
+
+describe('the page of the panel', () => {
+  it('asks the server always', () => {
+    // The server reads the context of the platform itself, and it is the
+    // server that knows which pull request the panel was opened for: a page
+    // that could not read its own context still asks.
+    expect(source).toContain('askStatus');
+    expect(source).toContain('askRun');
+  });
+
+  it('holds exactly the two buttons', () => {
+    // The two buttons are the two things a person can do here, and the panel
+    // holds no other action.
+    expect(source).toContain('PANEL_BUTTON_RUN_CHECK');
+    expect(source).toContain('PANEL_BUTTON_COPY_FIX');
+    expect(source.match(/<Button/g)).toHaveLength(2);
+  });
+
+  it('holds the button disabled while a run is in flight', () => {
+    expect(source).toContain('isDisabled={!isIdle}');
+    expect(source).toContain('const isIdle = !running');
+  });
+
+  it('takes the things to fix to the clipboard', () => {
+    expect(source).toContain('copyText');
+    expect(source).toContain('view.failures.join');
+  });
+
+  it('shows what the run could not tell', () => {
+    // A run that could not tell says so out loud, beside the answer.
+    expect(source).toContain('degradations');
+  });
+});

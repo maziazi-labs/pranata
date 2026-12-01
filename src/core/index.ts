@@ -147,7 +147,9 @@ export type {
   PanelView,
 } from './checkPanel';
 export {
+  isPanelPressAction,
   PANEL_ACTION_RUN_CHECK,
+  PANEL_PRESS_ACTIONS,
   readPanelAction,
   readPanelContextTarget,
   readPanelPayloadTarget,

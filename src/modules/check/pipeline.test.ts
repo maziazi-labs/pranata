@@ -7,6 +7,7 @@ import {
   prClaimKey,
   prLastLlmRunAtKey,
   prStateKey,
+  pressScope,
 } from '../../data/kvsStore';
 import type { LlmClaim, LlmClaimOptions, WriteScope } from '../../data/kvsStore';
 import type { LlmOutcome } from '../../llm/client';
@@ -1398,5 +1399,36 @@ describe('what the check writes', () => {
 
     expect(result.status).toBeNull();
     expect(store.entries.has('openpr:repo-uuid:2')).toBe(true);
+  });
+});
+
+describe('a run a person asked for', () => {
+  it('writes the state and does not index the pull request', async () => {
+    // The index of the open pull requests is written by events alone: a
+    // panel that renders is not an event, and a press is not an event
+    // either.
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    });
+
+    expect(result.status).toBe('READY_FOR_LEAD');
+    expect(result.written).toBe(true);
+    expect(store.entries.has('openpr:repo-uuid:2')).toBe(false);
+    expect(store.entries.has(prStateKey('repo-uuid', 2))).toBe(true);
+  });
+
+  it('releases the claim it took', async () => {
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    });
+
+    // The claim is released by the run that took it: a pull request that
+    // stays locked out of the model until the claim goes cold would be a
+    // pull request nobody may check.
+    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
   });
 });
