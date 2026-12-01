@@ -58,13 +58,44 @@ export async function onPullRequest(event: PullRequestEvent): Promise<void> {
   const prId = event.pullrequest?.id;
   if (typeof prId !== 'number' || !Number.isInteger(prId)) return;
 
+  if (!isPullRequestEvent(event)) {
+    // The scope of a write is taken from the event, and the store refuses an
+    // event that is not a pull request event. The handler asks the question
+    // first and returns quietly: the platform sends events for more than the
+    // trigger listens to, and one of them is not an error.
+    return;
+  }
+
   const scope = eventScope(event);
 
-  await runCheck({
+  const result = await runCheck({
     repository,
     pr: { repoUuid: repository.uuid, prId },
     scope,
   });
+
+  // The result of the check is written down, but the sentences a person reads
+  // are worth saying out loud as well: until the panel of the pull request
+  // exists, the log is the only place where a check that could not tell is
+  // visible.
+  for (const degradation of result.degradations) {
+    console.warn(`pranata: check of ${repository.uuid}#${prId}: ${degradation.reason}`);
+  }
+}
+
+/**
+ * Whether the event is a pull request event.
+ *
+ * The store takes a scope from a pull request event and refuses anything
+ * else, so the handler has to know what the event is before it asks for one.
+ *
+ * @param event the event the platform delivered
+ * @returns whether the event is about a pull request
+ */
+function isPullRequestEvent(event: PullRequestEvent): boolean {
+  const type = event.eventType;
+  if (typeof type !== 'string') return false;
+  return type.startsWith('avi:bitbucket:') && type.endsWith(':pullrequest');
 }
 
 /**

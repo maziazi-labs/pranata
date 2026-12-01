@@ -6,10 +6,16 @@ import type { LlmClaim, LlmClaimOptions, WriteScope } from '../../data/kvsStore'
 import type { LlmOutcome } from '../../llm/client';
 import type { PrAudit } from '../../llm/schemas';
 import {
+  REASON_CHANGES_UNREADABLE,
+  REASON_COMMENTS_UNREADABLE,
+  REASON_CRITERIA_UNREADABLE,
+  REASON_LINKS_UNREADABLE,
   REASON_MODEL_HELD,
   REASON_NO_TICKET,
   REASON_TICKET_UNREADABLE,
 } from './reasons';
+import { estimateTokens } from '../../core/contextPacker';
+import { auditUserMessageBudget } from '../../llm/prompts';
 
 /**
  * The stand-ins of the boundary.
@@ -30,11 +36,13 @@ const clients = vi.hoisted(() => ({
   issue: null as unknown,
   comments: null as unknown,
   links: null as unknown,
+  page: null as unknown,
 }));
 
-/** What the reasoning layer answers. */
+/** What the reasoning layer answers, and what it was asked. */
 const reasoning = vi.hoisted(() => ({
   answer: null as unknown,
+  requests: [] as { prompt: { user: string } }[],
 }));
 
 /** The store of the app, as the tests see it. */
@@ -69,7 +77,7 @@ vi.mock('../../api/jira', async () => {
 });
 
 vi.mock('../../api/confluence', () => ({
-  readConfluencePage: async () => ({ ok: false, failure: { code: 'not_found', status: 404 } }),
+  readConfluencePage: async () => clients.page,
 }));
 
 vi.mock('../../data/ownershipRepo', () => ({
@@ -77,7 +85,10 @@ vi.mock('../../data/ownershipRepo', () => ({
 }));
 
 vi.mock('../../llm/client', () => ({
-  auditDiff: async () => reasoning.answer,
+  auditDiff: async (request: { prompt: { user: string } }) => {
+    reasoning.requests.push(request);
+    return reasoning.answer;
+  },
 }));
 
 vi.mock('@forge/kvs', () => ({
@@ -263,8 +274,10 @@ beforeEach(() => {
   };
   clients.comments = { ok: true, value: { comments: [], complete: true }, status: 200 };
   clients.links = { ok: true, value: { links: [], complete: true }, status: 200 };
+  clients.page = { ok: false, failure: { code: 'not_found', status: 404 } };
 
   reasoning.answer = ANSWER;
+  reasoning.requests.length = 0;
 
   store.entries.clear();
   store.setCalls.length = 0;
@@ -439,5 +452,253 @@ describe('the claim of the check', () => {
 
     expect(claims.released).toBe(0);
     expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(true);
+  });
+});
+
+describe('the context the model is asked about', () => {
+  it('fits the budget of the call, even when the packer left something out', async () => {
+    // A diff far larger than the budget of one call: the packer compacts it
+    // and writes a note about what it left out. The note is part of the
+    // message, so the message has to fit all the same.
+    const files = 20;
+    const lines = 120;
+    const parts: string[] = [];
+    for (let file = 0; file < files; file += 1) {
+      parts.push(`diff --git a/src/big/file${file}.ts b/src/big/file${file}.ts`);
+      parts.push(`--- a/src/big/file${file}.ts`);
+      parts.push(`+++ b/src/big/file${file}.ts`);
+      parts.push(`@@ -1,1 +1,${lines + 1} @@`);
+      parts.push(' a context line');
+      for (let line = 0; line < lines; line += 1) {
+        parts.push(`+an added line ${line}`);
+      }
+    }
+    clients.diff = { ok: true, value: parts.join('\n'), status: 200 };
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: Array.from({ length: files }, (_unused, file) => ({
+          path: `src/big/file${file}.ts`,
+          status: 'modified' as const,
+          linesAdded: lines,
+          linesRemoved: 0,
+        })),
+        complete: true,
+      },
+      status: 200,
+    };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const prompt = reasoning.requests[0]?.prompt.user ?? '';
+    expect(prompt.length).toBeGreaterThan(0);
+    expect(estimateTokens(prompt)).toBeLessThanOrEqual(auditUserMessageBudget());
+  });
+
+  it('asks the model about the decisions that were written down', async () => {
+    clients.links = {
+      ok: true,
+      value: {
+        links: [
+          { url: 'https://pranata.atlassian.net/wiki/spaces/OPS/pages/7/Export+decisions' },
+        ],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.page = {
+      ok: true,
+      value: {
+        id: '7',
+        title: 'Export decisions',
+        body: {
+          storage: {
+            value: '<h1>Export rules</h1><p>The invoice is written in the timezone of the user.</p>',
+          },
+        },
+      },
+      status: 200,
+    };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const prompt = reasoning.requests[0]?.prompt.user ?? '';
+    expect(prompt).toContain('### Decisions written down');
+    expect(prompt).toContain('The invoice is written in the timezone of the user.');
+  });
+
+  it('cuts the comments of the ticket at the moment the pull request was created', async () => {
+    clients.pullRequest = {
+      ok: true,
+      value: {
+        id: 2,
+        title: 'PROJ-114 export the invoice timezone',
+        description: '',
+        sourceBranch: 'feature/PROJ-114-export',
+        destinationBranch: 'main',
+        headCommit: 'abc1234',
+        createdOn: '2026-11-20T10:00:00Z',
+      },
+      status: 200,
+    };
+    clients.comments = {
+      ok: true,
+      value: {
+        comments: [
+          {
+            id: '1',
+            created: '2026-11-19T10:00:00Z',
+            body: 'An old note about the old design.',
+            author: { displayName: 'Ada' },
+          },
+          {
+            id: '2',
+            created: '2026-11-21T10:00:00Z',
+            body: 'A note about the new design.',
+            author: { displayName: 'Ada' },
+          },
+        ],
+        complete: true,
+      },
+      status: 200,
+    };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const prompt = reasoning.requests[0]?.prompt.user ?? '';
+    expect(prompt).toContain('A note about the new design.');
+    expect(prompt).not.toContain('An old note about the old design.');
+  });
+
+  it('says that the comments of the ticket could not be read', async () => {
+    clients.comments = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_COMMENTS_UNREADABLE,
+    );
+    // The model is not asked about a context that is only half there.
+    expect(reasoning.requests).toHaveLength(0);
+  });
+
+  it('says that the links of the ticket could not be read', async () => {
+    clients.links = { ok: true, value: { links: [], complete: false }, status: 200 };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_LINKS_UNREADABLE,
+    );
+    expect(reasoning.requests).toHaveLength(0);
+  });
+
+  it('says that the acceptance criteria could not be read', async () => {
+    clients.issue = {
+      ok: true,
+      value: {
+        issue: { key: 'PROJ-114', fields: { summary: 'Export the invoice' } },
+        refusedCriteriaFields: ['customfield_10111'],
+        unreadableCriteriaFields: [],
+        unreadableFields: [],
+        siteHost: 'pranata.atlassian.net',
+      },
+      status: 200,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CRITERIA_UNREADABLE,
+    );
+    expect(reasoning.requests).toHaveLength(0);
+  });
+
+  it('does not ask the model about a diff it could not read', async () => {
+    clients.diff = { ok: true, value: 'this is not a diff at all', status: 200 };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CHANGES_UNREADABLE,
+    );
+    expect(reasoning.requests).toHaveLength(0);
+  });
+});
+
+describe('what the check writes', () => {
+  it('does not write the state again when the store already says it', async () => {
+    // A check that failed holds the pull request whatever the model says, so
+    // the second run reaches the same verdict without asking anything.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: true,
+      },
+      status: 200,
+    };
+
+    const first = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+    expect(first.status).toBe('NEEDS_FIX');
+    expect(first.written).toBe(true);
+
+    const second = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(second.status).toBe('NEEDS_FIX');
+    expect(second.written).toBe(false);
+  });
+
+  it('indexes the pull request even when it could not be read', async () => {
+    clients.pullRequest = { ok: false, failure: { code: 'not_found', status: 404 } };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(store.entries.has('openpr:repo-uuid:2')).toBe(true);
   });
 });

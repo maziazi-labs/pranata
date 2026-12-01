@@ -22,6 +22,7 @@ repository rather than in a plan document.
 ## The order of the pipeline
 
 ```
+upsertOpenPr()             the pull request is open, whatever the check finds
 resolveRepository()        the spelling of the repository, resolved once
 readPullRequest()          the title names the ticket, the head commit is the commit
         │
@@ -31,7 +32,7 @@ Promise.all(…)             one batch: diffstat, diff, commits, tree, issue, co
         ├─► the deterministic pass   test evidence, mixed intent
         │
         ▼
-readConfluencePage()       the page the links name — it can only be read after them
+Promise.all(…)             one batch: the decision page, the history of the bugs
         │
         ▼
 the claim                  the burst of pushes must not spend a credit on every push
@@ -54,7 +55,41 @@ reason — they depend on something the batch has not answered yet:
 - The **Confluence page** is read after the batch, because the page is named
   by the remote links of the ticket. A ticket that names no page is not a
   failure: there are no written decisions to check against, and the criteria
-  of the ticket are still checked.
+  of the ticket are still checked. The **history of the bugs** is read in the
+  same batch as the page: it depends on the changed files, which the first
+  batch has answered, and not on the page.
+
+## The context the model is asked about
+
+The model is asked about the ticket, the comments of the ticket, the decisions
+that were written down and the diff. That context has to be **known**:
+
+| The read says | What the check does |
+|---|---|
+| The comments of the ticket could not be read, or came back in part | `unknown` — the model is not asked |
+| The links of the ticket could not be read, or came back in part | `unknown` — the model is not asked |
+| The acceptance criteria could not be read (a field the site refused) | `unknown` — the model is not asked |
+| The decision page could not be read | `unknown` — the model is not asked |
+| The diff could not be read, or could not be parsed | `unknown` — the model is not asked |
+
+A context that is only half read is a context the model may not be asked
+about: the answer would be cached under the digest of a context that is not
+whole, and the next run would read that answer back as if it were. A ticket
+whose comments could not be read is **not** a ticket without comments.
+
+The **comments** are cut at the moment the pull request was created, so that
+the thread before the work started does not answer for it.
+
+The **decisions** are read out of the page by its headings: a section is read
+when its heading holds one of the words of the page's own title, of the
+ticket's summary, or the key of the ticket. A section that speaks about
+anything is not a section about this work.
+
+The prompt has to **fit** the budget of the call. The room for the diff is
+measured before the diff is packed, and what the packer adds on top of the
+diff — the note about what it left out — is part of the message and was not
+in that room. So the message is measured as it is sent, and the diff is packed
+again into what is left.
 
 ## The gate
 
@@ -79,24 +114,26 @@ new here — they are the rules of the core (`src/core/checkVerdict.ts`):
   advisory. They are shown, and they never stop a merge.
 - **The status is written on a transition only.** The store skips a write
   that would say what it already says, so a check that found nothing new
-  costs nothing.
+  costs nothing. The result of the check says whether the store wrote.
 
 ## What is written, and what is not
 
 | What | When | Where |
 |---|---|---|
+| The entry in the index of open pull requests | On every event, first of all | `openpr:{repoUuid}:{prId}` |
 | The state of the pull request | Only when the gate decided something | `pr:{repoUuid}:{prId}:state` |
 | The changed paths | Whenever the list of the changes is the whole list | `pr:{repoUuid}:{prId}:files` |
-| The entry in the index of open pull requests | On every event | `openpr:{repoUuid}:{prId}` |
+
+The index of the open pull requests is written **first**, and on every event:
+it says that the pull request is open, and that is true whatever the check
+finds or fails to find. The Watch module reads it. Only the trigger writes
+it: a panel that renders is not an event.
 
 The changed paths are written even when the check held nothing: the Watch
 module reads them, and a pull request that is watched needs to know what it
 changed. They are written only when the diffstat is **the whole list** — a
 part of the list is not the list, and writing it would tell the Watch module
 that the pull request changed fewer files than it did.
-
-The index of open pull requests is written by the trigger only. A panel that
-renders is not an event, and an event is the only thing that may write it.
 
 The findings of the audit are **not** in the state: the state holds the
 failures that hold the pull request. The answer of the model is in the audit
@@ -105,8 +142,8 @@ panel reads it from there.
 
 ## The model, and what holds it back
 
-The model is asked **once** per question, and the question is answered by
-the cache when the cache has it.
+The model is asked **once** per question, and the question is answered by the
+cache when the cache has it.
 
 | The claim says | What happens | What a person reads |
 |---|---|---|
@@ -142,9 +179,16 @@ and are not repeated here; the module uses the ones the layer hands it.
 | The changes could not be read | "Couldn't check this one — the changes could not be read." |
 | No ticket was found | "Couldn't check this one — no ticket was found for this pull request." |
 | The ticket could not be read | "Couldn't check this one — the ticket could not be read." |
+| The acceptance criteria could not be read | "Couldn't check this one — the acceptance criteria of the ticket could not be read." |
+| The comments of the ticket could not be read | "Couldn't check this one — the comments of the ticket could not be read." |
+| The links of the ticket could not be read | "Couldn't check this one — the links of the ticket could not be read." |
 | The decision page could not be read | "Couldn't check this one — the decision page could not be read." |
 | The burst of pushes held the run back | "Couldn't check this one — another check of this pull request just ran, so nothing was sent to the model." |
 | The store could not be read | "Couldn't check this one — the app could not read what it remembers, so nothing was sent to the model." |
+
+The sentences of a **finding** — the ones the model wrote, or the ones the
+grounding gate wrote — are not written here either: the shape that names the
+thing a finding is about lives in `reasons.ts` as well.
 
 ## The trigger
 
@@ -164,17 +208,23 @@ that does not stop it answers its own event for ever.
 
 The handler takes its **scope from the event**: `eventScope(payload)` refuses
 anything that is not a pull request event, so a panel that renders can never
-hold one.
+hold one. The handler asks the same question **before** it asks for a scope,
+and returns quietly when the event is of another shape — the platform sends
+events for more than the trigger listens to, and one of them is not an error.
 
 The **UUID is unwrapped once**, at the boundary of the handler: the store
 rejects the `{...}` form, and the reads of the repository take it either way.
+
+What the check could not tell is **said out loud** in the log of the app:
+until the panel of the pull request exists, the log is the only place where a
+check that could not tell is visible.
 
 ## What the tests hold
 
 | Test | What it holds |
 |---|---|
-| `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing. |
-| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The claim: a run that took it releases it, and a run that answered from the cache leaves the claim of another run alone. |
+| `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing. |
+| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The budget: the prompt fits the call. The writes: the state is written on a transition only, and the index is written even when the pull request could not be read. The claim: a run that took it releases it, and a run that answered from the cache leaves the claim of another run alone. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
 
 The clients are stood in for in these tests and used for real in their own;

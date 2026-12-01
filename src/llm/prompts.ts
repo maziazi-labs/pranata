@@ -15,6 +15,7 @@
  */
 
 import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
+import type { SlicedComment } from '../core/contextSlice';
 import { AUDIT_TOOL, normalizeText } from './schemas';
 import type { GroundingContext } from './schemas';
 
@@ -59,6 +60,13 @@ export interface AuditPromptInput {
   writtenRules: readonly WrittenRule[];
   /** The files the pull request changed. */
   changedFiles: readonly string[];
+  /**
+   * The comments that were added after the pull request was created.
+   *
+   * They are part of the context the model reads: a person writes in a
+   * comment what the ticket itself does not say.
+   */
+  comments?: readonly SlicedComment[];
   /** The risk-packed diff: the text the packer produced. */
   packedDiff: string;
   /** What the packer left out, in plain words, when it left anything out. */
@@ -80,6 +88,7 @@ export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
     user: [
       writtenRulesSection(input.writtenRules),
       acceptanceCriteriaSection(input.issueKey, criteria),
+      commentsSection(input.comments ?? []),
       diffSection(input.changedFiles, input.packedDiff, input.packedNote),
     ]
       .filter((section) => section !== null)
@@ -252,6 +261,26 @@ function acceptanceCriteriaSection(issueKey: string, criteria: readonly string[]
     `### Acceptance criteria on ${issueKey}`,
     ...fence('acceptance-criteria', lines.join('\n')),
   ].join('\n');
+}
+
+/**
+ * The section with the comments of the ticket.
+ *
+ * It comes after the criteria and before the diff: a comment often says what
+ * the ticket does not, and the model reads the ticket and the thread
+ * together. The text is written by people who are not the app, so it is
+ * fenced between markers for the same reason the decisions are.
+ */
+function commentsSection(comments: readonly SlicedComment[]): string | null {
+  if (comments.length === 0) {
+    return null;
+  }
+  const lines = comments.map((comment) => {
+    const who =
+      comment.author.length > 0 ? `${comment.author} on ${comment.createdAt}` : comment.createdAt;
+    return `- ${who}: ${comment.body}`;
+  });
+  return ['### Comments on the ticket', ...fence('comments', lines.join('\n'))].join('\n');
 }
 
 /**

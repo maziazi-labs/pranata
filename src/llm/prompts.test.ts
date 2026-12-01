@@ -27,6 +27,37 @@ describe('the audit prompt', () => {
     expect(diff).toBeGreaterThan(criteria);
   });
 
+  it('puts the comments of the ticket between the criteria and the diff', () => {
+    const withComments = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ['The export writes one file per invoice.'],
+      writtenRules: [],
+      comments: [
+        {
+          author: 'Ada',
+          createdAt: '2026-11-21T10:00:00.000Z',
+          body: 'The invoice is written in the timezone of the user.',
+        },
+      ],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    const criteria = withComments.user.indexOf('### Acceptance criteria on PROJ-114');
+    const comments = withComments.user.indexOf('### Comments on the ticket');
+    const diff = withComments.user.indexOf('### Changed files');
+
+    expect(comments).toBeGreaterThan(criteria);
+    expect(diff).toBeGreaterThan(comments);
+    expect(withComments.user).toContain('The invoice is written in the timezone of the user.');
+    expect(withComments.user).toContain('Ada on 2026-11-21T10:00:00.000Z');
+  });
+
+  it('leaves the comments out when there are none', () => {
+    expect(prompt.user).not.toContain('### Comments on the ticket');
+  });
+
   it('names the tool the model has to fill, and the rule about changed files', () => {
     expect(prompt.system).toContain('submit_pr_audit');
     expect(prompt.system).toContain('Name only the files the diff changed.');

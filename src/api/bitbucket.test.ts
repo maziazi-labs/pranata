@@ -157,7 +157,29 @@ describe('the Bitbucket client', () => {
       sourceBranch: 'feature/PROJ-114',
       destinationBranch: 'main',
       headCommit: 'abc123',
+      createdOn: null,
     });
+  });
+
+  it('reads the moment the pull request was created', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 'PROJ-114',
+        source: { branch: { name: 'feature/PROJ-114' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+        created_on: '2026-11-20T10:00:00.000000+00:00',
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.createdOn).toBe('2026-11-20T10:00:00.000000+00:00');
   });
 
   it('addresses the repository by its uuid when no slug is known', async () => {

@@ -32,6 +32,34 @@ export const REASON_NO_TICKET =
 export const REASON_TICKET_UNREADABLE =
   "Couldn't check this one — the ticket could not be read.";
 
+/**
+ * The acceptance criteria of the ticket could not be read.
+ *
+ * A field the site refuses to answer for is not a ticket without criteria: it
+ * is a ticket whose criteria this app could not read, and the check may not
+ * say that nothing covers them.
+ */
+export const REASON_CRITERIA_UNREADABLE =
+  "Couldn't check this one — the acceptance criteria of the ticket could not be read.";
+
+/**
+ * The comments of the ticket could not be read.
+ *
+ * A list that came back in part is a list that could not be read: the comments
+ * that are missing may say something about the work.
+ */
+export const REASON_COMMENTS_UNREADABLE =
+  "Couldn't check this one — the comments of the ticket could not be read.";
+
+/**
+ * The links of the ticket could not be read.
+ *
+ * A list that came back in part is a list that could not be read: the link
+ * that is missing may name the page the decisions were written down on.
+ */
+export const REASON_LINKS_UNREADABLE =
+  "Couldn't check this one — the links of the ticket could not be read.";
+
 /** The decision page could not be read. */
 export const REASON_DECISION_PAGE_UNREADABLE =
   "Couldn't check this one — the decision page could not be read.";
@@ -49,3 +77,23 @@ export const REASON_MODEL_HELD =
 /** The store of the app could not be read, so the check could not run. */
 export const REASON_STORE_UNREADABLE =
   "Couldn't check this one — the app could not read what it remembers, so nothing was sent to the model.";
+
+/**
+ * A sentence that names the thing it is about.
+ *
+ * The model usually names the criterion or the page in its own words, and the
+ * sentence is then left as it is. A sentence that does not name it gets the
+ * name in front of it — a finding that names no artifact is noise.
+ *
+ * The shape lives here, with the other sentences of the module, and not in
+ * the file that turns the answer of the model into a finding.
+ *
+ * @param subject the thing the finding is about
+ * @param reason the sentence the finding carries
+ * @returns the sentence, with the name of the thing in it
+ */
+export function findingSentence(subject: string, reason: string): string {
+  const text = reason.trim();
+  if (subject.length === 0 || text.includes(subject)) return text;
+  return `${subject} — ${text}`;
+}

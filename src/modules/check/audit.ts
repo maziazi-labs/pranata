@@ -13,6 +13,7 @@
 
 import type { PrAudit } from '../../llm/schemas';
 import type { HeuristicFinding, HeuristicResult } from '../../core/types';
+import { findingSentence } from './reasons';
 
 /** The kinds of finding the audit produces. */
 export type AuditFindingKind = 'criterion-uncovered' | 'decision-contradicted' | 'mixed-intent';
@@ -35,7 +36,7 @@ export function toAuditResult(audit: PrAudit, issueKey: string | null): Heuristi
       kind: 'criterion-uncovered',
       blocking: false,
       changedFiles: [],
-      message: withSubject(entry.criterion, entry.reason),
+      message: findingSentence(entry.criterion, entry.reason),
       ...(issueKey === null ? {} : { issueKey }),
     });
   }
@@ -45,7 +46,7 @@ export function toAuditResult(audit: PrAudit, issueKey: string | null): Heuristi
       kind: 'decision-contradicted',
       blocking: false,
       changedFiles: [...entry.files],
-      message: withSubject(entry.document, entry.reason),
+      message: findingSentence(entry.document, entry.reason),
       ...(issueKey === null ? {} : { issueKey }),
     });
   }
@@ -79,21 +80,4 @@ export function toAuditResult(audit: PrAudit, issueKey: string | null): Heuristi
     findings,
     degraded: null,
   };
-}
-
-/**
- * A sentence that names the thing it is about.
- *
- * The model usually names the criterion or the page in its own words, and the
- * sentence is then left as it is. A sentence that does not name it gets the
- * name in front of it — a finding that names no artifact is noise.
- *
- * @param subject the thing the finding is about
- * @param reason the sentence the finding carries
- * @returns the sentence, with the name of the thing in it
- */
-function withSubject(subject: string, reason: string): string {
-  const text = reason.trim();
-  if (subject.length === 0 || text.includes(subject)) return text;
-  return `${subject} — ${text}`;
 }

@@ -48,15 +48,15 @@ import { readConfluencePage } from '../../api/confluence';
 import { contextDigest, diffHash } from '../../core/diffHash';
 import { filterCleanDiff } from '../../core/filterCleanDiff';
 import { issueKeyIn } from '../../core/issueKey';
-import { packContext } from '../../core/contextPacker';
-import type { PackerFile } from '../../core/contextPacker';
+import { estimateTokens, packContext } from '../../core/contextPacker';
+import type { PackerFile, PackedContext } from '../../core/contextPacker';
 import { sliceExternalContext, slicedContextText } from '../../core/contextSlice';
 import { classifyChangedFile, evaluateTestEvidence } from '../../core/testEvidence';
 import { evaluateMixedIntent } from '../../core/mixedIntentHeuristic';
 import { toCheckResult, toHeuristicResult } from '../../core/checkResults';
 import { verdictBlocks, verdictFindings, verdictOutcome } from '../../core/checkVerdict';
 import { rankByRisk } from '../../core/riskRank';
-import type { BugHistoryEntry } from '../../core/riskRank';
+import type { BugHistoryEntry, RankedFile } from '../../core/riskRank';
 import { unwrapUuid } from '../../core/uuid';
 import type {
   CheckResult,
@@ -67,8 +67,8 @@ import type {
   PrRef,
 } from '../../core/types';
 import { auditDiff } from '../../llm/client';
-import { auditDiffRoom, buildAuditPrompt } from '../../llm/prompts';
-import type { WrittenRule } from '../../llm/prompts';
+import { auditDiffRoom, auditUserMessageBudget, buildAuditPrompt } from '../../llm/prompts';
+import type { AuditPromptInput, BuiltPrompt, WrittenRule } from '../../llm/prompts';
 import {
   claimLlmRun,
   completeLlmRun,
@@ -82,7 +82,10 @@ import { toAuditResult } from './audit';
 import { REASON_NO_CHANGED_FILES } from '../../llm/reasons';
 import {
   REASON_CHANGES_UNREADABLE,
+  REASON_COMMENTS_UNREADABLE,
+  REASON_CRITERIA_UNREADABLE,
   REASON_DECISION_PAGE_UNREADABLE,
+  REASON_LINKS_UNREADABLE,
   REASON_MODEL_HELD,
   REASON_NO_TICKET,
   REASON_PR_UNREADABLE,
@@ -133,6 +136,17 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   const now = input.now ?? Date.now();
   const prId = input.pr.prId;
   const criteriaFields = input.criteriaFields ?? ACCEPTANCE_CRITERIA_FIELDS;
+
+  // The index of the open pull requests is written **first**, and on every
+  // event: it says that the pull request is open, and that is true whatever
+  // the check finds or fails to find. The Watch module reads it, and a
+  // pull request the check could not read is still an open pull request.
+  // Only an event may write it: a panel that renders is not an event.
+  if (input.scope.kind === 'event') {
+    // The uuid is unwrapped here as well, so that the index and the state
+    // are written under the same spelling of the repository.
+    await upsertOpenPr(input.scope, unwrapUuid(input.pr.repoUuid), prId, now);
+  }
 
   // The repository first: every other read is addressed to it. The spelling
   // of its path is resolved once here, and the reads below carry it.
@@ -219,7 +233,11 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   ];
 
   // The audit: the ticket, the decisions behind it, and the model.
+  // A diff the filter could not read is a diff that could not be read: the
+  // model is not asked about an empty one, and the empty diff is not the
+  // hash the cache is keyed by either.
   const filtered = diff.ok ? filterCleanDiff(diff.value) : null;
+  const filteredDiff = filtered === null || filtered.unsupported ? null : { diff: filtered.diff };
 
   const audit = await runAudit({
     pr,
@@ -232,7 +250,8 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     links,
     changedFiles: changedFiles.map((file) => file.path),
     diffstat: changedFiles,
-    filteredDiff: filtered === null ? null : { diff: filtered.diff },
+    filteredDiff,
+    prCreatedAt: pull.createdOn,
   });
   heuristics.push(audit.result);
 
@@ -253,13 +272,15 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   let written = false;
   if (status !== null) {
     const failures = verdictFindings(verdict).filter((finding) => finding.blocking);
-    await savePrState(input.scope, repoUuid, prId, {
+    // The store says whether it wrote: a write that would say what the store
+    // already says is skipped, and the result says that nothing was written.
+    const state = await savePrState(input.scope, repoUuid, prId, {
       status,
       commitSha: pull.headCommit,
       decidedAt: new Date(now).toISOString(),
       failures: failures.map((finding) => finding.message),
     });
-    written = true;
+    written = state.written;
   }
 
   if (changesAreWhole) {
@@ -271,12 +292,6 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
       prId,
       changedFiles.map((file) => file.path),
     );
-  }
-
-  if (input.scope.kind === 'event') {
-    // The index of the open pull requests is the Watch module's; only an
-    // event may write it, because a panel that renders is not an event.
-    await upsertOpenPr(input.scope, repoUuid, prId, now);
   }
 
   return { status, verdict, written, degradations: audit.degradations };
@@ -316,6 +331,8 @@ interface AuditInput {
   diffstat: DiffstatFile[];
   /** The filtered diff, when the diff could be read. */
   filteredDiff: { diff: string } | null;
+  /** When the pull request was created, when the platform said. */
+  prCreatedAt: string | null;
 }
 
 /**
@@ -347,34 +364,71 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     return unknownAudit(REASON_TICKET_UNREADABLE);
   }
 
-  const hash = diffHash(input.filteredDiff.diff);
-
-  // The page of the decisions the ticket links to. A ticket that names no
-  // page is not a failure: there are no written decisions to check against,
-  // and the criteria of the ticket are still checked.
-  let page = null;
+  // The context the model is asked about has to be **known**. A read that
+  // failed, or that came back in part, is a context this app does not know:
+  // the model is not asked about it, because the answer would be cached under
+  // the digest of a context that is only half there — and the next run would
+  // read that answer back as if it were whole. A ticket whose comments could
+  // not be read is not a ticket without comments.
+  const comments = input.comments;
+  if (comments === null || !comments.ok || !comments.value.complete) {
+    return unknownAudit(REASON_COMMENTS_UNREADABLE);
+  }
   const links = input.links;
-  if (links !== null && links.ok) {
-    const pageId = findConfluencePageIdInRemoteLinks(links.value.links, issue.value.siteHost);
-    if (pageId !== null) {
-      const read = await readConfluencePage(pageId);
-      if (!read.ok) {
-        return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
-      }
-      page = read.value;
-    }
+  if (links === null || !links.ok || !links.value.complete) {
+    return unknownAudit(REASON_LINKS_UNREADABLE);
   }
 
-  const comments = input.comments;
+  // The criteria of the ticket. A field the site refused to answer for may
+  // have carried them, so a ticket whose criteria could not be read is not a
+  // ticket without criteria.
   const criteriaField = pickAcceptanceCriteriaField(
     issue.value.issue,
     input.criteriaFields,
   );
+  if (
+    criteriaField === null &&
+    (issue.value.refusedCriteriaFields.length > 0 ||
+      issue.value.unreadableCriteriaFields.length > 0)
+  ) {
+    return unknownAudit(REASON_CRITERIA_UNREADABLE);
+  }
+
+  const hash = diffHash(input.filteredDiff.diff);
+
+  // The page of the decisions the ticket links to, and the history of the
+  // bugs: the two reads the first batch made possible. They do not depend on
+  // each other, so they are read together. A ticket that names no page is not
+  // a failure: there are no written decisions to check against, and the
+  // criteria of the ticket are still checked.
+  const pageId = findConfluencePageIdInRemoteLinks(links.value.links, issue.value.siteHost);
+  const [page, history] = await Promise.all([
+    pageId === null ? Promise.resolve(null) : readConfluencePage(pageId),
+    // The history is a ranking input and not a check: a history that could
+    // not be read leaves the ranking without it, and the ranking is not a
+    // check that may fail.
+    readBugHistory(input.changedFiles).catch(() => [] as BugHistoryEntry[]),
+  ]);
+  if (page !== null && !page.ok) {
+    return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
+  }
+
+  // The words a section of the page is matched against: the words of the
+  // page's own title, the words of the ticket's summary and the key of the
+  // ticket. A section that speaks about the work is the section that is read.
+  const keywords = decisionKeywords([
+    page === null ? null : page.value.title,
+    issue.value.issue.fields?.summary,
+    issueKey,
+  ]);
+
   const slice = sliceExternalContext(
     {
       jiraIssue: issue.value.issue,
-      jiraComments: comments !== null && comments.ok ? comments.value.comments : null,
-      confluencePage: page,
+      jiraComments: comments.value.comments,
+      confluencePage: page === null ? null : page.value,
+      prCreatedAt: input.prCreatedAt,
+      confluenceKeywords: keywords,
     },
     criteriaField === null ? undefined : { acceptanceCriteriaField: criteriaField },
   );
@@ -388,16 +442,6 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   // the context is computed here, from the slice.
   const digest = contextDigest(slicedContextText(slice));
 
-  // The history of the bugs is what the ranking reads. It is a ranking
-  // input and not a check: a history that could not be read leaves the
-  // ranking without it, and the ranking is not a check that may fail.
-  let history: BugHistoryEntry[];
-  try {
-    history = await readBugHistory(input.changedFiles);
-  } catch {
-    history = [];
-  }
-
   const ranked = rankByRisk(
     {
       diffstat: input.diffstat,
@@ -407,27 +451,22 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     { criteria },
   );
 
-  const promptInput = {
+  const promptInput: AuditPromptInput = {
     issueKey,
     acceptanceCriteria: criteria,
     writtenRules,
+    comments: slice.comments,
     changedFiles: [...input.changedFiles],
     packedDiff: '',
     packedNote: null,
   };
 
   // The diff is packed into the room that is left in the budget of the call.
-  const packed = packContext({
+  const { prompt } = packAuditPrompt({
+    promptInput,
     files: packerFiles(input.filteredDiff.diff),
     diffstat: input.diffstat,
     ranked,
-    budget: auditDiffRoom(promptInput),
-  });
-
-  const prompt = buildAuditPrompt({
-    ...promptInput,
-    packedDiff: packed.text,
-    packedNote: packed.note,
   });
 
   // The claim: the burst of pushes must not spend a credit on every push.
@@ -469,6 +508,113 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   }
 
   return { result: toAuditResult(answer.value, issueKey), degradations: [] };
+}
+
+/** How many times the diff is packed again when the message does not fit. */
+const MAX_PACK_ROUNDS = 5;
+
+/**
+ * The tokens that are left over on every round of the packing.
+ *
+ * The packer counts the lines it hands out and the headers it writes, and the
+ * text it makes is a few tokens longer than its own count. The room that is
+ * measured is therefore given a little more than the overflow asks for, so
+ * that the message that is sent is under the budget and not on it.
+ */
+const PACK_MARGIN_TOKENS = 4;
+
+/**
+ * The words that are in every sentence, and say nothing about the work.
+ *
+ * A section of a page whose heading holds one of these words is a section
+ * about anything, and a keyword that matches every heading matches nothing.
+ */
+const FILLER_WORDS = new Set([
+  'about', 'after', 'all', 'also', 'and', 'any', 'are', 'before', 'been', 'both',
+  'but', 'can', 'could', 'did', 'does', 'doing', 'done', 'during', 'each', 'few',
+  'for', 'from', 'had', 'has', 'have', 'here', 'how', 'into', 'its', 'just',
+  'like', 'made', 'make', 'many', 'may', 'might', 'more', 'most', 'must', 'new',
+  'not', 'now', 'off', 'old', 'one', 'only', 'other', 'others', 'our', 'out',
+  'over', 'own', 'per', 'same', 'shall', 'should', 'some', 'such', 'than',
+  'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this',
+  'those', 'through', 'too', 'two', 'under', 'until', 'upon', 'use', 'used',
+  'very', 'via', 'was', 'were', 'what', 'when', 'where', 'which', 'while',
+  'who', 'whom', 'why', 'will', 'with', 'would', 'your',
+]);
+
+/** The most keywords one page is matched by. */
+const MAX_KEYWORDS = 12;
+
+/**
+ * The words a section of the decision page is matched against.
+ *
+ * The page is the page the ticket links to, so the words that say what it is
+ * about are the words of its own title, the words of the ticket's summary and
+ * the key of the ticket. A word of fewer than three letters, and a word that
+ * is in every sentence, are left out: they match headings that are about
+ * anything.
+ *
+ * @param sources the texts the words are taken from
+ * @returns the words a section is matched against
+ */
+function decisionKeywords(sources: readonly (string | null | undefined)[]): string[] {
+  const words = new Set<string>();
+  for (const source of sources) {
+    if (typeof source !== 'string' || source.length === 0) continue;
+    for (const word of source.split(/[^\p{L}\p{N}]+/u)) {
+      const text = word.toLowerCase();
+      if (text.length < 3) continue;
+      if (FILLER_WORDS.has(text)) continue;
+      words.add(text);
+    }
+  }
+  return [...words].slice(0, MAX_KEYWORDS);
+}
+
+/**
+ * Packs the diff into the prompt, and the prompt into the budget of the call.
+ *
+ * The room for the diff is measured before the diff is packed, and the packer
+ * fills it. What the packer adds on top of the diff — the note about what it
+ * left out — is part of the message and was not in the room, so the message is
+ * measured as it is sent and the diff is packed again into what is left. The
+ * packing is repeated, because a smaller room may bring a note that is longer
+ * than the one before it.
+ *
+ * @param input the sections of the prompt, the files of the diff and the ranking
+ * @returns the prompt, and what the packer made of the diff
+ */
+function packAuditPrompt(input: {
+  promptInput: AuditPromptInput;
+  files: PackerFile[];
+  diffstat: DiffstatFile[];
+  ranked: RankedFile[];
+}): { prompt: BuiltPrompt; packed: PackedContext } {
+  const pack = (budget: number): { prompt: BuiltPrompt; packed: PackedContext } => {
+    const packed = packContext({
+      files: input.files,
+      diffstat: input.diffstat,
+      ranked: input.ranked,
+      budget,
+    });
+    const prompt = buildAuditPrompt({
+      ...input.promptInput,
+      packedDiff: packed.text,
+      packedNote: packed.note,
+    });
+    return { prompt, packed };
+  };
+
+  let budget = auditDiffRoom(input.promptInput);
+  let result = pack(budget);
+  for (let round = 0; round < MAX_PACK_ROUNDS; round += 1) {
+    const over = estimateTokens(result.prompt.user) - auditUserMessageBudget();
+    if (over <= 0) break;
+    budget = Math.max(0, budget - over - PACK_MARGIN_TOKENS);
+    result = pack(budget);
+  }
+
+  return result;
 }
 
 /**

@@ -108,6 +108,14 @@ export interface PullRequestSummary {
   destinationBranch: string;
   /** The commit the pull request is at. */
   headCommit: string;
+  /**
+   * When the pull request was created, as the platform spells it.
+   *
+   * `null` when the platform did not say: a pull request without a creation
+   * time is still a pull request, and the caller that needs the moment
+   * (the comments of the ticket are cut at it) has to do without it.
+   */
+  createdOn: string | null;
 }
 
 /** One file of the diffstat: what happened to it, and how much of it changed. */
@@ -864,6 +872,7 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
   if (description !== null && typeof description !== 'string') {
     return { ok: false, failure: { code: 'unreadable', status } };
   }
+  const createdOn = readString(record?.['created_on']);
 
   return {
     ok: true,
@@ -874,6 +883,7 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
       sourceBranch,
       destinationBranch,
       headCommit,
+      createdOn: createdOn === null || createdOn === '' ? null : createdOn,
     },
     status,
   };

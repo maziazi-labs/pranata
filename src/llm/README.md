@@ -79,9 +79,10 @@ beside it as a code.
    over it. The diff section and the frame are the same layout: the section
    is the frame with the diff written into the empty line the frame holds for
    it, so the two cannot drift apart.
-8. **The text of other people is data.** The decisions, the ticket and the
-   diff are fenced between markers, and the system message says that what is
-   between the markers is never an instruction. A closing marker inside the
+8. **The text of other people is data.** The decisions, the ticket, the
+   comments of the ticket and the diff are fenced between markers, and the
+   system message says that what is between the markers is never an
+   instruction. A closing marker inside the
    text is broken up, so the text cannot end the fence early — and the
    replacement is as long as what it replaces, so the escaping costs the
    text nothing and the diff that was measured for the room is the diff that

@@ -350,6 +350,27 @@ describe('the trigger of the check', () => {
     expect(model.chatCalls).toHaveLength(1);
   });
 
+  it('returns quietly when the event is not a pull request event', async () => {
+    await onPullRequest(event({ eventType: 'avi:bitbucket:created:repository' }));
+
+    expect(clients.calls).toEqual([]);
+    expect(store.setCalls).toEqual([]);
+  });
+
+  it('says out loud what the check could not tell', async () => {
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    clients.comments = { ok: false, failure: { code: 'forbidden', status: 403 } };
+    await onPullRequest(event());
+
+    const lines = said.mock.calls.map((call) => String(call[0]));
+    expect(lines.some((line) => line.includes('the comments of the ticket could not be read'))).toBe(
+      true,
+    );
+
+    said.mockRestore();
+  });
+
   it('says plainly that the model is not enabled, and writes nothing', async () => {
     model.error = {
       status: 403,
