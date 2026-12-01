@@ -88,6 +88,15 @@ export interface JiraIssueRead {
    */
   unreadableCriteriaFields: string[];
   /**
+   * The fields of the ticket that the site did not carry.
+   *
+   * The summary, the description and the labels are asked for with the issue,
+   * and a site that answers 200 without one of them did not send it: whether
+   * the field is empty is not known. Such a field is named here, so that a
+   * caller does not read a ticket without a title as a ticket that has one.
+   */
+  unreadableFields: string[];
+  /**
    * The host of the site the ticket lives on.
    *
    * The platform answers an issue with the address of the issue itself, and
@@ -157,7 +166,7 @@ export async function readJiraIssue(
       // that is not known to be there is not a ticket without criteria.
       unreadable.add(candidate);
     }
-    const read = readIssueFields(first.value, asked, criteriaValues);
+    const read = readIssueFields(first.value, asked, criteriaValues, criteriaFields);
     if (read === null) {
       return { ok: false, failure: { code: 'unreadable', status: first.status } };
     }
@@ -168,6 +177,7 @@ export async function readJiraIssue(
         issue: read.issue,
         refusedCriteriaFields: [],
         unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
+        unreadableFields: ISSUE_FIELDS.filter((name) => !Object.hasOwn(bodyFields, name)),
         siteHost: siteHostOf(first.value),
       },
       status: first.status,
@@ -216,17 +226,19 @@ export async function readJiraIssue(
     criteriaValues.set(candidate, probeFields[candidate]);
   }
 
-  const read = readIssueFields(base.value, asked, criteriaValues);
+  const read = readIssueFields(base.value, asked, criteriaValues, criteriaFields);
   if (read === null) {
     return { ok: false, failure: { code: 'unreadable', status: base.status } };
   }
   for (const name of read.unreadableCriteriaFields) unreadable.add(name);
+  const baseFields = readRecord(readRecord(base.value)?.['fields']) ?? {};
   return {
     ok: true,
     value: {
       issue: read.issue,
       refusedCriteriaFields,
       unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
+      unreadableFields: ISSUE_FIELDS.filter((name) => !Object.hasOwn(baseFields, name)),
       siteHost: siteHostOf(base.value),
     },
     status: base.status,
@@ -296,14 +308,16 @@ interface IssueFieldsRead {
  * that carry text are read as text here, and the rest is carried as it is.
  *
  * @param body the body of the answer
- * @param criteriaFields the fields the acceptance criteria may live in
+ * @param asked the criteria fields that were asked for
  * @param criteriaValues the values of the criteria fields, wherever they were read
+ * @param named every field the caller named, asked for or not
  * @returns the issue and the criteria fields that could not be read
  */
 function readIssueFields(
   body: unknown,
-  criteriaFields: readonly string[],
+  asked: readonly string[],
   criteriaValues: ReadonlyMap<string, unknown>,
+  named: readonly string[],
 ): IssueFieldsRead | null {
   const record = readRecord(body);
   const issueFields = readRecord(record?.['fields']);
@@ -322,7 +336,7 @@ function readIssueFields(
   if (description !== null) fields.description = description;
 
   const unreadableCriteriaFields: string[] = [];
-  for (const candidate of criteriaFields) {
+  for (const candidate of asked) {
     const value = criteriaValues.get(candidate);
     if (value === undefined || value === null) continue;
 
@@ -341,7 +355,10 @@ function readIssueFields(
     // text — a summary that is `null`, say — must not be carried against
     // the type it is declared with.
     if (name === 'summary' || name === 'description') continue;
-    if (criteriaFields.includes(name)) continue;
+    // Every field the caller named is left out, and not only the ones that
+    // were asked for: a field beyond the bound of the read is named as one
+    // this client could not read, and the answer may not carry it as well.
+    if (named.includes(name)) continue;
     if (Object.hasOwn(fields, name)) continue;
     fields[name] = value;
   }

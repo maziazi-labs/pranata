@@ -489,6 +489,10 @@ export async function listRepositoryPaths(
   let complete = true;
   let status: number | null = null;
   const budget: CallBudget = { used: 0 };
+  // The directories the walk has been to: a directory that is named twice —
+  // once by its name and once by a path from the root — is read once, and
+  // its files are listed once.
+  const visited = new Set<string>(['']);
 
   for (let round = 0; round < MAX_TREE_ROUNDS && level.length > 0; round += 1) {
     const listed = await Promise.all(
@@ -505,7 +509,12 @@ export async function listRepositoryPaths(
       if (!entry.complete) complete = false;
       if (entry.status !== null) status = entry.status;
       for (const file of entry.files) paths.push(file);
-      for (const directory of entry.directories) next.push(directory);
+      for (const directory of entry.directories) {
+        const path = directory.join('/');
+        if (visited.has(path)) continue;
+        visited.add(path);
+        next.push(directory);
+      }
       for (const directory of entry.unread) unreadDirectories.push(directory);
     }
 

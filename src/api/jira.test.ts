@@ -422,6 +422,87 @@ describe('the Jira client', () => {
     expect(answer.value.unreadableCriteriaFields).toEqual(['three', 'four', 'five']);
   });
 
+  it('does not carry a field it did not ask for', async () => {
+    // The site volunteered a field beyond the bound of the read: the field is
+    // named as one this client could not read, and the answer may not carry
+    // it as well — the two answers would contradict each other.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket', three: 'Three' } }));
+
+    const answer = await readJiraIssue('PROJ-114', ['one', 'two', 'three']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual(['one', 'two', 'three']);
+    expect(answer.value.issue.fields?.['three']).toBeUndefined();
+  });
+
+  it('names the fields of the ticket that the site did not carry', async () => {
+    // The site answered 200 and did not send the description and the labels:
+    // whether they are empty is not known, and a ticket whose summary could
+    // not be read is not a ticket that has one.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['description', 'labels']);
+  });
+
+  it('reads a field the site carried as empty as empty, and not as unknown', async () => {
+    // The site carried the field and it was empty: the ticket has no
+    // criteria in it, which is not the same as criteria this client cannot
+    // read.
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'A ticket', customfield_10111: null },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual(['acceptanceCriteria']);
+    expect(answer.value.issue.fields?.['customfield_10111']).toBeUndefined();
+  });
+
+  it('does not read a field a probe volunteered', async () => {
+    // The probe asked for one field and the site answered with another one:
+    // the client asked for one field and reads one field, and the field it
+    // asked for is named as one it cannot read.
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { acceptanceCriteria: 'A criterion' } }));
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual(['customfield_10111']);
+    expect(answer.value.issue.fields?.['acceptanceCriteria']).toBeUndefined();
+  });
+
+  it('does not read a field of the prototype as a field of the ticket', async () => {
+    // `__proto__` is a name every object carries, and a name that the
+    // platform sends is a name of its own: it is not a field of the ticket,
+    // and the prototype of the world is not changed by it.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('PROJ-114', ['__proto__']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(Object.hasOwn(answer.value.issue.fields ?? {}, '__proto__')).toBe(false);
+    expect(Object.getPrototypeOf(answer.value.issue.fields ?? {})).toBeNull();
+    expect(({} as Record<string, unknown>)['__proto__']).not.toBe('A criterion');
+    expect(answer.value.unreadableCriteriaFields).toEqual(['__proto__']);
+  });
+
   it('says the read was refused when the site refuses it twice', async () => {
     queue('jira', 400, '{"errorMessages":["no"]}');
     queue('jira', 400, '{"errorMessages":["no"]}');

@@ -42,7 +42,9 @@ this file is the contract a reviewer needs.
    entry is not the whole list. An **entry of the tree whose type cannot be
    read** is dropped and **named** as well: an entry that does not say
    whether it is a file or a directory is a subtree that was not walked, and
-   a subtree that was not walked is not an empty subtree. A **page that came
+   a subtree that was not walked is not an empty subtree. An entry that has
+   **no name** to be named with is dropped as well: the list says that it
+   lost an entry, and not which one. A **page that came
    back full** and that the platform named no next page for is a page the
    platform may have cut short, and the list says `complete: false` for that
    reason too. A page that came back full is full by the length the
@@ -58,7 +60,8 @@ this file is the contract a reviewer needs.
    which one it was.
 8. **What could not be read is named.** A field the site refused, a field
    the site answered for without carrying, a field this client did not ask
-   for, an entry that was left out, a directory that was not walked: the
+   for, a field of the ticket that the site did not carry, an entry of the
+   tree whose type could not be read, a directory that was not walked: the
    answer says so, so that the caller can tell a thing that is not there
    from a thing that could not be read.
 
@@ -106,7 +109,7 @@ answers a 400, and the fields are then asked for one at a time.
 | `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, the lines it changed, and whether the list is whole |
 | `readPullRequestCommits` | `…/commits` | The commits and the first line of each message |
 | `listRepositoryPaths` | `…/src/{commit}/…` | The paths of the files of the repository, whether the listing saw all of them, and which directories it did not read |
-| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text, the criteria fields the site refused, and the host of the site the ticket lives on |
+| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text, the criteria fields the site refused, the fields that could not be read, and the host of the site the ticket lives on |
 | `readJiraComments` | `GET /rest/api/3/issue/{key}/comment` | The comments, and whether every page of them was read |
 | `readJiraRemoteLinks` | `GET /rest/api/3/issue/{key}/remotelink` | The links of the ticket that point outside Jira, and whether all of them were read |
 | `readConfluencePage` | `GET /wiki/api/v2/pages/{id}?body-format=storage` | The page, its title and its body |
@@ -185,6 +188,18 @@ that asks for one field on its own. The client cannot tell a field that is
 empty from a field that was not sent, and a ticket that is reported as
 having **no** criteria is a wrong answer where `unknown` is the right one.
 
+The fields of the ticket itself — the summary, the description and the
+labels — are asked for with the issue, and a site that answers 200 without
+one of them did not send it: whether the field is empty is not known. Such a
+field is named (`unreadableFields`), so that a caller does not read a ticket
+without a title as a ticket that has one.
+
+A **probe** asks for one field, and it reads one field: a field the site
+volunteers in the answer to a probe is not read. The field the probe asked
+for is named as one this client cannot read, and the volunteered value is
+left out — the client asked for one field, and a field it did not ask for is
+not a field it may rely on.
+
 The number of criteria fields one read of an issue asks for is **bounded**:
 the fields beyond the bound are not asked for, and they are named, because
 the criteria may live in one of them and this client did not look. The bound
@@ -261,7 +276,7 @@ the page and the read goes where the platform says.
 | Files in one page of a list | 100 |
 | Pages of one list | 20 |
 | Directories of one level of the tree | 16 |
-| Levels of the tree | 3 |
+| Rounds of the tree | 3 |
 | Calls of one listing of the tree | 40 |
 | Comments of one issue | 20 pages of 100 |
 | Criteria fields one read of an issue asks for | 2 |
@@ -293,6 +308,13 @@ the path, so that the subtree under it is not lost — and the listing stays a
 part of the tree, because a shape this client does not know is not a shape it
 may call whole. A path that names a directory **outside** the one that was
 read is not a child of it: it is not walked, and it is named.
+
+A path from the root may reach **deeper** than one level: the walk reads the
+directory it names, however many levels down it is. What the rounds bound is
+the number of steps of the walk, not the depth of the tree — and a directory
+that is named **twice**, once by its name and once by a path from the root,
+is read **once**: its files are listed once, and the calls of the listing are
+spent once.
 
 The envelope of a Bitbucket list names the length of the page (`pagelen`),
 the number of the page (`page`) and the address of the next page (`next`). It

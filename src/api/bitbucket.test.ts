@@ -876,6 +876,78 @@ describe('the Bitbucket client', () => {
     expect(answer.value.unreadDirectories).toEqual(['notes.md']);
   });
 
+  it('leaves out an entry whose path it cannot read', async () => {
+    // The entry has no name: it is left out and the listing says that it is
+    // a part of the tree. It cannot be named either — it has no name.
+    queue('bitbucket', 200, JSON.stringify({ values: [{ type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual([]);
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toEqual([]);
+  });
+
+  it('walks a directory that is named twice once', async () => {
+    // The platform named `src/api` twice: once by its name under `src` and
+    // once as a path from the root. The subtree under it is read once, and
+    // its files are listed once.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'src', type: 'commit_directory' },
+          { path: 'src/api', type: 'commit_directory' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'api', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/api/client.ts']);
+    // The root, `src` and `src/api` — and nothing twice.
+    expect(fake.calls).toHaveLength(3);
+  });
+
+  it('walks a path from the root that reaches deeper than one level', async () => {
+    // The platform spelled the directory as a path of three levels: the walk
+    // goes on with it, however deep it is.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'a/b/c', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['a/b/c/client.ts']);
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c?pagelen=100&page=1',
+    );
+  });
+
   it('names the directories the listing did not read', async () => {
     // Twenty directories are more than one round may read: the level is not
     // read at all, and every one of them is named.
