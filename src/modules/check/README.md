@@ -18,6 +18,8 @@ repository rather than in a plan document.
 | `audit.ts` | The answer of the model as a contribution to the verdict. |
 | `reasons.ts` | The sentences the module says, and nothing else. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title, its branch or its description. |
+| `../../core/decisionKeywords.ts` | The words a section of the decision page is matched against. |
+| `../../core/filterCleanDiff.ts` | The diff the model reads, the files it holds and what it dropped. |
 
 ## The order of the pipeline
 
@@ -62,6 +64,25 @@ reason — they depend on something the batch has not answered yet:
   the page: it depends on the changed files, which the first batch has
   answered, and not on the page.
 
+## The files the model is asked about
+
+The changed files the model is asked about are the files of the **filtered**
+diff, and not the diffstat of the platform. The filter drops the lockfiles,
+the generated code, the vendored directories and the binary assets; a file
+that is not in the diff is not a changed file the model may be told about, and
+a finding that names one is not grounded in this diff. The diffstat the model
+is given is the diffstat of the platform **without** those files, so that the
+list of the changed files is the same list everywhere in the message.
+
+The path of a file is read **once**, by the filter, and the file the packer
+writes into the prompt is the file the prompt names: a path git had to quote,
+a path that holds a space and the path of a rename are all written the way
+the filter resolved them.
+
+The deterministic checks and the file list the Watch module reads still use the
+whole diffstat of the platform: the filter is a rule about what the model is
+asked about, not about what the pull request changed.
+
 ## The context the model is asked about
 
 The model is asked about the ticket, the comments of the ticket, the decisions
@@ -74,11 +95,18 @@ that were written down and the diff. That context has to be **known**:
 | The acceptance criteria could not be read (a field the site refused) | `unknown` — the model is not asked |
 | The decision page could not be read | `unknown` — the model is not asked |
 | The diff could not be read, or could not be parsed | `unknown` — the model is not asked |
+| The diff was read and holds nothing | `unknown` — there is no changed file to ask about |
+| The history of the bugs could not be read | `skipped` — the answer stands; the files were ranked without the history |
 
 A context that is only half read is a context the model may not be asked
 about: the answer would be cached under the digest of a context that is not
 whole, and the next run would read that answer back as if it were. A ticket
 whose comments could not be read is **not** a ticket without comments.
+
+The **history of the bugs** is a ranking input and not a check: a history that
+could not be read leaves the ranking without it, and the answer of the model
+stands. It is said out loud all the same, because a run that ranked the files
+by half of what it could read is a run that did not do all it could.
 
 The **comments** are cut at the moment the pull request was created, so that
 the thread before the work started does not answer for it.
@@ -86,7 +114,9 @@ the thread before the work started does not answer for it.
 The **decisions** are read out of the page by its headings: a section is read
 when its heading holds one of the words of the page's own title, of the
 ticket's summary, or the key of the ticket. A section that speaks about
-anything is not a section about this work.
+anything is not a section about this work. The words are picked by
+`src/core/decisionKeywords.ts`: the rules about what a heading means are rules
+of the core, and every caller of them has to follow the same ones.
 
 The prompt has to **fit** the budget of the call. The room for the diff is
 measured before the diff is packed, and what the packer adds on top of the
@@ -136,7 +166,9 @@ Three things are therefore never asked about, and each of them says why:
   asked about a pull request that is not this one: the file it does not see
   may be the one that answers the criterion.
 - **A diff that holds nothing.** The hash of an empty diff is not the key of
-  an answer, and there is nothing in it to answer about.
+  an answer, and there is nothing in it to answer about. A pull request that
+  only touches a lockfile has no changed file to check, and the check says so
+  — it is not a diff that could not be read.
 - **A message that does not fit the budget of the call.** Nothing is sent,
   and the check says that the context did not fit.
 
@@ -176,18 +208,26 @@ cache when the cache has it.
 | The claim says | What happens | What a person reads |
 |---|---|---|
 | `claimed` | The model is asked | — |
-| `already-audited` | The answer is in the cache, so the model is not asked | — |
+| `already-audited` | The answer is in the cache **and can be read**, so the model is not asked | — |
 | `held` | The run is held back: a check of this pull request just ran | "another check of this pull request just ran, so nothing was sent to the model" |
-| `unavailable` | The store could not be read | "the app could not read what it remembers, so nothing was sent to the model" |
+| `unavailable` | The store could not be read, or the record of the last run could not be read | "the app could not read what it remembers, so nothing was sent to the model" |
 
 The burst of pushes holds the **model** back, and only the model: the
 deterministic checks run whatever the claim says, because they cost nothing
 and they are the ones that may hold a pull request.
 
+`already-audited` means the answer is **really** in the cache: the claim and
+the read of the cache use one check for what an answer is, so an envelope
+around a value that cannot be read is not an answer, and the model is asked
+rather than told that there is nothing to learn. A run that asks the model
+always holds a claim.
+
 A claim is released by the run that **took** it, and only that claim: the
 token of the claim says whose it is, and a run that releases a claim of
 another one would let a second run start while the first one is still going.
-A run that answered from the cache took no claim, so it releases none.
+A run that answered from the cache took no claim, so it releases none. A run
+that **falls over** releases the claim too, or the pull request would stay
+locked out of the model until the claim goes cold.
 
 The identity of a run is the hash of the **filtered** diff and the digest of
 the sliced context, never the commit SHA: a push that only touches a
@@ -211,8 +251,10 @@ and are not repeated here; the module uses the ones the layer hands it.
 | The comments of the ticket could not be read | "Couldn't check this one — the comments of the ticket could not be read." |
 | The links of the ticket could not be read | "Couldn't check this one — the links of the ticket could not be read." |
 | The decision page could not be read | "Couldn't check this one — the decision page could not be read." |
+| The history of the bugs could not be read | "Couldn't check this one — the history of the bugs could not be read, so the files were not ranked by it." |
 | The burst of pushes held the run back | "Couldn't check this one — another check of this pull request just ran, so nothing was sent to the model." |
 | The store could not be read | "Couldn't check this one — the app could not read what it remembers, so nothing was sent to the model." |
+| The pull request has no changed file to check | "Couldn't check this one — this pull request has no changed files to check, so nothing was sent." (from `src/llm/reasons.ts`) |
 
 The sentences of a **finding** — the ones the model wrote, or the ones the
 grounding gate wrote — are not written here either: the shape that names the
@@ -243,6 +285,12 @@ events for more than the trigger listens to, and one of them is not an error.
 The **UUID is unwrapped once**, at the boundary of the handler: the store
 rejects the `{...}` form, and the reads of the repository take it either way.
 
+The **number of the pull request** is checked the same way: it is a positive
+number that fits in a JavaScript number. An event that carries no number, a
+number that is zero, a negative one, a fractional one or one that does not fit
+is not about a pull request this app can read, and the handler returns
+quietly rather than throwing for an event it was not written for.
+
 What the check could not tell is **said out loud** in the log of the app:
 until the panel of the pull request exists, the log is the only place where a
 check that could not tell is visible.
@@ -251,8 +299,8 @@ check that could not tell is visible.
 
 | Test | What it holds |
 |---|---|
-| `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing. |
-| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The budget: the prompt fits the call. The writes: the state is written on a transition only, and the index is written even when the pull request could not be read. The claim: a run that took it releases it, and a run that answered from the cache leaves the claim of another run alone. |
+| `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; an event that carries no number, or a number that is not the number of a pull request, is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing. |
+| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The files: a file the filter dropped is not named to the model, a pull request that only touches a lockfile has no changed file to check, and the file the packer writes is the file the filter resolved. The history: a history that could not be read is said out loud, and the answer stands. The budget: the prompt fits the call. The writes: the state is written on a transition only, and the index is written even when the pull request could not be read. The claim: a run that took it releases it, a run that fell over releases it too, a run that answered from the cache leaves the claim of another run alone, and a cached answer that cannot be read is not an answer that is already there. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
 
 The clients are stood in for in these tests and used for real in their own;

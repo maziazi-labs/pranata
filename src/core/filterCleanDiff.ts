@@ -40,12 +40,36 @@ export interface TruncatedFile {
   elidedLines: number;
 }
 
+/**
+ * One file of a filtered diff: the path the diff resolves, and its lines.
+ *
+ * The header of the file is not in the lines: whoever packs them writes the
+ * header itself, and the header of a file is the one part of a diff that says
+ * nothing about the change.
+ */
+export interface FilteredFile {
+  /** The path of the file, as the diff resolves it. */
+  path: string;
+  /** The lines of the file that survived, without the header of the file. */
+  lines: string[];
+}
+
 /** What a filtered diff is made of: the diff itself and what it left out. */
 export interface FilteredDiff {
   /** The filtered unified diff, safe to hash and to send to the model. */
   diff: string;
   /** The paths of the changed files that survived, in the order of the diff. */
   files: string[];
+  /**
+   * The content of every file that survived, with the path the diff resolves.
+   *
+   * The blocks are here so that a caller never has to read the path of a file
+   * out of the diff a second time: the path of a file that git quoted, or one
+   * that holds a space, is only read right once — here. A caller that reads
+   * the paths again gets a different answer for a file with a space in its
+   * name, and the file the model is told about is not the file in the diff.
+   */
+  fileBlocks: FilteredFile[];
   /** The paths that were removed, and why each one was removed. */
   dropped: DroppedFile[];
   /** The files whose diff was shortened, and by how much. */
@@ -134,6 +158,7 @@ export function filterCleanDiff(
 
   const kept: string[] = [];
   const files: string[] = [];
+  const fileBlocks: FilteredFile[] = [];
   const dropped: DroppedFile[] = [];
   const truncated: TruncatedFile[] = [];
 
@@ -146,8 +171,11 @@ export function filterCleanDiff(
 
     const result = truncateHunks(readHunks(section.body), budget);
     const lines = [...section.header, ...result.lines];
+    const block = [...contentLines(section.header), ...result.lines];
     if (result.elidedLines > 0) {
-      lines.push(elisionMarker(section.path, result.elidedLines, budget));
+      const marker = elisionMarker(section.path, result.elidedLines, budget);
+      lines.push(marker);
+      block.push(marker);
       truncated.push({
         path: section.path,
         keptLines: result.keptLines,
@@ -157,6 +185,7 @@ export function filterCleanDiff(
 
     kept.push(lines.join('\n'));
     if (!files.includes(section.path)) files.push(section.path);
+    fileBlocks.push({ path: section.path, lines: block });
   }
 
   // The header of a patch is not part of the change: it carries the commit
@@ -169,10 +198,25 @@ export function filterCleanDiff(
   return {
     diff: body === '' ? '' : `${body}\n`,
     files,
+    fileBlocks,
     dropped,
     truncated,
     unsupported: sections.length === 0 && rawDiff.trim() !== '',
   };
+}
+
+/**
+ * The lines of a file's header that are about the file and not about the
+ * change.
+ *
+ * The `diff --git` line names the file twice, and the `---`/`+++` pair names
+ * its two sides: none of them says anything about what changed in it.
+ */
+function contentLines(header: string[]): string[] {
+  return header.filter(
+    (line) =>
+      !line.startsWith('diff --git ') && !line.startsWith('--- ') && !line.startsWith('+++ '),
+  );
 }
 
 /**

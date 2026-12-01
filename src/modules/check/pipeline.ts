@@ -47,9 +47,12 @@ import type { ApiResult } from '../../api/http';
 import { readConfluencePage } from '../../api/confluence';
 import { contextDigest, diffHash } from '../../core/diffHash';
 import { filterCleanDiff } from '../../core/filterCleanDiff';
+import type { FilteredFile } from '../../core/filterCleanDiff';
+import { decisionKeywords } from '../../core/decisionKeywords';
 import { issueKeyIn } from '../../core/issueKey';
 import { estimateTokens, packContext } from '../../core/contextPacker';
 import type { PackerFile, PackedContext } from '../../core/contextPacker';
+import { normalizePath } from '../../core/pathOrder';
 import { sliceExternalContext, slicedContextText } from '../../core/contextSlice';
 import { classifyChangedFile, evaluateTestEvidence } from '../../core/testEvidence';
 import { evaluateMixedIntent } from '../../core/mixedIntentHeuristic';
@@ -67,8 +70,11 @@ import type {
   PrRef,
 } from '../../core/types';
 import { auditDiff } from '../../llm/client';
+import type { LlmOutcome } from '../../llm/client';
 import { auditDiffRoom, auditUserMessageBudget, buildAuditPrompt } from '../../llm/prompts';
 import type { AuditPromptInput, BuiltPrompt, WrittenRule } from '../../llm/prompts';
+import { cachedAuditParser } from '../../llm/schemas';
+import type { PrAudit } from '../../llm/schemas';
 import {
   claimLlmRun,
   completeLlmRun,
@@ -79,8 +85,13 @@ import {
 import type { WriteScope } from '../../data/kvsStore';
 import { readBugHistory } from '../../data/ownershipRepo';
 import { toAuditResult } from './audit';
-import { REASON_NO_CHANGED_FILES, REASON_OUT_OF_BUDGET } from '../../llm/reasons';
 import {
+  REASON_MODEL_UNREACHABLE,
+  REASON_NO_CHANGED_FILES,
+  REASON_OUT_OF_BUDGET,
+} from '../../llm/reasons';
+import {
+  REASON_BUG_HISTORY_UNREADABLE,
   REASON_CHANGES_UNREADABLE,
   REASON_COMMENTS_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
@@ -237,10 +248,28 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // model is not asked about an empty one, and the empty diff is not the
   // hash the cache is keyed by either.
   const filtered = diff.ok ? filterCleanDiff(diff.value) : null;
+  const changesAreEmpty =
+    filtered !== null && !filtered.unsupported && filtered.diff.trim() === '';
   const filteredDiff =
     filtered === null || filtered.unsupported || filtered.diff.trim() === ''
       ? null
-      : { diff: filtered.diff };
+      : { diff: filtered.diff, files: filtered.fileBlocks };
+
+  // The files the model is asked about are the files of the **filtered**
+  // diff: a lockfile, a generated file, a vendored file or a binary asset is
+  // not in the diff, so it is not a changed file the model may be told about,
+  // and a finding that names one is not grounded.
+  //
+  // The diffstat the model is given is the diffstat of the platform without
+  // those files, so that the list of the changed files the model reads is the
+  // same list everywhere in the message.
+  const droppedPaths = new Set(
+    (filtered?.dropped ?? []).map((file) => normalizePath(file.path)),
+  );
+  const auditedFiles = filtered === null ? [] : filtered.files;
+  const auditedDiffstat = changedFiles.filter(
+    (file) => !droppedPaths.has(normalizePath(file.path)),
+  );
 
   const audit = await runAudit({
     pr,
@@ -252,8 +281,9 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     comments,
     links,
     changesAreWhole,
-    changedFiles: changedFiles.map((file) => file.path),
-    diffstat: changedFiles,
+    changesAreEmpty,
+    changedFiles: auditedFiles,
+    diffstat: auditedDiffstat,
     filteredDiff,
     prCreatedAt: pull.createdOn,
   });
@@ -332,12 +362,19 @@ interface AuditInput {
   links: ApiResult<{ links: JiraRemoteLink[]; complete: boolean }> | null;
   /** Whether the list of the changed files is the whole list. */
   changesAreWhole: boolean;
-  /** The paths the pull request changed. */
+  /** Whether the diff was read and holds nothing. */
+  changesAreEmpty: boolean;
+  /**
+   * The paths the model is asked about: the files of the filtered diff.
+   *
+   * They are the files whose diff the model reads, so they are the files a
+   * finding may be about, and the files the grounding gate accepts.
+   */
   changedFiles: readonly string[];
-  /** The files the pull request changed, with their churn. */
+  /** The files the pull request changed, with their churn, without the ones the filter dropped. */
   diffstat: DiffstatFile[];
   /** The filtered diff, when the diff could be read. */
-  filteredDiff: { diff: string } | null;
+  filteredDiff: { diff: string; files: FilteredFile[] } | null;
   /** When the pull request was created, when the platform said. */
   prCreatedAt: string | null;
 }
@@ -358,6 +395,13 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   if (issueKey === null) {
     return unknownAudit(REASON_NO_TICKET);
   }
+  if (input.changesAreEmpty) {
+    // The changes were read and there is nothing in them: a pull request
+    // that only touches a lockfile changed no file there is anything to
+    // check about. That is not a diff that could not be read — it is a pull
+    // request with no changed file to check.
+    return unknownAudit(REASON_NO_CHANGED_FILES);
+  }
   if (input.filteredDiff === null) {
     // The diff is what the model reads, and the hash of it is what the cache
     // is keyed by. Without it there is nothing to ask about.
@@ -370,8 +414,10 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     // cannot conclude, and it says so instead of asking.
     return unknownAudit(REASON_CHANGES_UNREADABLE);
   }
-  if (input.changedFiles.length === 0) {
-    return unknownAudit(REASON_NO_CHANGED_FILES);
+  if (input.diffstat.length === 0) {
+    // The platform says the pull request changed no file, and the diff says
+    // otherwise: the changes could not be read.
+    return unknownAudit(REASON_CHANGES_UNREADABLE);
   }
   const issue = input.issue;
   if (issue === null || !issue.ok) {
@@ -429,16 +475,20 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
   }
   const pageId = pageAnswer.pageId;
-  const [page, history] = await Promise.all([
+  const [page, historyAnswer] = await Promise.all([
     pageId === null ? Promise.resolve(null) : readConfluencePage(pageId),
     // The history is a ranking input and not a check: a history that could
     // not be read leaves the ranking without it, and the ranking is not a
-    // check that may fail.
-    readBugHistory(input.changedFiles).catch(() => [] as BugHistoryEntry[]),
+    // check that may fail. It is still said out loud: a run that ranked the
+    // files without the history is a run that did not do all it could.
+    readBugHistory(input.changedFiles)
+      .then((entries) => ({ entries, readable: true }))
+      .catch(() => ({ entries: [] as BugHistoryEntry[], readable: false })),
   ]);
   if (page !== null && !page.ok) {
     return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
   }
+  const history = historyAnswer.entries;
 
   // The words a section of the page is matched against: the words of the
   // page's own title, the words of the ticket's summary and the key of the
@@ -489,9 +539,12 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   };
 
   // The diff is packed into the room that is left in the budget of the call.
+  // The files are the files of the filtered diff: the path of a file is read
+  // once, by the filter, and the file the packer writes is the file the
+  // prompt names.
   const { prompt, fits } = packAuditPrompt({
     promptInput,
-    files: packerFiles(input.filteredDiff.diff),
+    files: input.filteredDiff.files,
     diffstat: input.diffstat,
     ranked,
   });
@@ -502,12 +555,16 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   }
 
   // The claim: the burst of pushes must not spend a credit on every push.
+  // The check the cached answer is read with is the one the read of the
+  // cache uses, so that "already audited" means what it says: the answer is
+  // in the cache, and the model is not asked for it.
   const claim = await claimLlmRun(input.scope, {
     repoUuid: input.pr.repoUuid,
     prId: input.pr.prId,
     now: input.now,
     diffHash: hash,
     contextDigest: digest,
+    parseCachedAnswer: cachedAuditParser,
   });
 
   if (!claim.allowed && claim.reason !== 'already-audited') {
@@ -518,20 +575,32 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     return unknownAudit(REASON_STORE_UNREADABLE);
   }
 
-  const answer = await auditDiff({
-    diffHash: hash,
-    contextDigest: digest,
-    changedFiles: [...input.changedFiles],
-    prompt,
-    scope: input.scope,
-  });
-
-  if (claim.allowed && claim.claimId !== null) {
-    // The claim is released only when this run took it, and the token of the
-    // claim says whose it is: a run that answered from the cache took no
-    // claim, and a run that releases a claim of another one would let a
-    // second run start while the first one is still asking the model.
-    await completeLlmRun(input.scope, input.pr.repoUuid, input.pr.prId, claim.claimId);
+  let answer: LlmOutcome<PrAudit>;
+  try {
+    answer = await auditDiff({
+      diffHash: hash,
+      contextDigest: digest,
+      changedFiles: [...input.changedFiles],
+      prompt,
+      scope: input.scope,
+    });
+  } catch {
+    // The reasoning layer answers with a reason for every way a run can end,
+    // and it does not throw. A throw is a failure of the layer itself, and
+    // the check says so instead of crashing the handler.
+    return unknownAudit(REASON_MODEL_UNREACHABLE);
+  } finally {
+    if (claim.allowed && claim.claimId !== null) {
+      // The claim is released only when this run took it, and the token of
+      // the claim says whose it is: a run that answered from the cache took
+      // no claim, and a run that releases a claim of another one would let a
+      // second run start while the first one is still asking the model.
+      //
+      // It is released here, and not after the answer: a run that fails
+      // releases it too, or the pull request would stay locked out of the
+      // model until the claim goes cold.
+      await completeLlmRun(input.scope, input.pr.repoUuid, input.pr.prId, claim.claimId);
+    }
   }
 
   if (answer.kind !== 'answered') {
@@ -540,7 +609,13 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     return unknownAudit(answer.reason);
   }
 
-  return { result: toAuditResult(answer.value, issueKey) };
+  const result = toAuditResult(answer.value, issueKey);
+  if (!historyAnswer.readable && result.degraded === null) {
+    // The answer stands, and the run says what it could not do: the files
+    // were ranked without the history of the bugs.
+    result.degraded = { status: 'skipped', reason: REASON_BUG_HISTORY_UNREADABLE };
+  }
+  return { result };
 }
 
 /** How many times the diff is packed again when the message does not fit. */
@@ -555,54 +630,6 @@ const MAX_PACK_ROUNDS = 5;
  * that the message that is sent is under the budget and not on it.
  */
 const PACK_MARGIN_TOKENS = 4;
-
-/**
- * The words that are in every sentence, and say nothing about the work.
- *
- * A section of a page whose heading holds one of these words is a section
- * about anything, and a keyword that matches every heading matches nothing.
- */
-const FILLER_WORDS = new Set([
-  'about', 'after', 'all', 'also', 'and', 'any', 'are', 'before', 'been', 'both',
-  'but', 'can', 'could', 'did', 'does', 'doing', 'done', 'during', 'each', 'few',
-  'for', 'from', 'had', 'has', 'have', 'here', 'how', 'into', 'its', 'just',
-  'like', 'made', 'make', 'many', 'may', 'might', 'more', 'most', 'must', 'new',
-  'not', 'now', 'off', 'old', 'one', 'only', 'other', 'others', 'our', 'out',
-  'over', 'own', 'per', 'same', 'shall', 'should', 'some', 'such', 'than',
-  'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this',
-  'those', 'through', 'too', 'two', 'under', 'until', 'upon', 'use', 'used',
-  'very', 'via', 'was', 'were', 'what', 'when', 'where', 'which', 'while',
-  'who', 'whom', 'why', 'will', 'with', 'would', 'your',
-]);
-
-/** The most keywords one page is matched by. */
-const MAX_KEYWORDS = 12;
-
-/**
- * The words a section of the decision page is matched against.
- *
- * The page is the page the ticket links to, so the words that say what it is
- * about are the words of its own title, the words of the ticket's summary and
- * the key of the ticket. A word of fewer than three letters, and a word that
- * is in every sentence, are left out: they match headings that are about
- * anything.
- *
- * @param sources the texts the words are taken from
- * @returns the words a section is matched against
- */
-function decisionKeywords(sources: readonly (string | null | undefined)[]): string[] {
-  const words = new Set<string>();
-  for (const source of sources) {
-    if (typeof source !== 'string' || source.length === 0) continue;
-    for (const word of source.split(/[^\p{L}\p{N}]+/u)) {
-      const text = word.toLowerCase();
-      if (text.length < 3) continue;
-      if (FILLER_WORDS.has(text)) continue;
-      words.add(text);
-    }
-  }
-  return [...words].slice(0, MAX_KEYWORDS);
-}
 
 /**
  * Packs the diff into the prompt, and the prompt into the budget of the call.
@@ -694,40 +721,4 @@ function undecided(pr: PrRef, reason: string): CheckRunResult {
     written: false,
     degradations: [{ status: 'unknown', reason }],
   };
-}
-
-/**
- * The files of the diff, with the lines of each one.
- *
- * The packer writes the header of a file itself, so only the content of the
- * diff is handed over.
- *
- * @param diff the filtered diff
- * @returns the files of the diff, with their lines
- */
-function packerFiles(diff: string): PackerFile[] {
-  const files: PackerFile[] = [];
-  let path: string | null = null;
-  let lines: string[] = [];
-
-  const close = (): void => {
-    if (path !== null) files.push({ path, lines });
-    path = null;
-    lines = [];
-  };
-
-  for (const line of diff.split('\n')) {
-    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-    if (header !== null) {
-      close();
-      path = header[2] ?? header[1] ?? null;
-      continue;
-    }
-    if (path === null) continue;
-    if (line.startsWith('--- ') || line.startsWith('+++ ')) continue;
-    lines.push(line);
-  }
-  close();
-
-  return files;
 }

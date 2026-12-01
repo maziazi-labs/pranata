@@ -695,6 +695,60 @@ describe('kvsStore — the burst debounce', () => {
     const claim = await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
 
     expect(claim.lastRunState).toBe('unreadable');
+    // The record cannot be read, so this app does not know when the model
+    // last ran, and it does not spend a credit as if it knew.
+    expect(claim.allowed).toBe(false);
+    expect(claim.reason).toBe('unavailable');
+    expect(claim.retryAfterMs).toBe(DEFAULT_LLM_COOLDOWN_MS);
+  });
+
+  it('holds the run back after a last-run record it could not read', async () => {
+    fake.store.set(prLastLlmRunAtKey(REPO, 7), { id: 'x', at: 'yesterday' });
+
+    await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
+
+    // The record was replaced by one that can be read, so the next run is
+    // judged by the clock and not by a record nobody can read.
+    const last = await readLastLlmRun(REPO, 7);
+    expect(last.kind).toBe('found');
+    const again = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS / 2,
+    });
+    expect(again.allowed).toBe(false);
+    expect(again.reason).toBe('held');
+  });
+
+  it('keeps the cooldown of a last-run record from before the claims carried an id', async () => {
+    // A record written before the claims carried an id is still a record: it
+    // says when the model last ran, and the run is held back until the
+    // cooldown has run out.
+    fake.store.set(prLastLlmRunAtKey(REPO, 7), { at: 1_000, diffHash: null, contextDigest: null });
+
+    const last = await readLastLlmRun(REPO, 7);
+    expect(last.kind).toBe('found');
+    if (last.kind !== 'found') return;
+    expect(last.run.at).toBe(1_000);
+
+    const held = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS / 2,
+    });
+    expect(held.allowed).toBe(false);
+    expect(held.reason).toBe('held');
+  });
+
+  it('lets the model run after the cooldown of a last-run record without an id', async () => {
+    fake.store.set(prLastLlmRunAtKey(REPO, 7), { at: 1_000, diffHash: null, contextDigest: null });
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+    });
+
     expect(claim.allowed).toBe(true);
   });
 
@@ -728,6 +782,57 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.allowed).toBe(false);
     expect(claim.reason).toBe('already-audited');
     expect(claim.retryAfterMs).toBe(0);
+  });
+
+  it('does not call a run already audited when the cached answer cannot be read', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+    await writeAuditCache(eventScope(EVENT), 'diff-1', 'ctx-1', { verdict: 'hold' }, 1_000);
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+      // The answer the cache holds cannot be read as an answer.
+      parseCachedAnswer: () => ({ ok: false, reason: 'not an answer' }),
+    });
+
+    // The envelope is there, but the answer is not: the model is asked again
+    // rather than told that there is nothing to learn.
+    expect(claim.allowed).toBe(true);
+  });
+
+  it('calls a run already audited when the cached answer can be read', async () => {
+    await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+    });
+    await writeAuditCache(eventScope(EVENT), 'diff-1', 'ctx-1', { verdict: 'hold' }, 1_000);
+
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      diffHash: 'diff-1',
+      contextDigest: 'ctx-1',
+      parseCachedAnswer: (value: unknown) =>
+        typeof value === 'object' && value !== null
+          ? { ok: true, value }
+          : { ok: false, reason: 'not an answer' },
+    });
+
+    expect(claim.allowed).toBe(false);
+    expect(claim.reason).toBe('already-audited');
   });
 
   it('does not take a cut-off marker for an answer, and locks nobody out', async () => {

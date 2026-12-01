@@ -3,7 +3,7 @@ import type { ChatResponse, ModelDetails } from '@forge/llm';
 import { readAuditCache, readCutOffMarker, writeAuditCache, writeCutOffMarker } from '../data/kvsStore';
 import type { CacheRead, WriteScope } from '../data/kvsStore';
 import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
-import { AUDIT_TOOL, groundAudit, parseCachedAudit, parsePrAudit } from './schemas';
+import { AUDIT_TOOL, cachedAuditParser, groundAudit, parsePrAudit } from './schemas';
 import type { CachedAudit, GroundingResult, ParseResult, PrAudit, ToolDefinition } from './schemas';
 import type { BuiltPrompt } from './prompts';
 import {
@@ -427,14 +427,7 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
 
   let cached: CacheRead<CachedAudit>;
   try {
-    cached = await readAuditCache(
-      request.diffHash,
-      request.contextDigest,
-      (value) => {
-        const parsed = parseCachedAudit(value);
-        return parsed.ok ? { ok: true, value: parsed.value } : { ok: false, reason: parsed.code };
-      },
-    );
+    cached = await readAuditCache(request.diffHash, request.contextDigest, cachedAuditParser);
   } catch {
     return {
       kind: 'unknown',

@@ -872,7 +872,23 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
   if (description !== null && typeof description !== 'string') {
     return { ok: false, failure: { code: 'unreadable', status } };
   }
-  const createdOn = readString(record?.['created_on']);
+  // The moment the pull request was created is what cuts the comments of the
+  // ticket at the moment the work started. A platform that says nothing about
+  // it is known: there is no moment to cut at, and every comment is kept. A
+  // platform that says something this client cannot read — a number, an
+  // object, an empty text — has said something this client cannot use, and a
+  // cut that cannot be made is not a cut: the whole thread would answer for
+  // work that had not started yet. The read is refused, the way a
+  // description in another shape is refused.
+  const rawCreatedOn = record?.['created_on'];
+  let createdOn: string | null = null;
+  if (rawCreatedOn !== undefined && rawCreatedOn !== null) {
+    const read = readString(rawCreatedOn);
+    if (read === null || read.length === 0) {
+      return { ok: false, failure: { code: 'unreadable', status } };
+    }
+    createdOn = read;
+  }
 
   return {
     ok: true,
@@ -883,7 +899,7 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
       sourceBranch,
       destinationBranch,
       headCommit,
-      createdOn: createdOn === null || createdOn === '' ? null : createdOn,
+      createdOn,
     },
     status,
   };

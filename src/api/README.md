@@ -131,7 +131,7 @@ answers a 400, and the fields are then asked for one at a time.
 | Read | Calls | Answers |
 |---|---|---|
 | `resolveRepository` | `GET /2.0/repositories/{repository}` | The repository with the spelling of its path that answered |
-| `readPullRequest` | `GET /2.0/repositories/{repository}/pullrequests/{id}` | The title, the description, the branches, the head commit and the moment the pull request was created (`createdOn`, `null` when the platform did not say) — or the reason the body cannot be read |
+| `readPullRequest` | `GET /2.0/repositories/{repository}/pullrequests/{id}` | The title, the description, the branches, the head commit and the moment the pull request was created (`createdOn`, `null` when the platform did not say) — or the reason the body cannot be read. A `created_on` that is there but is not a moment — not a string, or an empty one — is **not** a pull request without a moment: the read is refused as `unreadable`, because the comments are cut at the moment the pull request was created, and a moment that is not one would cut them at the wrong place |
 | `readPullRequestDiff` | `…/diff` | The raw git diff, as text |
 | `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, the lines it changed, and whether the list is whole |
 | `readPullRequestCommits` | `…/commits` | The commits and the first line of each message |

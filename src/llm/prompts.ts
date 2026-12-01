@@ -176,8 +176,30 @@ export function auditDiffBudget(otherSections: string, diffFrame: string): numbe
  * @returns the tokens the diff text may use
  */
 export function auditDiffRoom(input: AuditPromptInput): number {
-  const probe = buildAuditPrompt({ ...input, packedDiff: '' });
-  return Math.max(0, auditUserMessageBudget() - estimateTokens(probe.user));
+  const frame = auditDiffFrame(input.changedFiles, input.packedNote);
+  return auditDiffBudget(otherSections(input), frame);
+}
+
+/**
+ * The sections of the prompt that are not the diff.
+ *
+ * They are the sections the diff section is put after, and they are measured
+ * with the frame of the diff section, because the two are sent together.
+ *
+ * @param input the ticket, the written decisions and the diff
+ * @returns the text of the sections that are not the diff
+ */
+function otherSections(input: AuditPromptInput): string {
+  const criteria = input.acceptanceCriteria.filter(
+    (criterion) => normalizeText(criterion).length > 0,
+  );
+  return [
+    writtenRulesSection(input.writtenRules),
+    acceptanceCriteriaSection(input.issueKey, criteria),
+    commentsSection(input.comments ?? []),
+  ]
+    .filter((section): section is string => section !== null)
+    .join('\n\n');
 }
 
 /**

@@ -56,7 +56,13 @@ export async function onPullRequest(event: PullRequestEvent): Promise<void> {
   }
 
   const prId = event.pullrequest?.id;
-  if (typeof prId !== 'number' || !Number.isInteger(prId)) return;
+  if (typeof prId !== 'number' || !Number.isSafeInteger(prId) || prId <= 0) {
+    // The number of a pull request is a positive number that fits in a
+    // JavaScript number. Anything else is not a pull request this app can
+    // read, and the store refuses it: the handler returns quietly rather
+    // than throwing for an event it was not written for.
+    return;
+  }
 
   if (!isPullRequestEvent(event)) {
     // The scope of a write is taken from the event, and the store refuses an

@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
-import { eventScope, prClaimKey } from '../../data/kvsStore';
+import { auditCacheKey, eventScope, prClaimKey } from '../../data/kvsStore';
 import type { LlmClaim, LlmClaimOptions, WriteScope } from '../../data/kvsStore';
 import type { LlmOutcome } from '../../llm/client';
 import type { PrAudit } from '../../llm/schemas';
 import {
+  REASON_BUG_HISTORY_UNREADABLE,
   REASON_CHANGES_UNREADABLE,
   REASON_COMMENTS_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
@@ -15,7 +16,7 @@ import {
   REASON_NO_TICKET,
   REASON_TICKET_UNREADABLE,
 } from './reasons';
-import { REASON_OUT_OF_BUDGET } from '../../llm/reasons';
+import { REASON_NO_CHANGED_FILES, REASON_OUT_OF_BUDGET } from '../../llm/reasons';
 import { estimateTokens } from '../../core/contextPacker';
 import { auditUserMessageBudget } from '../../llm/prompts';
 
@@ -44,7 +45,11 @@ const clients = vi.hoisted(() => ({
 /** What the reasoning layer answers, and what it was asked. */
 const reasoning = vi.hoisted(() => ({
   answer: null as unknown,
-  requests: [] as { prompt: { user: string } }[],
+  requests: [] as { prompt: { user: string }; changedFiles: readonly string[] }[],
+  /** Whether the reasoning layer falls over instead of answering. */
+  fails: false,
+  /** Whether the claim was held while the layer was asked. */
+  claimHeld: [] as boolean[],
 }));
 
 /** The store of the app, as the tests see it. */
@@ -82,13 +87,26 @@ vi.mock('../../api/confluence', () => ({
   readConfluencePage: async () => clients.page,
 }));
 
+/** What the history of the bugs answers, and whether it can be read. */
+const history = vi.hoisted(() => ({
+  entries: [] as unknown[],
+  fails: false,
+}));
+
 vi.mock('../../data/ownershipRepo', () => ({
-  readBugHistory: async () => [],
+  readBugHistory: async () => {
+    if (history.fails) throw new Error('the database could not be reached');
+    return history.entries;
+  },
 }));
 
 vi.mock('../../llm/client', () => ({
-  auditDiff: async (request: { prompt: { user: string } }) => {
+  auditDiff: async (request: { prompt: { user: string }; changedFiles: readonly string[] }) => {
     reasoning.requests.push(request);
+    // Whether the claim of this run was held while the layer was asked: a
+    // run that asks the model without a claim lets two runs pay at once.
+    reasoning.claimHeld.push(store.entries.has(prClaimKey('repo-uuid', 2)));
+    if (reasoning.fails) throw new Error('the reasoning layer fell over');
     return reasoning.answer;
   },
 }));
@@ -162,6 +180,47 @@ const DIFF = [
   '+  const timezone = "UTC";',
   '   return timezone;',
   ' }',
+  '',
+].join('\n');
+
+/** The diff of a pull request that touches a lockfile as well. */
+const DIFF_WITH_LOCKFILE = [
+  DIFF,
+  'diff --git a/package-lock.json b/package-lock.json',
+  'index 3333333..4444444 100644',
+  '--- a/package-lock.json',
+  '+++ b/package-lock.json',
+  '@@ -1,2 +1,2 @@',
+  '-  "lockfileVersion": 2',
+  '+  "lockfileVersion": 3',
+  '',
+].join('\n');
+
+/** The diff of a pull request that touches a lockfile and nothing else. */
+const LOCKFILE_DIFF = [
+  'diff --git a/package-lock.json b/package-lock.json',
+  'index 3333333..4444444 100644',
+  '--- a/package-lock.json',
+  '+++ b/package-lock.json',
+  '@@ -1,2 +1,2 @@',
+  '-  "lockfileVersion": 2',
+  '+  "lockfileVersion": 3',
+  '',
+].join('\n');
+
+/**
+ * The diff of a pull request whose path git had to quote.
+ *
+ * Git writes a path that holds a character outside ASCII in quotes, with the
+ * character spelled as an octal number.
+ */
+const QUOTED_PATH_DIFF = [
+  'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+  'index 5555555..6666666 100644',
+  '--- "a/src/caf\\303\\251.ts"',
+  '+++ "b/src/caf\\303\\251.ts"',
+  '@@ -1,1 +1,2 @@',
+  '+const cafe = "caf\\303\\251";',
   '',
 ].join('\n');
 
@@ -283,6 +342,11 @@ beforeEach(() => {
 
   reasoning.answer = ANSWER;
   reasoning.requests.length = 0;
+  reasoning.fails = false;
+  reasoning.claimHeld.length = 0;
+
+  history.entries = [];
+  history.fails = false;
 
   store.entries.clear();
   store.setCalls.length = 0;
@@ -463,8 +527,10 @@ describe('the gate of the check', () => {
     });
 
     expect(reasoning.requests).toHaveLength(0);
+    // The changes were read and they hold nothing: that is a pull request
+    // with no changed file to check, not a diff that could not be read.
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
-      REASON_CHANGES_UNREADABLE,
+      REASON_NO_CHANGED_FILES,
     );
     const cacheKeys = [...store.entries.keys()].filter((key) => key.includes('audit'));
     expect(cacheKeys).toEqual([]);
@@ -481,6 +547,16 @@ describe('the gate of the check', () => {
       linesRemoved: 0,
     }));
     clients.diffstat = { ok: true, value: { files, complete: true }, status: 200 };
+    clients.diff = {
+      ok: true,
+      value: files
+        .map(
+          (file) =>
+            `diff --git a/${file.path} b/${file.path}\n--- a/${file.path}\n+++ b/${file.path}\n@@ -1,1 +1,2 @@\n+const file = 1;`,
+        )
+        .join('\n'),
+      status: 200,
+    };
 
     const result = await runCheck({
       repository: { uuid: 'repo-uuid' },
@@ -520,6 +596,109 @@ describe('the gate of the check', () => {
   });
 });
 
+describe('the files the model is asked about', () => {
+  it('does not name a file the filter dropped, and does not ground a finding about it', async () => {
+    // The pull request touches a lockfile. The lockfile is not in the diff
+    // the model reads, so it is not a changed file it may be told about, and
+    // a finding that names it is not about this diff.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [
+          { path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
+          { path: 'src/export/report.test.ts', status: 'modified', linesAdded: 3, linesRemoved: 0 },
+          { path: 'package-lock.json', status: 'modified', linesAdded: 1, linesRemoved: 1 },
+        ],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.diff = { ok: true, value: DIFF_WITH_LOCKFILE, status: 200 };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const request = reasoning.requests[0];
+    // The set the grounding gate accepts is the set of the filtered diff.
+    expect(request?.changedFiles).toEqual(['src/export/report.ts']);
+    expect(request?.prompt.user).not.toContain('package-lock.json');
+  });
+
+  it('says that a pull request that only touches a lockfile has nothing to check', async () => {
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [
+          { path: 'package-lock.json', status: 'modified', linesAdded: 1, linesRemoved: 1 },
+        ],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.diff = { ok: true, value: LOCKFILE_DIFF, status: 200 };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_NO_CHANGED_FILES,
+    );
+  });
+
+  it('names the file the filter resolved, in the diff it packs', async () => {
+    // Git quotes a path that holds a character outside ASCII. The path is
+    // read once, by the filter, and the file the packer writes is the file
+    // the prompt names.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [
+          { path: 'src/café.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
+        ],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.diff = { ok: true, value: QUOTED_PATH_DIFF, status: 200 };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const request = reasoning.requests[0];
+    expect(request?.changedFiles).toEqual(['src/café.ts']);
+    expect(request?.prompt.user).toContain('src/café.ts');
+  });
+});
+
+describe('the history of the bugs', () => {
+  it('says that the history could not be read, and keeps the answer', async () => {
+    history.fails = true;
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    // The history ranks the files; it is not a check. The answer of the model
+    // stands, and the run says what it could not do.
+    expect(reasoning.requests).toHaveLength(1);
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_BUG_HISTORY_UNREADABLE,
+    );
+  });
+});
+
 describe('the claim of the check', () => {
   it('releases the claim when the run took it', async () => {
     await runCheck({
@@ -530,6 +709,23 @@ describe('the claim of the check', () => {
 
     expect(claims.released).toBe(1);
     expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
+  });
+
+  it('releases the claim when the model run falls over', async () => {
+    // A run that ends badly releases the claim too, or the pull request
+    // would stay locked out of the model until the claim goes cold.
+    reasoning.fails = true;
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(claims.released).toBe(1);
+    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
+    expect(result.status).toBeNull();
+    expect(result.degradations.length).toBeGreaterThan(0);
   });
 
   it('leaves the claim of another run alone when the answer came from the cache', async () => {
@@ -546,6 +742,39 @@ describe('the claim of the check', () => {
 
     expect(claims.released).toBe(0);
     expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(true);
+  });
+
+  it('asks the model with a claim in hand when the cached answer cannot be read', async () => {
+    // The first run leaves the record of the last run behind, and the record
+    // says which diff and which context were answered for.
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+    const record = [...store.entries.entries()].find(([key]) =>
+      key.endsWith('lastLlmRunAt'),
+    )?.[1] as { diffHash: string; contextDigest: string } | undefined;
+    expect(record).toBeDefined();
+
+    // The cache holds an envelope around a value this app cannot read. The
+    // claim does not call that an answer, so the run takes a claim and asks
+    // the model — while it holds the claim, so that two runs cannot pay for
+    // the same answer at once.
+    store.entries.set(
+      auditCacheKey(record?.diffHash ?? '', record?.contextDigest ?? ''),
+      { value: { verdict: 'hold' }, writtenAt: Date.now() },
+    );
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+      now: Date.now() + 10 * 60_000,
+    });
+
+    expect(reasoning.requests).toHaveLength(2);
+    expect(reasoning.claimHeld).toEqual([true, true]);
   });
 });
 

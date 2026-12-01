@@ -9,8 +9,10 @@ export type {
   DroppedFile,
   FilterCleanDiffOptions,
   FilteredDiff,
+  FilteredFile,
   TruncatedFile,
 } from './filterCleanDiff';
+export { decisionKeywords, FILLER_WORDS, MAX_KEYWORDS } from './decisionKeywords';
 export { auditKey, canonicalJson, contextDigest, diffHash, guideKey } from './diffHash';
 export {
   ACCEPTANCE_CRITERIA_FIELDS,

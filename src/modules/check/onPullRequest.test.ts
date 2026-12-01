@@ -371,6 +371,25 @@ describe('the trigger of the check', () => {
     said.mockRestore();
   });
 
+  it('returns quietly when the pull request has no number', async () => {
+    await onPullRequest(event({ pullrequest: {} }));
+
+    expect(clients.calls).toEqual([]);
+    expect(store.setCalls).toEqual([]);
+  });
+
+  it('returns quietly when the number of the pull request is not a number of a pull request', async () => {
+    // Zero, a negative number, a number that does not fit in a JavaScript
+    // number and a number that is not whole are none of them a pull request
+    // this app can read.
+    for (const id of [0, -1, 2 ** 53, 1.5]) {
+      await onPullRequest(event({ pullrequest: { id } }));
+
+      expect(clients.calls).toEqual([]);
+      expect(store.setCalls).toEqual([]);
+    }
+  });
+
   it('says plainly that the model is not enabled, and writes nothing', async () => {
     model.error = {
       status: 403,

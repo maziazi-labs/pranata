@@ -65,6 +65,17 @@ export const REASON_DECISION_PAGE_UNREADABLE =
   "Couldn't check this one — the decision page could not be read.";
 
 /**
+ * The history of the bugs could not be read.
+ *
+ * The history is a ranking input and not a check: the answer of the model
+ * stands without it, and the files were ranked without it. It is said out
+ * loud all the same, because a run that ranked the files by half of what it
+ * could read is a run that did not do all it could.
+ */
+export const REASON_BUG_HISTORY_UNREADABLE =
+  "Couldn't check this one — the history of the bugs could not be read, so the files were not ranked by it.";
+
+/**
  * A burst of pushes holds the model run back.
  *
  * The check of the pull request that ran a moment ago is still the answer, so

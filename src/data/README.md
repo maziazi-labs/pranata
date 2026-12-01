@@ -71,9 +71,21 @@ The run is claimed, not scheduled:
    is never released is taken over once it has gone cold.
 
 A claim is refused with `already-audited` only when the same diff and the
-same context were answered **and** that answer is still in the cache. A run
-that failed leaves no answer, so the next run is allowed once the cooldown
-has passed.
+same context were answered **and** that answer is still in the cache **and
+can be read**. The caller brings the check that says what an answer is
+(`parseCachedAnswer`), so that the claim and the read of the cache agree: an
+envelope around a value that cannot be read is not an answer, and the run
+asks the model rather than holding no claim while it does. A run that failed
+leaves no answer, so the next run is allowed once the cooldown has passed.
+
+The **last-run record** is the record of when the model last ran. A record
+that cannot be read is not a record that is absent: this app does not know
+when the model last ran, so it does not spend a credit as if it knew. The
+claim is refused with `unavailable`, and the record is replaced by one that
+can be read, so that the next run is judged by the clock and not by a record
+nobody can read. A record written **before** the claims carried an id is
+still a record: it says when the model last ran, and the cooldown is judged
+by it.
 
 ### What a caller sees
 

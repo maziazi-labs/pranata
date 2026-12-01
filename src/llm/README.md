@@ -27,7 +27,11 @@ beside it as a code.
    rather than spending a call on a blind guess. A miss is a bill, and the
    free allowance is zero credits. A cached value the parser refuses is
    `invalid`, not a hit: the model is asked again and the answer is written
-   over.
+   over. The check that says what an answer is lives here, in
+   `cachedAuditParser()`, and every reader of that cache uses it — the claim
+   that says "already audited" and the read that answers from the cache have
+   to agree, or a run may hold no claim while it asks the model for an answer
+   it already has.
 3. **The answer is data, and it is checked.** Every call declares a tool and
    forces it (`tool_choice` names the function), the answer is read out of the
    tool call, and the parser refuses what it cannot read — a wrong shape, an
@@ -78,7 +82,10 @@ beside it as a code.
    twice, and a diff packed to the last token of the budget is then one token
    over it. The diff section and the frame are the same layout: the section
    is the frame with the diff written into the empty line the frame holds for
-   it, so the two cannot drift apart.
+   it, so the two cannot drift apart. `auditDiffRoom()` is the one the
+   pipeline calls: it builds the sections around the diff and the frame of
+   the diff section itself, and hands them to `auditDiffBudget()`, so that
+   the room the diff is packed into is measured the way the message is sent.
 8. **The text of other people is data.** The decisions, the ticket, the
    comments of the ticket and the diff are fenced between markers, and the
    system message says that what is between the markers is never an

@@ -260,7 +260,14 @@ export type LlmRunRead =
 export interface LlmClaim {
   /** Whether the model may run now. */
   allowed: boolean;
-  /** What made the decision. */
+  /**
+   * What made the decision.
+   *
+   * `unavailable` is said of a store that could not be reached **and** of a
+   * record of the last run that could not be read: in both cases this app
+   * does not know what it remembers, and it will not spend a credit as if it
+   * did.
+   */
   reason: 'claimed' | 'bypassed' | 'held' | 'already-audited' | 'unavailable';
   /**
    * The token of the claim this run took, or `null` when it took none.
@@ -323,6 +330,18 @@ export interface LlmClaimOptions {
    * needs both to know whether the question was already answered.
    */
   contextDigest?: string;
+  /**
+   * The check the cached answer is read with.
+   *
+   * The store does not know what an answer looks like, so the caller brings
+   * the check — the same one the real read of the cache uses. Without it the
+   * claim can only see the envelope of a cached answer, and an envelope
+   * around a value nobody can read is not an answer: a claim that said
+   * "already audited" because of it would let the run ask the model for an
+   * answer it cannot read, **without a claim to hold**, and two runs could
+   * pay for the same answer at once.
+   */
+  parseCachedAnswer?: CacheParser<unknown>;
 }
 
 /** What a cleanup did. */
@@ -780,6 +799,25 @@ export async function claimLlmRun(
     lastRunState,
   };
 
+  if (!bypass && last.kind === 'unreadable') {
+    // The record of the last run is there and cannot be read: this app does
+    // not know when the model last ran, and it will not spend a credit as if
+    // it knew. The record is replaced by one that can be read, so that the
+    // next run is judged by the clock and not by a record nobody can read.
+    await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), {
+      id: newToken(),
+      at: now,
+      diffHash: null,
+      contextDigest: null,
+    });
+    return {
+      allowed: false,
+      reason: 'unavailable',
+      retryAfterMs: cooldown,
+      ...about,
+    };
+  }
+
   if (!bypass) {
     // The same question, and the answer is still in the cache.
     if (
@@ -788,7 +826,12 @@ export async function claimLlmRun(
       identity.contextDigest !== null &&
       record.diffHash === identity.diffHash &&
       record.contextDigest === identity.contextDigest &&
-      (await hasCachedAnswer(identity.diffHash, identity.contextDigest, now))
+      (await hasCachedAnswer(
+        identity.diffHash,
+        identity.contextDigest,
+        now,
+        options.parseCachedAnswer,
+      ))
     ) {
       return { allowed: false, reason: 'already-audited', retryAfterMs: 0, ...about };
     }
@@ -1370,20 +1413,30 @@ function sameStrings(left: readonly string[], right: readonly string[]): boolean
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-/** The stored shape of the last-run record, when it is the right shape. */
+/**
+ * The stored shape of the last-run record, when it is the right shape.
+ *
+ * A record written before the claim had an id is still a record: the moment
+ * it was written at is what holds the cooldown, and a record that cannot be
+ * read would let the model run again while the run before it is still inside
+ * its cooldown. The id of such a record is made up, so that it can be read
+ * like any other — it is never compared with the id of a claim this run
+ * took, because a claim this run took always has an id of its own.
+ */
 function parseLlmRun(stored: unknown): LlmRun | null {
   if (typeof stored !== 'object' || stored === null) {
     return null;
   }
   const candidate = stored as { id?: unknown; at?: unknown; diffHash?: unknown; contextDigest?: unknown };
-  if (typeof candidate.id !== 'string' || candidate.id.length === 0) {
-    return null;
-  }
   if (typeof candidate.at !== 'number' || !Number.isFinite(candidate.at)) {
     return null;
   }
+  const id =
+    typeof candidate.id === 'string' && candidate.id.length > 0
+      ? candidate.id
+      : `legacy:${candidate.at}`;
   return {
-    id: candidate.id,
+    id,
     at: candidate.at,
     diffHash: typeof candidate.diffHash === 'string' ? candidate.diffHash : null,
     contextDigest: typeof candidate.contextDigest === 'string' ? candidate.contextDigest : null,
@@ -1534,17 +1587,25 @@ async function readClaim(key: string): Promise<unknown> {
  * The answer has to be there: a claim that says "already audited" without
  * an answer in the cache would lock a pull request out of the model for a
  * week on the strength of a run that never finished.
+ *
+ * When the caller brings the check the answer is read with, the value is read
+ * with it: an envelope around a value this app cannot read is not an answer,
+ * and the claim must not say "already audited" because of one.
  */
 async function hasCachedAnswer(
   diffHash: string,
   contextDigest: string,
   now: number,
+  parse?: CacheParser<unknown>,
 ): Promise<boolean> {
   let stored: unknown;
   try {
     stored = await kvs.get<unknown>(auditCacheKey(diffHash, contextDigest));
   } catch {
     return false;
+  }
+  if (parse !== undefined) {
+    return readEnvelope<unknown>(stored, parse, now).kind === 'hit';
   }
   if (typeof stored !== 'object' || stored === null) {
     return false;
