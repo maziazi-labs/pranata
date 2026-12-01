@@ -36,7 +36,7 @@
 
 import { kvs, WhereConditions } from '@forge/kvs';
 
-import { auditKey, guideKey } from '../core/diffHash';
+import { auditKey, cutOffKey, guideKey } from '../core/diffHash';
 import { PULL_REQUEST_STATUSES, type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
@@ -48,6 +48,21 @@ export const OPEN_PR_KEY_PREFIX = 'openpr:';
 
 /** How long a cached model verdict may be reused: seven days. */
 export const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * How long a cut-off marker is trusted: one hour.
+ *
+ * The marker says that the answer to one question was cut off. It is not an
+ * answer, so it does not live under the key of the answer and it does not
+ * live for the seven days a verdict lives: an hour is long enough to stop
+ * the same push from paying for the same cut-off answer again, and short
+ * enough that one unlucky answer does not lock a pull request out for a week.
+ *
+ * The platform's own expiry is a day at the shortest, so the hour is kept in
+ * the envelope and the envelope decides — the key may outlive the marker,
+ * but the marker is not read after the hour.
+ */
+export const CUT_OFF_MARKER_TTL_MS = 60 * 60 * 1000;
 
 /** How long a burst of pushes waits before the model may run again. */
 export const DEFAULT_LLM_COOLDOWN_MS = 60_000;
@@ -518,6 +533,19 @@ export function guideCacheKey(diffHash: string): string {
 }
 
 /**
+ * The key that holds the cut-off marker of a diff and a context.
+ *
+ * The marker is not an answer, so it does not live under the key of the
+ * answer: a key that holds a marker reads as a key that holds an answer, and
+ * the pull request would then look audited for as long as the marker lives.
+ *
+ * The format is written down once, in the deterministic core.
+ */
+export function cutOffMarkerKey(diffHash: string, contextDigest: string): string {
+  return cutOffKey(diffHash, contextDigest);
+}
+
+/**
  * Read the state of a pull request.
  *
  * The result says what happened, because the merge gate reads this: a state
@@ -874,6 +902,83 @@ export async function writeAuditCache<T>(
 ): Promise<CacheWrite> {
   requireWriteScope(scope);
   return setWithExpiry(auditCacheKey(diffHash, contextDigest), { value, writtenAt: now });
+}
+
+/**
+ * What a read of the cut-off marker found.
+ */
+export type CutOffMarkerRead =
+  /** The marker is there and still fresh. */
+  | { kind: 'fresh' }
+  /** There is a marker, but it is older than the hour it is trusted for. */
+  | { kind: 'stale' }
+  /** There is no marker. */
+  | { kind: 'absent' }
+  /** The store could not be reached, or what it holds is not a marker. */
+  | { kind: 'unreadable' };
+
+/**
+ * Read the marker that says the answer to this diff was cut off.
+ *
+ * The marker is worth an hour and no more: it stops the same push from
+ * paying for the same cut-off answer again, and it is forgotten after that
+ * so that one unlucky answer does not lock a pull request out. A store that
+ * cannot be reached is `unreadable` and not `absent` — a marker that cannot
+ * be read is not a marker that is not there.
+ *
+ * @param diffHash the hash of the filtered diff
+ * @param contextDigest the digest of the sliced context
+ * @param now the moment the age of the marker is judged by
+ * @returns what the marker says
+ */
+export async function readCutOffMarker(
+  diffHash: string,
+  contextDigest: string,
+  now: number = Date.now(),
+): Promise<CutOffMarkerRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(cutOffMarkerKey(diffHash, contextDigest));
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'absent' };
+  }
+  if (typeof stored !== 'object') {
+    return { kind: 'unreadable' };
+  }
+  const envelope = stored as { writtenAt?: unknown };
+  if (typeof envelope.writtenAt !== 'number') {
+    return { kind: 'unreadable' };
+  }
+  if (now - envelope.writtenAt >= CUT_OFF_MARKER_TTL_MS) {
+    return { kind: 'stale' };
+  }
+  return { kind: 'fresh' };
+}
+
+/**
+ * Store the marker that says the answer to this diff was cut off.
+ *
+ * The marker is written under its own key and lives for an hour, so it never
+ * makes a pull request look audited and never outlives the push it belongs
+ * to.
+ *
+ * @param scope the scope the write is made under
+ * @param diffHash the hash of the filtered diff
+ * @param contextDigest the digest of the sliced context
+ * @param now the moment the marker is written at
+ * @returns what the write did
+ */
+export async function writeCutOffMarker(
+  scope: WriteScope,
+  diffHash: string,
+  contextDigest: string,
+  now: number = Date.now(),
+): Promise<CacheWrite> {
+  requireWriteScope(scope);
+  return setWithExpiry(cutOffMarkerKey(diffHash, contextDigest), { value: { cutOff: true }, writtenAt: now });
 }
 
 /** Read a cached reading guide, which depends on the diff alone. */

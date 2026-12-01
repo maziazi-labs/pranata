@@ -1,0 +1,26 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "index": 0,
+            "function": {
+              "name": "submit_bug_ranking",
+              "arguments": {
+                "candidates": [],
+                "summary": "Nothing caused this."
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

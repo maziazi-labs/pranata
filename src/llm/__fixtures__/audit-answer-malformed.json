@@ -1,0 +1,16 @@
+{
+  "coveredCriteria": [
+    {
+      "criterion": "The export writes one file per invoice.",
+      "evidence": "report.ts loops over the invoice list and writes one file per invoice.",
+      "files": [42]
+    }
+  ],
+  "uncoveredCriteria": [],
+  "mixedIntent": {
+    "mixed": false,
+    "files": []
+  },
+  "contradictions": [],
+  "summary": "The export writes one file per invoice."
+}

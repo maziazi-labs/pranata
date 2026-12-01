@@ -19,6 +19,17 @@ modules:
     - key: pranata-sql
       engine: mysql
 
+  # The reasoning layer: `@forge/llm` needs this module to be enabled. The
+  # class of model that answers is chosen per job at run time, from the
+  # catalogue the platform lists, so the app follows the platform rather than
+  # a model id written down here. Like the `sql` module, adding it to an app
+  # that is already installed forces a major version upgrade, so it is
+  # declared once and never moved.
+  llm:
+    - key: pranata-llm
+      model:
+        - claude
+
 permissions:
   scopes:
     - read:pullrequest:bitbucket
