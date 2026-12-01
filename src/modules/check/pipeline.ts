@@ -35,7 +35,7 @@ import {
 import type { DiffstatFile, RepositoryRef } from '../../api/bitbucket';
 import {
   ACCEPTANCE_CRITERIA_FIELDS,
-  findConfluencePageIdInRemoteLinks,
+  findConfluencePageInRemoteLinks,
   pickAcceptanceCriteriaField,
   readJiraComments,
   readJiraIssue,
@@ -415,7 +415,20 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   // each other, so they are read together. A ticket that names no page is not
   // a failure: there are no written decisions to check against, and the
   // criteria of the ticket are still checked.
-  const pageId = findConfluencePageIdInRemoteLinks(links.value.links, issue.value.siteHost);
+  //
+  // A page that is **not known** is a different thing: the links are a part of
+  // one, or the site of the ticket could not be named, and this app may not
+  // say that the ticket links to no page. A decision page that is not known
+  // is a decision page that could not be read.
+  const pageAnswer = findConfluencePageInRemoteLinks(
+    links.value.links,
+    issue.value.siteHost,
+    links.value.complete,
+  );
+  if (!pageAnswer.known) {
+    return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
+  }
+  const pageId = pageAnswer.pageId;
   const [page, history] = await Promise.all([
     pageId === null ? Promise.resolve(null) : readConfluencePage(pageId),
     // The history is a ranking input and not a check: a history that could

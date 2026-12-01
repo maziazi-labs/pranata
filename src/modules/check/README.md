@@ -55,9 +55,12 @@ reason — they depend on something the batch has not answered yet:
 - The **Confluence page** is read after the batch, because the page is named
   by the remote links of the ticket. A ticket that names no page is not a
   failure: there are no written decisions to check against, and the criteria
-  of the ticket are still checked. The **history of the bugs** is read in the
-  same batch as the page: it depends on the changed files, which the first
-  batch has answered, and not on the page.
+  of the ticket are still checked. A page that is **not known** — the site of
+  the ticket could not be named — is a different thing: this app may not say
+  that the ticket links to no page, and the check says that the decision page
+  could not be read. The **history of the bugs** is read in the same batch as
+  the page: it depends on the changed files, which the first batch has
+  answered, and not on the page.
 
 ## The context the model is asked about
 

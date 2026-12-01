@@ -9,6 +9,7 @@ import {
   REASON_CHANGES_UNREADABLE,
   REASON_COMMENTS_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
+  REASON_DECISION_PAGE_UNREADABLE,
   REASON_LINKS_UNREADABLE,
   REASON_MODEL_HELD,
   REASON_NO_TICKET,
@@ -704,6 +705,42 @@ describe('the context the model is asked about', () => {
     expect(result.status).toBeNull();
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_LINKS_UNREADABLE,
+    );
+    expect(reasoning.requests).toHaveLength(0);
+  });
+
+  it('says that the decision page could not be read when the site of the ticket could not be named', async () => {
+    // The site of the ticket could not be named, so no link may be read as a
+    // page of it: the page the decisions were written down on is not known.
+    clients.issue = {
+      ok: true,
+      value: {
+        issue: { key: 'PROJ-114', fields: { summary: 'Export the invoice' } },
+        refusedCriteriaFields: [],
+        unreadableCriteriaFields: [],
+        unreadableFields: [],
+        siteHost: null,
+      },
+      status: 200,
+    };
+    clients.links = {
+      ok: true,
+      value: {
+        links: [{ url: 'https://pranata.atlassian.net/wiki/spaces/OPS/pages/7/Export+decisions' }],
+        complete: true,
+      },
+      status: 200,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_DECISION_PAGE_UNREADABLE,
     );
     expect(reasoning.requests).toHaveLength(0);
   });
