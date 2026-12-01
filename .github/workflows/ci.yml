@@ -2,24 +2,46 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.gitignore'
   push:
     branches:
       - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      force-github-runner:
+        description: "Check when the self-hosted runner is offline (use GitHub-hosted runners instead)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  verify:
-    # Self-hosted runners are not charged against the account's GitHub-hosted
-    # minutes. Change back to `ubuntu-latest` once hosted minutes are available.
-    # No `cache: 'npm'`: the Actions cache service is part of the same billing,
-    # and the runner keeps its own npm cache on disk between runs.
-    runs-on: self-hosted
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
+  secrets:
+    uses: maziazi-labs/ci-templates/.github/workflows/secret-scan.yml@v1
+    with:
+      use-self-hosted: ${{ !inputs.force-github-runner }}
+
+  # Same three checks as before (CONTRIBUTING.md), now run in a Linux container on the
+  # org runner. The old job ran directly on whichever `self-hosted` runner was free.
+  ci:
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: maziazi-labs/ci-templates/.github/workflows/ci-universal.yml@v1
+    with:
+      use-self-hosted: ${{ !inputs.force-github-runner }}
+      container-image: mirror.gcr.io/library/node:22-bookworm-slim
+      timeout-minutes: 15
+      test-command: |
+        npm ci
+        npm run typecheck
+        npm run lint
+        npm test
