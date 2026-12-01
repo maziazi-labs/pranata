@@ -31,7 +31,9 @@ this file is the contract a reviewer needs.
    first.** `safeSegment` refuses a segment that is empty, too long, holds a
    character that has a meaning in a path, or walks up the path — `route`
    refuses the last one by throwing, and a read that throws is a read that
-   never happened.
+   never happened. The uuid the platform spells **with braces** is checked
+   like any other segment: what is inside the braces is a segment of its
+   own, and a spelling that cannot be written is not a spelling.
 5. **A list that was cut off says so.** A paginated read that hits the
    bounds of this client answers `complete: false`. A part of a diffstat is
    not a diffstat, and a part of a tree is not a tree: the caller may not
@@ -39,7 +41,9 @@ this file is the contract a reviewer needs.
    dropped, and the list says `complete: false` as well: a list that lost an
    entry is not the whole list. A **page that came back full** and that the
    platform named no next page for is a page the platform may have cut
-   short, and the list says `complete: false` for that reason too.
+   short, and the list says `complete: false` for that reason too. A page
+   that came back full is full by the length the **platform** names, and by
+   the length that was **asked for** when the platform names none.
 6. **The shape of the answer is this client's business.** The body is read
    with readers that return `null` for what they cannot read, and a value
    that is not the shape the caller needs is refused — the answer is not
@@ -92,12 +96,12 @@ answers a 400, and the fields are then asked for one at a time.
 | Read | Calls | Answers |
 |---|---|---|
 | `resolveRepository` | `GET /2.0/repositories/{repository}` | The repository with the spelling of its path that answered |
-| `readPullRequest` | `GET /2.0/repositories/{repository}/pullrequests/{id}` | The title, the description, the branches and the head commit |
+| `readPullRequest` | `GET /2.0/repositories/{repository}/pullrequests/{id}` | The title, the description, the branches and the head commit — or the reason the body cannot be read |
 | `readPullRequestDiff` | `…/diff` | The raw git diff, as text |
 | `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, the lines it changed, and whether the list is whole |
 | `readPullRequestCommits` | `…/commits` | The commits and the first line of each message |
 | `listRepositoryPaths` | `…/src/{commit}/…` | The paths of the files of the repository, whether the listing saw all of them, and which directories it did not read |
-| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text, and the criteria fields the site refused |
+| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text, the criteria fields the site refused, and the host of the site the ticket lives on |
 | `readJiraComments` | `GET /rest/api/3/issue/{key}/comment` | The comments, and whether every page of them was read |
 | `readJiraRemoteLinks` | `GET /rest/api/3/issue/{key}/remotelink` | The links of the ticket that point outside Jira, and whether all of them were read |
 | `readConfluencePage` | `GET /wiki/api/v2/pages/{id}?body-format=storage` | The page, its title and its body |
@@ -165,7 +169,10 @@ the field behind it that carries the criteria.
 
 The fields the site refused are named in the answer
 (`refusedCriteriaFields`), and so are the fields that are **there but that
-this client cannot read** — a checklist, say (`unreadableCriteriaFields`).
+this client cannot read** — a checklist, say (`unreadableCriteriaFields`). A
+field the site answered for with a body that carries **no fields at all** is
+named too: whether the field is there is not known, and a field that is not
+known to be there is not a ticket without criteria.
 
 The issue and the criteria are asked for **at once**: when the site refuses
 the request, the issue without the criteria and every criteria field are
@@ -191,10 +198,15 @@ Two things about the links are said rather than guessed:
   The read answers `complete: false`, and a caller that got a part of the
   links may not say that the ticket links to **no page** — the page may be in
   the link that was not read.
-- The address of a link is only read as a page when it names a page of a
-  **Confluence site of Atlassian**: an address of another site that happens
-  to carry the same shape is not a page of this site, and the check would be
-  made against a page that has nothing to do with the ticket.
+- The address of a link is only read as a page when it names a page of the
+  site the **ticket** lives on. The shape of a page link is not enough: a
+  link to another site that happens to carry the same shape — another team
+  of Atlassian, say — names a page of *that* site, and the check would be
+  made against a page that has nothing to do with the ticket. The host of
+  the site is the one the platform names in the address of the issue itself,
+  and `readJiraIssue` carries it (`siteHost`). A site this client could not
+  name names **no** page: a caller that cannot name the site may not say
+  that the ticket links to no page.
 
 The comments of a ticket are read in pages, and the page that was asked for
 does not decide where the reading ends: the platform says where the next
@@ -206,6 +218,11 @@ the platform says that there is more. The count and the length of the page
 both keep the reading going: a platform that says there are more comments
 than were read is not finished, and a page that holds as many comments as one
 page may hold is a page the platform may have cut short.
+
+A body that is a **plain list** of comments carries no address of a page
+after it: such a list is read, and a list that holds as many comments as one
+page may hold is a list the platform may have cut short — the read says that
+it is a part of one.
 
 A comment whose **body** this client cannot read is a comment this client
 cannot read: it is left out, and the list says that it is a part of one. What
@@ -240,10 +257,10 @@ outruns the time of the function is a walk that never answers at all.
 The tree is the one listing that reads more than one thing at a time, so it
 is also the one listing that has to say **which** of its directories were
 left out: the listing carries them in `unreadDirectories`. A directory the
-walk never reached, a directory whose calls were spent and a directory whose
-name could not go into a path are three different things, and all three are
-named. The root of the repository is written as `.`: it is the only directory
-that has no name of its own.
+walk never reached, a directory whose calls were spent, a directory whose
+name could not go into a path and a directory whose pages ran out are four
+different things, and all four are named. The root of the repository is
+written as `.`: it is the only directory that has no name of its own.
 
 The envelope of a Bitbucket list names the length of the page (`pagelen`),
 the number of the page (`page`) and the address of the next page (`next`). It
@@ -251,6 +268,19 @@ carries **no count of the whole list**, so a page that came back full and
 that the platform named no next page for is a page the platform may have cut
 short: the list answers `complete: false` for that reason. A list that was
 read whole and whose last page was not full is a whole list.
+
+A page that names **no** length is judged by the length that was asked for:
+a page that holds as many entries as one page may hold is full, and a full
+page that names no next page makes the list a part of one. The commits
+endpoint and the source endpoint were never measured, and their envelope may
+be of that shape.
+
+A pull request without a **description** is a pull request with no
+description: the platform spells it as `null`, and a whole check must not go
+unknown over an empty field. A pull request without a **branch** or without
+its **head commit** is a pull request this client cannot read: the branches
+and the commit are what the checks are made against, and the read is refused
+rather than answering with an empty branch.
 
 A directory whose page could not be read **fails the listing**, like a page
 of the diffstat fails the diffstat: a tree nobody may draw a conclusion from

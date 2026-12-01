@@ -898,6 +898,102 @@ describe('the Bitbucket client', () => {
     expect(answer.value.files).toHaveLength(2);
   });
 
+  it('says the list is a part of one when a page came back full and named no length', async () => {
+    // The platform names no length of the page: the length that was asked
+    // for answers whether the page was full, and a full page that names no
+    // next page is a page the platform may have cut short.
+    const values = Array.from({ length: 100 }, (_, index) => ({
+      status: 'modified',
+      lines_added: 1,
+      lines_removed: 0,
+      new: { path: `a${index}.ts` },
+    }));
+    queue('bitbucket', 200, JSON.stringify({ page: 1, values }));
+
+    const answer = await readPullRequestDiffstat(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.files).toHaveLength(100);
+  });
+
+  it('says a list that came back short and named no length is whole', async () => {
+    // A page that holds fewer entries than one page may hold is the last
+    // page of a list that was read whole.
+    const values = Array.from({ length: 3 }, (_, index) => ({
+      status: 'modified',
+      lines_added: 1,
+      lines_removed: 0,
+      new: { path: `a${index}.ts` },
+    }));
+    queue('bitbucket', 200, JSON.stringify({ page: 1, values }));
+
+    const answer = await readPullRequestDiffstat(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.files).toHaveLength(3);
+  });
+
+  it('refuses a pull request that has no head commit', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        source: { branch: { name: 'feature/PROJ-114' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    // The commit is what the checks are made against: a pull request that
+    // answers with nothing for it is not read as one with an empty commit.
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a pull request that has no branch', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        source: { commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('names the directory whose pages ran out', async () => {
+    for (let page = 0; page < 20; page += 1) {
+      queue(
+        'bitbucket',
+        200,
+        JSON.stringify({
+          values: [{ path: `a${page}.ts`, type: 'commit_file' }],
+          next: 'https://api.bitbucket.org/next',
+        }),
+      );
+    }
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    // The directory is a part of one, and it is named.
+    expect(answer.value.unreadDirectories).toEqual(['.']);
+  });
+
   it('refuses a repository whose uuid is not a text', async () => {
     const answer = await readPullRequest({ uuid: undefined as unknown as string }, 7);
 
@@ -956,5 +1052,28 @@ describe('the spelling of the repository the caller carries', () => {
     expect(answer.ok).toBe(true);
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/%7Brepo-uuid-1%7D/pullrequests/7');
+  });
+
+  it('falls back to the spellings it knows by name when the carried uuid walks up the path', async () => {
+    // `route` refuses a segment that walks up the path by throwing, and a
+    // throw is not a thing that happens at a boundary: the uuid inside the
+    // braces is checked like any other segment.
+    queue('bitbucket', 200, pullRequestBody());
+
+    const answer = await readPullRequest({ uuid: 'repo-uuid-1', root: '{a..b}' }, 7);
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
+  });
+
+  it('falls back to the spellings it knows by name when the carried spelling has too many parts', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    const answer = await readPullRequest({ uuid: 'repo-uuid-1', root: 'a/b/c' }, 7);
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
   });
 });

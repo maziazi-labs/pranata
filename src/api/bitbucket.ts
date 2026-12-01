@@ -172,8 +172,9 @@ export interface RepositoryListing {
    * The tree is the one listing that reads more than one thing at a time, so
    * it is also the one listing that has to say **which** of its directories
    * were left out. A directory the walk never reached, a directory whose
-   * calls were spent and a directory whose name could not go into a path are
-   * three different things, and all three are named here.
+   * calls were spent, a directory whose name could not go into a path and a
+   * directory whose pages ran out are four different things, and all four
+   * are named here.
    */
   unreadDirectories: string[];
 }
@@ -555,9 +556,9 @@ interface DirectoryOutcome {
   /**
    * The directories of this level that were not read.
    *
-   * A directory that was never reached, a directory whose calls were spent
-   * and a directory whose name could not go into a path are three different
-   * things, and all three are named.
+   * A directory that was never reached, a directory whose calls were spent,
+   * a directory whose name could not go into a path and a directory whose
+   * pages ran out are four different things, and all four are named.
    */
   unread: string[];
   /** Whether every page of the directory was read. */
@@ -699,12 +700,20 @@ async function readDirectory(
     }
 
     const page = readPage(envelope, entries.length);
-    if (page.full && !page.next) complete = false;
+    if (page.full && !page.next) {
+      // The page was full and the platform named no next page: the
+      // directory may be a part of one, and it is named.
+      complete = false;
+      unread.push(labelOf(segments));
+    }
     if (!page.next) {
       return { files, directories, unread, complete, status, failure: null };
     }
   }
 
+  // The pages of the directory ran out: the directory is a part of one, and
+  // it is named.
+  unread.push(labelOf(segments));
   return { files, directories, unread, complete: false, status, failure: null };
 }
 
@@ -714,6 +723,11 @@ async function readDirectory(
  * A pull request without a description is a pull request with no
  * description, not a pull request that cannot be read: the platform spells
  * it as `null`, and a whole check must not go unknown over an empty field.
+ *
+ * A pull request without a **branch** or without its **head commit** is a
+ * pull request this client cannot read: the branches and the commit are
+ * what the checks are made against, and a pull request that answers with
+ * nothing for them is not a pull request with an empty branch.
  *
  * @param body the body of the answer
  * @param status the status the platform answered with
@@ -729,6 +743,12 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
 
   const source = readRecord(record?.['source']);
   const destination = readRecord(record?.['destination']);
+  const sourceBranch = readString(readRecord(source?.['branch'])?.['name']);
+  const destinationBranch = readString(readRecord(destination?.['branch'])?.['name']);
+  const headCommit = readString(readRecord(source?.['commit'])?.['hash']);
+  if (sourceBranch === null || destinationBranch === null || headCommit === null) {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
 
   return {
     ok: true,
@@ -736,9 +756,9 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
       id,
       title,
       description: readString(record?.['description']) ?? '',
-      sourceBranch: readString(readRecord(source?.['branch'])?.['name']) ?? '',
-      destinationBranch: readString(readRecord(destination?.['branch'])?.['name']) ?? '',
-      headCommit: readString(readRecord(source?.['commit'])?.['hash']) ?? '',
+      sourceBranch,
+      destinationBranch,
+      headCommit,
     },
     status,
   };
@@ -838,6 +858,10 @@ interface PageAnswer {
  * that was asked for: the platform may hold a page of its own length, and
  * only its own length says whether the page it sent was full.
  *
+ * A platform that names **no** length leaves the question open, and the
+ * length that was asked for answers it: a page that holds as many entries as
+ * one page may hold is a page the platform may have cut short.
+ *
  * @param envelope the page of the answer
  * @param entries how many entries of the page were read
  * @returns whether the page was full, and whether another page follows
@@ -847,8 +871,9 @@ function readPage(envelope: Record<string, unknown> | null, entries: number): Pa
 
   const next = readString(envelope['next']);
   const length = readNumber(envelope['pagelen']);
+  const full = length === null || length <= 0 ? entries >= PAGE_SIZE : length === entries;
   return {
-    full: length !== null && length > 0 && length === entries,
+    full,
     next: next !== null && next.length > 0,
   };
 }
@@ -952,6 +977,11 @@ function uuidOf(uuid: unknown): string | null {
  * segment of it is checked. A spelling that cannot be written is not a
  * spelling: the caller falls back to the spellings it knows by name.
  *
+ * The uuid the platform spells with braces is checked like any other
+ * segment: what is **inside** the braces is a segment of its own, and a
+ * segment that walks up the path is refused here — `route` refuses it by
+ * throwing, and a throw is not a thing that happens at a boundary.
+ *
  * @param text the spelling, as text under `/2.0/repositories`
  * @returns the spelling, or `null` when it cannot go into a path
  */
@@ -963,21 +993,27 @@ function spellingOf(text: string): RepositorySpelling | null {
     if (segment.length === 0 || segment.length > 128) return null;
     if (segment.startsWith('{') || segment.endsWith('}')) {
       // The uuid the platform spells with braces.
-      if (!/^\{[A-Za-z0-9._~-]+\}$/.test(segment)) return null;
+      if (!segment.startsWith('{') || !segment.endsWith('}')) return null;
+      if (safeSegment(segment.slice(1, -1)) === null) return null;
       continue;
     }
     if (safeSegment(segment) === null) return null;
   }
 
-  const first = segments[0] as string;
-  if (segments.length === 1) {
-    return { text, route: route`/2.0/repositories/${encodeURIComponent(first)}` };
+  try {
+    const first = segments[0] as string;
+    if (segments.length === 1) {
+      return { text, route: route`/2.0/repositories/${encodeURIComponent(first)}` };
+    }
+    const second = segments[1] as string;
+    return {
+      text,
+      route: route`/2.0/repositories/${encodeURIComponent(first)}/${encodeURIComponent(second)}`,
+    };
+  } catch {
+    // A spelling that cannot even be written is not a spelling.
+    return null;
   }
-  const second = segments[1] as string;
-  return {
-    text,
-    route: route`/2.0/repositories/${encodeURIComponent(first)}/${encodeURIComponent(second)}`,
-  };
 }
 
 /**

@@ -704,37 +704,143 @@ describe('the Jira client', () => {
 
   it('finds the page among the links of an issue', async () => {
     expect(
-      findConfluencePageIdInRemoteLinks([
-        { url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' },
-      ]),
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
+        'site.atlassian.net',
+      ),
     ).toBe('98765');
     expect(
-      findConfluencePageIdInRemoteLinks([
-        { url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' },
-      ]),
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' }],
+        'site.atlassian.net',
+      ),
     ).toBe('98765');
-    expect(findConfluencePageIdInRemoteLinks([{ url: 'https://example.com/other' }])).toBeNull();
-    expect(findConfluencePageIdInRemoteLinks([])).toBeNull();
+    expect(
+      findConfluencePageIdInRemoteLinks([{ url: 'https://example.com/other' }], 'site.atlassian.net'),
+    ).toBeNull();
+    expect(findConfluencePageIdInRemoteLinks([], 'site.atlassian.net')).toBeNull();
   });
 
   it('does not read a link to another site as a page of this one', () => {
     // The shape of a page link is not enough: the link has to name a page of
-    // a Confluence site of Atlassian.
+    // the site the ticket lives on.
     expect(
-      findConfluencePageIdInRemoteLinks([
-        { url: 'https://example.com/wiki/spaces/DOC/pages/98765/Export' },
-      ]),
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://example.com/wiki/spaces/DOC/pages/98765/Export' }],
+        'site.atlassian.net',
+      ),
     ).toBeNull();
     expect(
-      findConfluencePageIdInRemoteLinks([
-        { url: 'https://site.atlassian.net/pages/98765/Export' },
-      ]),
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://site.atlassian.net/pages/98765/Export' }],
+        'site.atlassian.net',
+      ),
     ).toBeNull();
     expect(
-      findConfluencePageIdInRemoteLinks([
-        { url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' },
-      ]),
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' }],
+        'site.atlassian.net',
+      ),
     ).toBe('98765');
+  });
+
+  it('does not read a link to another Atlassian site as a page of this one', () => {
+    // Another site of Atlassian has pages of its own, with ids of its own:
+    // the id of a page of another site is not a page of this one.
+    expect(
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://other-team.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
+        'site.atlassian.net',
+      ),
+    ).toBeNull();
+  });
+
+  it('names no page when the site of the ticket could not be named', () => {
+    // A site this client could not name names no page: a caller that cannot
+    // name the site may not say that the ticket links to no page.
+    expect(
+      findConfluencePageIdInRemoteLinks(
+        [{ url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' }],
+        null,
+      ),
+    ).toBeNull();
+  });
+
+  it('names the site the ticket lives on', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        self: 'https://pranata-demo.atlassian.net/rest/api/3/issue/10231',
+        fields: { summary: 'A ticket' },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.siteHost).toBe('pranata-demo.atlassian.net');
+  });
+
+  it('names no site when the answer does not name one', async () => {
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.siteHost).toBeNull();
+  });
+
+  it('names a criteria field the site answered with no fields at all', async () => {
+    // The site answered the probe with a body that carries no fields: whether
+    // the field is there is not known, and the field is named.
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114' }));
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual(['customfield_10111']);
+    expect(answer.value.refusedCriteriaFields).toEqual(['acceptanceCriteria']);
+  });
+
+  it('does not read a field of the prototype as a field of the ticket', async () => {
+    // `toString` is a name every object carries: it is not a field of the
+    // ticket, and a client that believes it is would say that the ticket
+    // has a criteria field it never read.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('PROJ-114', ['toString']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(Object.hasOwn(answer.value.issue.fields ?? {}, 'toString')).toBe(false);
+    expect(answer.value.unreadableCriteriaFields).toEqual([]);
+    expect(answer.value.refusedCriteriaFields).toEqual([]);
+  });
+
+  it('says a plain list of comments is a part of one when it is full', async () => {
+    // A plain list holds no address of a page after it: a list of as many
+    // comments as one page may hold is a list the platform may have cut
+    // short.
+    const values = Array.from({ length: 100 }, (_, index) => ({
+      id: `${index}`,
+      body: 'A comment',
+    }));
+    queue('jira', 200, JSON.stringify(values));
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.comments).toHaveLength(100);
   });
 
   it('says the comments were not all read when the pages run out', async () => {

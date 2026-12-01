@@ -71,6 +71,19 @@ export interface JiraIssueRead {
    * criteria could be read.
    */
   unreadableCriteriaFields: string[];
+  /**
+   * The host of the site the ticket lives on.
+   *
+   * The platform answers an issue with the address of the issue itself, and
+   * that address names the site. The host is what says whether a remote
+   * link is a page of **this** site or of another one — see
+   * `findConfluencePageIdInRemoteLinks`.
+   *
+   * `null` is not the same as a site without links: it is a site this client
+   * could not name, and a caller that cannot name the site cannot say that
+   * the ticket links to no page.
+   */
+  siteHost: string | null;
 }
 
 /**
@@ -103,9 +116,13 @@ export async function readJiraIssue(
     if (bodyFields === null) {
       return { ok: false, failure: { code: 'unreadable', status: first.status } };
     }
-    const criteriaValues: Record<string, unknown> = {};
+    const criteriaValues = new Map<string, unknown>();
     for (const candidate of criteriaFields) {
-      if (candidate in bodyFields) criteriaValues[candidate] = bodyFields[candidate];
+      // Only a field of its own is a field: the name of a field that the
+      // prototype of the body carries is not a field of the ticket.
+      if (Object.hasOwn(bodyFields, candidate)) {
+        criteriaValues.set(candidate, bodyFields[candidate]);
+      }
     }
     const read = readIssueFields(first.value, criteriaFields, criteriaValues);
     if (read === null) {
@@ -117,6 +134,7 @@ export async function readJiraIssue(
         issue: read.issue,
         refusedCriteriaFields: [],
         unreadableCriteriaFields: read.unreadableCriteriaFields,
+        siteHost: siteHostOf(first.value),
       },
       status: first.status,
     };
@@ -137,7 +155,8 @@ export async function readJiraIssue(
   if (!base.ok) return { ok: false, failure: base.failure };
 
   const refusedCriteriaFields: string[] = [];
-  const criteriaValues: Record<string, unknown> = {};
+  const unreadableCriteriaFields: string[] = [];
+  const criteriaValues = new Map<string, unknown>();
   for (const [index, candidate] of criteriaFields.entries()) {
     const probe = probes[index];
     if (probe === undefined || !probe.ok) {
@@ -148,9 +167,14 @@ export async function readJiraIssue(
       continue;
     }
     const probeFields = readRecord(readRecord(probe.value)?.['fields']);
-    const value = probeFields?.[candidate];
-    if (value === undefined) continue;
-    criteriaValues[candidate] = value;
+    if (probeFields === null) {
+      // The site answered, but the answer carries no fields at all: whether
+      // the field is there is not known, and the field is named.
+      unreadableCriteriaFields.push(candidate);
+      continue;
+    }
+    if (!Object.hasOwn(probeFields, candidate)) continue;
+    criteriaValues.set(candidate, probeFields[candidate]);
   }
 
   const read = readIssueFields(base.value, criteriaFields, criteriaValues);
@@ -162,10 +186,29 @@ export async function readJiraIssue(
     value: {
       issue: read.issue,
       refusedCriteriaFields,
-      unreadableCriteriaFields: read.unreadableCriteriaFields,
+      unreadableCriteriaFields: [...unreadableCriteriaFields, ...read.unreadableCriteriaFields],
+      siteHost: siteHostOf(base.value),
     },
     status: base.status,
   };
+}
+
+/**
+ * The host of the site the issue lives on.
+ *
+ * The platform answers an issue with the address of the issue itself, and
+ * that address names the site the ticket is on.
+ *
+ * @param body the body of the answer
+ * @returns the host, or `null` when the body does not name one
+ */
+function siteHostOf(body: unknown): string | null {
+  const record = readRecord(body);
+  const self = readString(record?.['self']);
+  if (self === null) return null;
+
+  const address = readAddress(self);
+  return address === null ? null : address.hostname;
 }
 
 /**
@@ -209,13 +252,17 @@ interface IssueFieldsRead {
 function readIssueFields(
   body: unknown,
   criteriaFields: readonly string[],
-  criteriaValues: Readonly<Record<string, unknown>>,
+  criteriaValues: ReadonlyMap<string, unknown>,
 ): IssueFieldsRead | null {
   const record = readRecord(body);
   const issueFields = readRecord(record?.['fields']);
   if (issueFields === null) return null;
 
-  const fields: JiraIssueFields = {};
+  // The fields are carried in an object of **no** prototype: a name that
+  // every object carries — `toString`, `constructor` — is a name of the
+  // prototype and not a field of the ticket, and a caller that reads one
+  // must not be handed the function of the prototype.
+  const fields = Object.create(null) as JiraIssueFields;
 
   const summary = readString(issueFields['summary']);
   if (summary !== null) fields.summary = summary;
@@ -225,7 +272,7 @@ function readIssueFields(
 
   const unreadableCriteriaFields: string[] = [];
   for (const candidate of criteriaFields) {
-    const value = criteriaValues[candidate];
+    const value = criteriaValues.get(candidate);
     if (value === undefined || value === null) continue;
 
     const criteria = readCriteriaValue(value);
@@ -244,7 +291,7 @@ function readIssueFields(
     // the type it is declared with.
     if (name === 'summary' || name === 'description') continue;
     if (criteriaFields.includes(name)) continue;
-    if (name in fields) continue;
+    if (Object.hasOwn(fields, name)) continue;
     fields[name] = value;
   }
 
@@ -289,7 +336,9 @@ function readCriteriaValue(value: unknown): string | string[] | null {
  * The comments are read in pages. The platform answers with a page of
  * entries under `comments`; a body that is a plain list of comments is read
  * as well, because the shape of the answer is not something this client may
- * assume.
+ * assume. A plain list holds no address of a page after it, so a list of as
+ * many comments as one page may hold is a list the platform may have cut
+ * short — and the read says so.
  *
  * @param issueKey the key of the issue, such as `PROJ-114`
  * @returns the comments, and whether every page of them was read
@@ -316,6 +365,12 @@ export async function readJiraComments(
 
     const envelope = readRecord(body.value);
     const values = readCommentValues(body.value);
+    if (envelope === null && values.length >= COMMENT_PAGE_SIZE) {
+      // A plain list of as many comments as one page may hold is a list the
+      // platform may have cut short: a list that says where it goes on is
+      // read, and this one does not.
+      complete = false;
+    }
     seen += values.length;
     for (const value of values) {
       const comment = readComment(value);
@@ -399,6 +454,7 @@ export function pickAcceptanceCriteriaField(
   if (fields === null || fields === undefined) return null;
 
   for (const candidate of candidates) {
+    if (!Object.hasOwn(fields, candidate)) continue;
     const value = fields[candidate];
     if (Array.isArray(value)) {
       if (value.some((entry) => typeof entry === 'string' && entry.trim().length > 0)) {
@@ -415,14 +471,20 @@ export function pickAcceptanceCriteriaField(
 /**
  * Finds the Confluence page among the remote links of a ticket.
  *
+ * The link has to name a page of **this** site: a link to another site that
+ * happens to carry the same shape is not a page of this one, and the check
+ * would be made against a page of another team.
+ *
  * @param links the links the ticket carries
+ * @param siteHost the host of the site the ticket lives on, from `readJiraIssue`
  * @returns the id of the page, or `null` when no link names one
  */
 export function findConfluencePageIdInRemoteLinks(
   links: readonly JiraRemoteLink[],
+  siteHost: string | null,
 ): string | null {
   for (const link of links) {
-    const id = pageIdOf(link.url);
+    const id = pageIdOf(link.url, siteHost);
     if (id !== null) return id;
   }
   return null;
@@ -431,20 +493,23 @@ export function findConfluencePageIdInRemoteLinks(
 /**
  * The page id a Confluence link names.
  *
- * The link has to name a page of a Confluence site: a link to any other
- * address that happens to carry the same shape is not a page of this site,
- * and the check would be made against a page that has nothing to do with the
- * ticket.
+ * The link has to name a page of the site the ticket lives on: the shape of
+ * a page link is not enough, and the host of the link is what says whose
+ * page it is. A site this client could not name names no page — the caller
+ * that cannot name the site may not say that the ticket links to no page.
  *
  * @param url the link the issue carries
- * @returns the id of the page, or `null` when the link names no page
+ * @param siteHost the host of the site the ticket lives on
+ * @returns the id of the page, or `null` when the link names no page of it
  */
-function pageIdOf(url: string): string | null {
+function pageIdOf(url: string, siteHost: string | null): string | null {
+  if (siteHost === null) return null;
+
   const address = readAddress(url);
   if (address === null) return null;
 
-  // A Confluence site of Atlassian, and a page under its wiki.
-  if (!address.hostname.endsWith('.atlassian.net')) return null;
+  // A page of this site, under its wiki.
+  if (address.hostname !== siteHost) return null;
   if (!address.pathname.includes('/wiki/')) return null;
 
   const match =
