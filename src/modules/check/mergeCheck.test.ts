@@ -367,6 +367,42 @@ describe('the merge check', () => {
     await expect(mergeCheck(payload(7))).resolves.toBeTruthy();
   });
 
+  it('lets a merge through when the payload itself falls over', async () => {
+    // The payload is read defensively, and a payload that throws while it is
+    // read is a payload the gate cannot tell about: the merge goes through
+    // and the gate says that it could not tell.
+    const hostile = {
+      get repository(): unknown {
+        throw new Error('the payload is broken');
+      },
+    };
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const result = await mergeCheck(hostile);
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('could not read what it remembers');
+      expect(result.message).toContain('Not blocking.');
+    } finally {
+      warnings.mockRestore();
+    }
+  });
+
+  it('reads the state of a repository that arrived wrapped twice', async () => {
+    // The braces are taken off once at the boundary, and the store takes off
+    // what is left, so the key of the pull request is the key it should be.
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['A thing to fix.'] }));
+
+    const result = await mergeCheck({
+      repository: { uuid: `{{${BARE_REPO_UUID}}}` },
+      pullrequest: { id: 7 },
+    });
+
+    expect(result.success).toBe(false);
+    expect(fake.counters.readKeys).toContain(`pr:${BARE_REPO_UUID}:7:state`);
+  });
+
   it('lets a merge through when the handler falls over in a way it did not plan for', async () => {
     // The read of the state catches the failures of the store itself, so the
     // handler's own catch is reached only when the module falls over. An
@@ -469,6 +505,15 @@ describe('the payload of the merge check', () => {
     });
 
     expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 42 });
+  });
+
+  it('reads a number written as digits, and nothing else', () => {
+    // A number with a space around it is not a number, and a number written
+    // with a leading zero is the number it stands for.
+    expect(targetOf(payload('7 '))).toBeNull();
+    expect(targetOf(payload(' 7'))).toBeNull();
+    expect(targetOf(payload('7\n'))).toBeNull();
+    expect(targetOf(payload('07'))?.prId).toBe(7);
   });
 });
 

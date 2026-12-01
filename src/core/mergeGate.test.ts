@@ -131,6 +131,16 @@ describe('the merge gate', () => {
     expect(decision.failures).toEqual([]);
   });
 
+  it('carries the status it read, whatever the outcome', () => {
+    // The status travels with the decision, so that a gate that blocked
+    // nothing may still name the state it found.
+    for (const status of PULL_REQUEST_STATUSES) {
+      const decision = decideMergeGate({ kind: 'state', status, failures: [] });
+
+      expect(decision.status).toBe(status);
+    }
+  });
+
   it('does not change the failures it was handed', () => {
     const failures = ['A thing to fix.'];
     const decision = decideMergeGate({ kind: 'state', status: 'NEEDS_FIX', failures });
