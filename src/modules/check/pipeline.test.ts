@@ -559,6 +559,10 @@ describe('the gate of the check', () => {
     expect(state?.status).toBe('NEEDS_FIX');
     expect(state?.failures.length).toBeGreaterThan(0);
     expect(state?.failures.join(' ')).not.toContain('second intent');
+    // The flag is really there, or the assertion above would pass on a run
+    // that never flagged anything.
+    const findings = result.verdict.heuristics.flatMap((heuristic) => heuristic.findings);
+    expect(findings.some((finding) => finding.message.includes('second intent'))).toBe(true);
   });
 
   it('writes nothing when the audit could not tell', async () => {
