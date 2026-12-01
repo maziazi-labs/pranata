@@ -171,6 +171,97 @@ describe('the Jira client', () => {
     expect(fake.calls).toHaveLength(0);
   });
 
+  it('refuses a key that holds a dot', async () => {
+    // A dot has a meaning in a path: a key that holds one would change the
+    // path that is called.
+    const answer = await readJiraIssue('PROJ.114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('reads a key that is written in lower case', async () => {
+    // A key in lower case holds no character that has a meaning in a path:
+    // it is read as it is written, and the site says whether it knows it.
+    queue('jira', 200, JSON.stringify({ key: 'proj-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('proj-114');
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[0]?.url).toContain('/rest/api/3/issue/proj-114?');
+  });
+
+  it('asks for a field one time only', async () => {
+    // The caller named a field of the ticket as a field of the criteria: the
+    // query names every field one time, because a query that names a field
+    // twice is not a shape the API documents.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    await readJiraIssue('PROJ-114', ['summary']);
+
+    expect(fake.calls[0]?.url).toBe('/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels');
+  });
+
+  it('says the answer could not be read when it is not a record', async () => {
+    // The site answered 200 with a body that is not a ticket: the answer is
+    // there and unreadable, which is not the same as no answer.
+    queue('jira', 200, JSON.stringify(['not', 'a', 'ticket']));
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('names a criteria field whose document could not be read whole', async () => {
+    // The criteria are written as a document, and the document holds a node
+    // this client cannot read: the words of the document would be missing,
+    // so the field is named and not carried.
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: {
+          summary: 'A ticket',
+          customfield_10111: {
+            type: 'doc',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'A criterion' }] },
+              'not a node',
+            ],
+          },
+        },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual([
+      'customfield_10111',
+      'acceptanceCriteria',
+    ]);
+    expect(answer.value.issue.fields?.['customfield_10111']).toBeUndefined();
+  });
+
+  it('names a refused field of the ticket once', async () => {
+    // The caller named a field of the ticket as a field of the criteria, and
+    // the site refused it: the field is named among the criteria, and it is
+    // not named again among the fields of the ticket.
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { labels: [] } }));
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114', ['summary']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.refusedCriteriaFields).toEqual(['summary']);
+    expect(answer.value.unreadableFields).toEqual(['description']);
+    expect(answer.value.unreadableCriteriaFields).toEqual([]);
+  });
+
   it('reads a key whose project holds an underscore', async () => {
     // A project key may hold an underscore: such a ticket is a ticket, and
     // refusing it would send the whole check to unknown.

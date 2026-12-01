@@ -186,7 +186,10 @@ export async function readJiraIssue(
   const asked = criteriaFields.slice(0, MAX_CRITERIA_FIELDS);
   const notAsked = criteriaFields.slice(MAX_CRITERIA_FIELDS);
 
-  const wanted = [...ISSUE_FIELDS, ...asked];
+  // A field is asked for once: a query that names the same field twice is
+  // not a shape the API documents, and a site that answers 400 for it would
+  // turn a readable ticket into an unreadable one.
+  const wanted = [...new Set([...ISSUE_FIELDS, ...asked])];
   const first = await readIssue(key, wanted);
   if (first.ok) {
     const bodyFields = readRecord(readRecord(first.value)?.['fields']);

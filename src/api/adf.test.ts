@@ -118,6 +118,27 @@ describe('the words of a document', () => {
     );
   });
 
+  it('gives a block of code a line of its own', () => {
+    // A `code` node is a block: the words of the code are a line of their
+    // own, and not the tail of the line before them.
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'The export writes one file.' }],
+        },
+        {
+          type: 'code',
+          attrs: { language: 'javascript' },
+          content: [{ type: 'text', text: 'const files = 1;' }],
+        },
+      ],
+    });
+
+    expect(text).toBe('The export writes one file.\nconst files = 1;\n');
+  });
+
   it('refuses a document that is deeper than the bound', () => {
     let node: Record<string, unknown> = { type: 'text', text: 'the words' };
     for (let depth = 0; depth < 60; depth += 1) {

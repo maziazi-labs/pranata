@@ -190,7 +190,8 @@ the text of them is flattened at the boundary, in `adf.ts` — one block per
 line. Everything above the boundary reads text, and the slice in
 `src/core/contextSlice.ts` reads a criterion out of a line. A criteria field
 that the platform sends as a **list** of criteria is kept as a list, because
-that is what the slice reads.
+that is what the slice reads. A block of code is a block: its words are a
+line of their own, and not the tail of the line before them.
 
 A document is read **whole** or not at all. A document that is deeper than
 the depth bound is not read, and neither is a document that holds a node
@@ -206,33 +207,45 @@ The acceptance criteria are read from whichever field the ticket keeps them
 in: Jira Cloud's own field is `customfield_10111`, a team that keeps them in
 a field of its own names that field, and `pickAcceptanceCriteriaField()`
 answers which one carries them. The field that carries them is asked for by
-name, and a field that is not asked for is not returned. A site that **has
-no such field** answers a 400, and the fields are then asked for **one at a
-time** and in **one batch**: one field the site does not have must not take
-the other fields with it, and a field that is there but empty must not hide
-the field behind it that carries the criteria.
+name, and a field that is not asked for is not returned. Every field is asked
+for **once**: the query of the issue names a field one time, because a query
+that names a field twice is not a shape the API documents, and a site that
+answers 400 for it would turn a readable ticket into an unreadable one. A
+site that **has no such field** answers a 400, and the fields are then asked
+for **one at a time** and in **one batch**: one field the site does not have
+must not take the other fields with it, and a field that is there but empty
+must not hide the field behind it that carries the criteria.
 
 **One rule says whether a field carries the criteria**, and both layers
 read it: `carriesAcceptanceCriteria()` in `src/core/contextSlice.ts`. A
 value carries the criteria when at least one of its lines is not empty
 **after the bullet is stripped** — a field that holds a bullet and nothing
-else holds no criterion. The picker in `jira.ts` and the slice in the core
-ask the same question of the same value, so that the two of them cannot
-disagree: a field the picker calls empty is a field the slice reads as
-empty.
+else holds no criterion. The bullet is stripped **whole**: a checkbox is
+`- [ ]` or `- [x]`, and what is left of a checkbox that was cut in half is a
+bracket, and a bracket is not a criterion. The picker in `jira.ts` and the
+slice in the core ask the same question of the same value, so that the two
+of them cannot disagree: a field the picker calls empty is a field the slice
+reads as empty.
 
 The **fields of the ticket** — the title, the description and the labels —
 are never the fields of the criteria. They are named in one place, in
 `TICKET_FIELDS` in `src/core/contextSlice.ts`, and both layers refuse them:
 the picker does not pick a field of the ticket, and the slice does not read
 one as the criteria. A caller that names the title as a field of the
-criteria gets no criteria out of it — the title is not the acceptance
-criteria of a ticket, and the slice of it would answer with the title.
+criteria gets no criteria **out of the title** — the title is not the
+acceptance criteria of a ticket, and the slice of it would answer with the
+title. The list of fields may still hold the criteria of another field, and
+the slice reads those.
 
 The slice in the core reads the criteria from the field the caller names,
 and the caller may also name the **list of fields** to look at
-(`acceptanceCriteriaFields`): the slice then reads the first of those fields
-that carries the criteria, and not a field the boundary never carried.
+(`acceptanceCriteriaFields`). The named field is read **first**, and a named
+field that carries no criteria falls back to the list: the slice then reads
+the first of those fields that carries the criteria, and not a field the
+boundary never carried. The list refuses a field of the ticket as well, and
+the two layers then agree on the same payload — the picker names the field
+that carries the criteria, and the slice reads the criteria of that field
+wherever it lives.
 
 The fields the site refused are named in the answer
 (`refusedCriteriaFields`), and so are the fields that are **there but that

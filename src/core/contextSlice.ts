@@ -116,6 +116,9 @@ export interface SliceExternalContextOptions {
    * caller names none, the criteria are read from the first of
    * {@link ACCEPTANCE_CRITERIA_FIELDS} that carries them.
    *
+   * A named field that carries no criteria does not hide the field that
+   * does: the list of fields is read then, the same way the picker reads it.
+   *
    * A field of the ticket itself is never the field of the criteria: the
    * title, the description and the labels are the ticket's own fields, and a
    * ticket that keeps its criteria in its title keeps its title there.
@@ -128,6 +131,10 @@ export interface SliceExternalContextOptions {
    * to look at, and the slice reads the first of them that carries them. The
    * fields are the ones the boundary was asked for, so that a slice does
    * not read a field the boundary never carried.
+   *
+   * The list is the way back when the named field carries nothing: the two
+   * layers then agree on the same payload, and the picker and the slice name
+   * the same field.
    */
   acceptanceCriteriaFields?: readonly string[];
 }
@@ -220,9 +227,11 @@ export function slicedContextText(slice: SlicedContext): string {
  * is absent and an issue that is absent all yield an empty list.
  *
  * The caller names the field when the team keeps the criteria in one of its
- * own. Without a name, the criteria are read from the first known field that
- * carries them: a slice that read one field only, and that field is not the
- * one the boundary carried, would answer that the ticket has no criteria.
+ * own. A field that is named and that carries no criterion does not hide the
+ * field that does: the list of fields is the way back, and it is read the
+ * same way the picker reads it. A slice that read one field only, and that
+ * field is not the one the boundary carried, would answer that the ticket has
+ * no criteria.
  */
 function sliceAcceptanceCriteria(
   issue: JiraIssuePayload | null | undefined,
@@ -232,14 +241,17 @@ function sliceAcceptanceCriteria(
   if (fields === null || fields === undefined) return [];
 
   const named = options?.acceptanceCriteriaField;
-  // A field of the ticket is never the field of the criteria: the title is
-  // the title, and the labels are the labels.
-  if (named !== undefined && isTicketField(named)) return [];
+  const candidates = options?.acceptanceCriteriaFields;
 
+  // A field of the ticket is never the field of the criteria: the title is
+  // the title, and the labels are the labels. A named field that carries no
+  // criteria does not hide the field of the list that does — and the list
+  // refuses a field of the ticket as well.
+  const namedValue = named !== undefined && !isTicketField(named) ? fields[named] : undefined;
   const value =
-    named === undefined
-      ? firstCriteriaField(fields, options?.acceptanceCriteriaFields)
-      : fields[named];
+    namedValue !== undefined && carriesAcceptanceCriteria(namedValue)
+      ? namedValue
+      : firstCriteriaField(fields, candidates);
   if (value === null || value === undefined) return [];
 
   const criteria: string[] = [];
@@ -297,13 +309,17 @@ function criteriaLines(value: unknown): string[] {
  * Removes the bullet or checkbox a criterion may carry.
  *
  * The text of the criterion is what the check compares against, so the
- * markup that says how it was written is dropped.
+ * markup that says how it was written is dropped. A checkbox is dropped
+ * **whole**: what is left of a checkbox that was cut in half is a bracket,
+ * and a bracket is not a criterion.
  */
 function stripBullet(line: string): string {
-  return line
+  const text = line
     .replace(/^\s*[-*+]\s+\[[ xX]\]\s*/, '')
     .replace(/^\s*[-*+]\s+/, '')
     .trim();
+  // A line that holds nothing but brackets carries no criterion.
+  return /^[\][]+$/.test(text) ? '' : text;
 }
 
 /**

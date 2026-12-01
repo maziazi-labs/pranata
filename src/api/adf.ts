@@ -23,6 +23,10 @@ import { readArray, readRecord, readString } from './http';
  * A node that is not in this list ends a line: a paragraph, a heading, a
  * list item and a block of code each start a new line of the text, and the
  * text of a document is read as one line per block.
+ *
+ * A `code` node is a **block**: the words of a block of code are a line of
+ * their own, and not the tail of the line before them. The inline code of a
+ * run of words is a text node with a mark, and it is read as such.
  */
 const INLINE_NODES = new Set([
   'text',
@@ -34,7 +38,6 @@ const INLINE_NODES = new Set([
   'link',
   'underline',
   'textColor',
-  'code',
 ]);
 
 /**
