@@ -89,6 +89,7 @@ answers a 400, and the fields are then asked for one at a time.
 
 | Read | Calls | Answers |
 |---|---|---|
+| `resolveRepository` | `GET /2.0/repositories/{repository}` | The repository with the spelling of its path that answered |
 | `readPullRequest` | `GET /2.0/repositories/{repository}/pullrequests/{id}` | The title, the description, the branches and the head commit |
 | `readPullRequestDiff` | `…/diff` | The raw git diff, as text |
 | `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, and the lines it changed |
@@ -116,6 +117,12 @@ knows the repository under its uuid alone answers every directory of the
 tree with a 404 under the other spellings, and a listing that asked again
 for every directory would spend half of its calls on answers it already
 knows.
+
+A caller that reads more than one thing of the same repository resolves the
+spelling **once for all of them**: `resolveRepository()` answers with the
+repository and the spelling that answered, and that repository is what the
+other reads are given. The spelling is then asked for once per event and not
+once per read.
 
 The diff is read as **text**: the platform answers that endpoint with
 `text/plain`, and `src/core/filterCleanDiff.ts` reads that format. A body
@@ -147,11 +154,16 @@ the other fields with it, and a field that is there but empty must not hide
 the field behind it that carries the criteria.
 
 The fields the site refused are named in the answer
-(`refusedCriteriaFields`): a refused field is not a ticket without criteria,
-it is a ticket whose criteria could not be read, and the caller says
-`unknown` rather than `skipped` when the list is not empty. A field that is
-**there but that this client cannot read** — a checklist, say — is named as
-well (`unreadableCriteriaFields`), for the same reason.
+(`refusedCriteriaFields`), and so are the fields that are **there but that
+this client cannot read** — a checklist, say (`unreadableCriteriaFields`).
+
+What the caller says follows from the criteria themselves, not from the
+lists: a field that carries the criteria means the criteria are **known**,
+whatever else was refused; no field carries them and one of them was refused
+or could not be read means the criteria are **unknown**; no field carries
+them and none was refused means the ticket has **none**. A refused field is
+not a ticket without criteria — it is a ticket whose criteria this client
+could not read.
 
 A Confluence page is attached to a ticket as a **remote link**, not as an
 issue link — an issue link is a relation between two tickets. The page the

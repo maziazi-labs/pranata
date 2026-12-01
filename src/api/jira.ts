@@ -58,16 +58,17 @@ export interface JiraIssueRead {
    * The acceptance-criteria fields the site does not have.
    *
    * A refused field is not a ticket without criteria: it is a ticket whose
-   * criteria this client could not read, and the caller says `unknown` rather
-   * than `skipped` when the list is not empty.
+   * criteria this client could not read. The caller says `unknown` when **no**
+   * field that carries criteria could be read — when another field carries
+   * them, the criteria are known and the refused field is nothing.
    */
   refusedCriteriaFields: string[];
   /**
    * The acceptance-criteria fields the site has but this client cannot read.
    *
    * A field that is there and that cannot be read is a field whose criteria
-   * are not known: it is named here, so that the caller says `unknown` rather
-   * than `skipped`.
+   * are not known. The caller says `unknown` when no field that carries
+   * criteria could be read.
    */
   unreadableCriteriaFields: string[];
 }

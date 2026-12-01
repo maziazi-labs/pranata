@@ -6,6 +6,7 @@ import {
   readPullRequestCommits,
   readPullRequestDiff,
   readPullRequestDiffstat,
+  resolveRepository,
 } from './bitbucket';
 import type { RepositoryRef } from './bitbucket';
 
@@ -200,6 +201,25 @@ describe('the Bitbucket client', () => {
     await readPullRequest({ uuid: '{repo-uuid-1}' }, 7);
 
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
+  });
+
+  it('resolves the spelling of the repository once for the other reads', async () => {
+    queue('bitbucket', 404, '{"message":"no such repository"}');
+    queue('bitbucket', 200, JSON.stringify({ uuid: '{repo-uuid-1}' }));
+
+    const resolved = await resolveRepository(repository);
+
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/%7Brepo-uuid-1%7D');
+
+    // The read that follows asks only for the spelling that answered.
+    queue('bitbucket', 200, pullRequestBody());
+    const answer = await readPullRequest(resolved.value, 7);
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[2]?.url).toBe('/2.0/repositories/%7Brepo-uuid-1%7D/pullrequests/7');
   });
 
   it('says there is no such thing when no spelling of the repository answers', async () => {
@@ -680,7 +700,10 @@ describe('the Bitbucket client', () => {
         return { status: 200, body: JSON.stringify({ values: directories }) };
       }
       const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
-      const name = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      const path = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      // The name of the directory is the last segment of the path: a
+      // directory of a directory is named by its own name.
+      const name = path.split('/').pop() ?? '';
       const page = /[?&]page=(\d+)/.exec(url);
       const number = page === null ? 1 : Number(page[1]);
       if (name.startsWith('dir-')) {
@@ -711,8 +734,36 @@ describe('the Bitbucket client', () => {
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(false);
-    // The bound is the bound: the listing asks for 49 calls and makes 40.
+    // The bound is the bound: the listing asks for 1 + 32 + 16 reads and
+    // makes 40 of them.
     expect(fake.calls).toHaveLength(40);
+  });
+
+  it('carries the status of the last answer of the listing', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'a.ts', type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.status).toBe(200);
+  });
+
+  it('says the listing is a part of the tree when a name cannot be written into a path', async () => {
+    // A name with a lone surrogate cannot be written into a path: the
+    // encoding of it throws, and a throw is not a thing that happens here.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: '\ud800', type: 'commit_directory' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.paths).toEqual([]);
   });
 
   it('resolves the spelling of the repository once for the whole listing', async () => {

@@ -76,6 +76,15 @@ export interface RepositoryRef {
   workspace?: string;
   /** The repository slug, when the caller knows it. */
   slug?: string;
+  /**
+   * The spelling of the repository's path, when the caller knows it.
+   *
+   * A caller that reads more than one thing of the same repository resolves
+   * the spelling once — `resolveRepository()` — and carries it here, so that
+   * the other reads do not ask again for a spelling the platform has already
+   * refused.
+   */
+  root?: Route;
 }
 
 /** What the platform says about a pull request, as the checks need it. */
@@ -171,6 +180,38 @@ interface RepositorySpellings {
   readonly roots: readonly Route[];
   /** The spelling that answered, once one has. */
   root: Route | undefined;
+}
+
+/**
+ * Resolves the spelling of the repository's path.
+ *
+ * The platform spells a repository under more than one path, and a spelling
+ * it does not know answers that there is no such thing. A caller that reads
+ * more than one thing of the same repository resolves the spelling once, here,
+ * and carries it in the `root` of the repository it passes on: the other
+ * reads then ask only for the spelling that answers.
+ *
+ * @param repository the repository to address
+ * @returns the repository with the spelling that answered, or the reason there is none
+ */
+export async function resolveRepository(
+  repository: RepositoryRef,
+): Promise<ApiResult<RepositoryRef>> {
+  const roots = repositoryRoots(repository);
+  if (roots.length === 0) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const answer = await firstAnswering(roots, (root) =>
+    readJson(() => api.asApp().requestBitbucket(route`${root}`), isRecord),
+  );
+  if (!answer.answer.ok) return answer.answer;
+
+  return {
+    ok: true,
+    value: { ...repository, root: answer.root },
+    status: answer.answer.status,
+  };
 }
 
 /**
@@ -738,6 +779,9 @@ function pageOf(page: number): URLSearchParams {
  * @returns the paths of the repository
  */
 function repositoryRoots(repository: RepositoryRef): Route[] {
+  // A spelling the caller already knows is the only one that is tried.
+  if (repository.root !== undefined) return [repository.root];
+
   const roots: Route[] = [];
 
   const workspace = repository.workspace === undefined ? null : safeSegment(repository.workspace);
