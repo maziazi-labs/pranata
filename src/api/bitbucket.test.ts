@@ -157,7 +157,74 @@ describe('the Bitbucket client', () => {
       sourceBranch: 'feature/PROJ-114',
       destinationBranch: 'main',
       headCommit: 'abc123',
+      createdOn: null,
     });
+  });
+
+  it('reads the moment the pull request was created', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 'PROJ-114',
+        source: { branch: { name: 'feature/PROJ-114' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+        created_on: '2026-11-20T10:00:00.000000+00:00',
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.createdOn).toBe('2026-11-20T10:00:00.000000+00:00');
+  });
+
+  it('refuses a pull request whose moment of creation is not a moment', async () => {
+    // The site answered with a field, and the field does not say when the
+    // pull request was created. That is not a pull request without a moment:
+    // it is a pull request this app could not read.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 'PROJ-114',
+        source: { branch: { name: 'feature/PROJ-114' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+        created_on: 20261120,
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreadable');
+  });
+
+  it('refuses a pull request whose moment of creation is empty', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 'PROJ-114',
+        source: { branch: { name: 'feature/PROJ-114' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+        created_on: '',
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreadable');
   });
 
   it('addresses the repository by its uuid when no slug is known', async () => {

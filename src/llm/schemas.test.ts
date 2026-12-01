@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AUDIT_TOOL,
   BUG_RANKING_TOOL,
+  cachedAuditParser,
   LLM_TOOL_NAMES,
   OVERLAP_SUMMARY_TOOL,
   READING_GUIDE_TOOL,
@@ -183,6 +184,27 @@ describe('the parser of the audit', () => {
 });
 
 describe('the cached audit', () => {
+  it('is read by the check the store reads a cache with', () => {
+    const parsed = cachedAuditParser({
+      kind: 'answered',
+      audit: readFixture('audit-answer.json'),
+      droppedPaths: [],
+      droppedFindings: 0,
+      movedCoverage: 0,
+      lostMixedClaim: false,
+    });
+
+    expect(parsed.ok).toBe(true);
+  });
+
+  it('is refused by that check when it is not an answer', () => {
+    const parsed = cachedAuditParser({ verdict: 'hold' });
+
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.reason.length).toBeGreaterThan(0);
+  });
+
   it('is read with the same parser as a fresh answer', () => {
     const parsed = parseCachedAudit({
       kind: 'answered',

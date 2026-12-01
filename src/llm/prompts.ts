@@ -15,6 +15,7 @@
  */
 
 import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
+import type { SlicedComment } from '../core/contextSlice';
 import { AUDIT_TOOL, normalizeText } from './schemas';
 import type { GroundingContext } from './schemas';
 
@@ -59,6 +60,13 @@ export interface AuditPromptInput {
   writtenRules: readonly WrittenRule[];
   /** The files the pull request changed. */
   changedFiles: readonly string[];
+  /**
+   * The comments that were added after the pull request was created.
+   *
+   * They are part of the context the model reads: a person writes in a
+   * comment what the ticket itself does not say.
+   */
+  comments?: readonly SlicedComment[];
   /** The risk-packed diff: the text the packer produced. */
   packedDiff: string;
   /** What the packer left out, in plain words, when it left anything out. */
@@ -80,6 +88,7 @@ export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
     user: [
       writtenRulesSection(input.writtenRules),
       acceptanceCriteriaSection(input.issueKey, criteria),
+      commentsSection(input.comments ?? []),
       diffSection(input.changedFiles, input.packedDiff, input.packedNote),
     ]
       .filter((section) => section !== null)
@@ -150,6 +159,47 @@ export function auditDiffBudget(otherSections: string, diffFrame: string): numbe
     0,
     auditUserMessageBudget() - estimateTokens(`${otherSections}\n\n${diffFrame}`),
   );
+}
+
+/**
+ * How many tokens the diff may take, for the sections that were given.
+ *
+ * The sections around the diff are built here, so the room for the diff is
+ * measured here as well: the caller does not have to know how the sections
+ * are laid out, and the diff never overruns the budget of the call.
+ *
+ * The diff is measured by building the message once with an empty diff and
+ * counting what is left: the frame of the diff section is in the message
+ * either way, so what is left is exactly the room the diff text may take.
+ *
+ * @param input the ticket, the written decisions and the diff
+ * @returns the tokens the diff text may use
+ */
+export function auditDiffRoom(input: AuditPromptInput): number {
+  const frame = auditDiffFrame(input.changedFiles, input.packedNote);
+  return auditDiffBudget(otherSections(input), frame);
+}
+
+/**
+ * The sections of the prompt that are not the diff.
+ *
+ * They are the sections the diff section is put after, and they are measured
+ * with the frame of the diff section, because the two are sent together.
+ *
+ * @param input the ticket, the written decisions and the diff
+ * @returns the text of the sections that are not the diff
+ */
+function otherSections(input: AuditPromptInput): string {
+  const criteria = input.acceptanceCriteria.filter(
+    (criterion) => normalizeText(criterion).length > 0,
+  );
+  return [
+    writtenRulesSection(input.writtenRules),
+    acceptanceCriteriaSection(input.issueKey, criteria),
+    commentsSection(input.comments ?? []),
+  ]
+    .filter((section): section is string => section !== null)
+    .join('\n\n');
 }
 
 /**
@@ -233,6 +283,26 @@ function acceptanceCriteriaSection(issueKey: string, criteria: readonly string[]
     `### Acceptance criteria on ${issueKey}`,
     ...fence('acceptance-criteria', lines.join('\n')),
   ].join('\n');
+}
+
+/**
+ * The section with the comments of the ticket.
+ *
+ * It comes after the criteria and before the diff: a comment often says what
+ * the ticket does not, and the model reads the ticket and the thread
+ * together. The text is written by people who are not the app, so it is
+ * fenced between markers for the same reason the decisions are.
+ */
+function commentsSection(comments: readonly SlicedComment[]): string | null {
+  if (comments.length === 0) {
+    return null;
+  }
+  const lines = comments.map((comment) => {
+    const who =
+      comment.author.length > 0 ? `${comment.author} on ${comment.createdAt}` : comment.createdAt;
+    return `- ${who}: ${comment.body}`;
+  });
+  return ['### Comments on the ticket', ...fence('comments', lines.join('\n'))].join('\n');
 }
 
 /**

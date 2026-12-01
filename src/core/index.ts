@@ -9,8 +9,10 @@ export type {
   DroppedFile,
   FilterCleanDiffOptions,
   FilteredDiff,
+  FilteredFile,
   TruncatedFile,
 } from './filterCleanDiff';
+export { decisionKeywords, FILLER_WORDS, MAX_KEYWORDS } from './decisionKeywords';
 export { auditKey, canonicalJson, contextDigest, diffHash, guideKey } from './diffHash';
 export {
   ACCEPTANCE_CRITERIA_FIELDS,
@@ -125,6 +127,8 @@ export type {
   RiskRankOptions,
 } from './riskRank';
 export { comparePaths, normalizePath } from './pathOrder';
+export { decideMergeGate } from './mergeGate';
+export type { MergeGateDecision, MergeGateOutcome, MergeGateRead } from './mergeGate';
 export { DEFAULT_TOKEN_BUDGET, packContext } from './contextPacker';
 export type {
   ContextPackerInput,
