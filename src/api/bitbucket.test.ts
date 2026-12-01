@@ -522,6 +522,50 @@ describe('the Bitbucket client', () => {
     expect(answer.value.description).toBe('');
   });
 
+  it('refuses a pull request whose description it cannot read', async () => {
+    // The description is a text, or it is null: the platform spells a pull
+    // request without one as null. A description in any other shape is a
+    // description this client could not read, and a pull request that cannot
+    // be read is refused — the same way the title, the branches and the
+    // commit are.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 42,
+        source: { branch: { name: 'feature' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a pull request whose description the platform did not carry', async () => {
+    // The platform did not carry the description: whether the pull request
+    // has one is not known, and a caller that is handed an empty description
+    // would read a pull request without one where the truth is that it could
+    // not be read.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        source: { branch: { name: 'feature' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
   it('refuses a diffstat page that is not a page', async () => {
     queue('bitbucket', 200, JSON.stringify({ error: { message: 'not a page' } }));
 
@@ -874,6 +918,163 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual([]);
     expect(answer.value.complete).toBe(false);
     expect(answer.value.unreadDirectories).toEqual(['notes.md']);
+  });
+
+  it('leaves out an entry whose path it cannot read', async () => {
+    // The entry has no name: it is left out and the listing says that it is
+    // a part of the tree. It cannot be named either — it has no name.
+    queue('bitbucket', 200, JSON.stringify({ values: [{ type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual([]);
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toEqual([]);
+  });
+
+  it('names a directory that was left out once', async () => {
+    // The platform named the same entry twice, and neither of them says
+    // whether it is a file or a directory: the name is named once, because
+    // the same name twice says nothing new.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'notes.md' }, { path: 'notes.md' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadDirectories).toEqual(['notes.md']);
+  });
+
+  it('walks a directory that is named twice once', async () => {
+    // The platform named `src/api` twice: once by its name under `src` and
+    // once as a path from the root. The subtree under it is read once, and
+    // its files are listed once.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'src', type: 'commit_directory' },
+          { path: 'src/api', type: 'commit_directory' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'api', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/api/client.ts']);
+    // The root, `src` and `src/api` — and nothing twice.
+    expect(fake.calls).toHaveLength(3);
+  });
+
+  it('says the listing is a part of the tree when a directory is named twice', async () => {
+    // The platform named `src` twice in the same listing. The directory is
+    // read once — the two namings may name two different directories, and
+    // only one of them was read — so the listing says that it is a part of
+    // the tree, and the naming that was not read is named.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'src', type: 'commit_directory' },
+          { path: 'src', type: 'commit_directory' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/client.ts']);
+    expect(answer.value.complete).toBe(false);
+    // The directory the walk never reached is named.
+    expect(answer.value.unreadDirectories).toEqual(['src']);
+    // The root and `src` — and nothing twice.
+    expect(fake.calls).toHaveLength(2);
+  });
+
+  it('names the directory the platform named twice, by its path from the root', async () => {
+    // The platform named `src/api` twice: once as a path from the root and
+    // once by its name under `src`. The directory is read once, and the
+    // naming that was not read is named as well.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'src/api', type: 'commit_directory' },
+          { path: 'src', type: 'commit_directory' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'api', type: 'commit_directory' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/api/client.ts']);
+    expect(answer.value.complete).toBe(false);
+    // The naming that was not read is named, once.
+    expect(answer.value.unreadDirectories).toEqual(['src/api']);
+  });
+
+  it('walks a path from the root that reaches deeper than one level', async () => {
+    // The platform spelled the directory as a path of three levels: the walk
+    // goes on with it, however deep it is.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'a/b/c', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['a/b/c/client.ts']);
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c?pagelen=100&page=1',
+    );
   });
 
   it('names the directories the listing did not read', async () => {

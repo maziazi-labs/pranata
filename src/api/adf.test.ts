@@ -118,12 +118,103 @@ describe('the words of a document', () => {
     );
   });
 
-  it('stops at the depth a document may have', () => {
+  it('gives a block of code a line of its own', () => {
+    // A `code` node is a block: the words of the code are a line of their
+    // own, and not the tail of the line before them.
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'The export writes one file.' }],
+        },
+        {
+          type: 'code',
+          attrs: { language: 'javascript' },
+          content: [{ type: 'text', text: 'const files = 1;' }],
+        },
+      ],
+    });
+
+    expect(text).toBe('The export writes one file.\nconst files = 1;\n');
+  });
+
+  it('refuses a document that is deeper than the bound', () => {
     let node: Record<string, unknown> = { type: 'text', text: 'the words' };
     for (let depth = 0; depth < 60; depth += 1) {
       node = { type: 'paragraph', content: [node] };
     }
 
-    expect(adfToText(node)).not.toContain('the words');
+    // The words below the bound would be missing, so the document is not read
+    // at all: a field with missing words is a field that was not read.
+    expect(adfToText(node)).toBeNull();
+  });
+
+  it('reads a document that is as deep as the bound allows', () => {
+    let node: Record<string, unknown> = { type: 'text', text: 'the words' };
+    for (let depth = 0; depth < 45; depth += 1) {
+      node = { type: 'paragraph', content: [node] };
+    }
+
+    expect(adfToText(node)).toContain('the words');
+  });
+
+  it('refuses a document that holds a child it cannot read', () => {
+    // A child that is not a record carries words this client cannot read:
+    // the words of the document would be missing, so the document is not
+    // read at all.
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the words' }] }, 'not a node'],
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a document that holds a child with neither a type nor children', () => {
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the words' }] }, {}],
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a document that holds a text node without words', () => {
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text' }] }],
+      }),
+    ).toBeNull();
+    expect(
+      adfToText({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 42 }] }],
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a document that holds an inline node whose words cannot be read', () => {
+    const withoutWords = (type: string): unknown => ({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type }] }],
+    });
+
+    expect(adfToText(withoutWords('mention'))).toBeNull();
+    expect(adfToText(withoutWords('emoji'))).toBeNull();
+    expect(adfToText(withoutWords('date'))).toBeNull();
+    expect(adfToText(withoutWords('inlineCard'))).toBeNull();
+    expect(adfToText(withoutWords('blockCard'))).toBeNull();
+  });
+
+  it('keeps a line break working', () => {
+    // A hard break is a newline and no words: the document is read whole.
+    const text = adfToText({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'The export ' }, { type: 'hardBreak' }, { type: 'text', text: 'uses the ticket timezone.' }],
+    });
+
+    expect(text).toBe('The export \nuses the ticket timezone.\n');
   });
 });

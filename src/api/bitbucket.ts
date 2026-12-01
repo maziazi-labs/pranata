@@ -47,10 +47,10 @@ const PAGE_SIZE = 100;
 /** How many pages of one list are read before the read is called incomplete. */
 const MAX_PAGES = 20;
 
-/** How many directories of one level of the repository tree are read. */
+/** How many directories of one round of the walk of the tree are read. */
 const MAX_DIRECTORIES = 16;
 
-/** How many levels of the repository tree are read. */
+/** How many rounds the walk of the repository tree is bound to. */
 const MAX_TREE_ROUNDS = 3;
 
 /**
@@ -360,8 +360,8 @@ export async function readPullRequestDiffstat(
       answer = await read(settled.route);
     }
     if (!answer.ok) {
-      // A page that could not be read makes the whole list a part of one,
-      // which is a list nobody may draw a conclusion from.
+      // A page that could not be read fails the diffstat: it is not a list
+      // anybody may draw a conclusion from.
       return { ok: false, failure: answer.failure };
     }
     status = answer.status;
@@ -459,8 +459,8 @@ export async function readPullRequestCommits(
  * Lists the files of the repository at a commit.
  *
  * The platform has no "every file of the repository" endpoint: the source
- * endpoint lists one directory at a time. The tree is therefore walked, one
- * level per round, and the rounds are bounded — a repository bigger than the
+ * endpoint lists one directory at a time. The tree is therefore walked, a
+ * round at a time, and the rounds are bounded — a repository bigger than the
  * bounds is reported as **incomplete**, because a part of the tree is not
  * the tree, and the test-evidence check must not conclude that a test does
  * not exist because the walk stopped before it.
@@ -485,28 +485,46 @@ export async function listRepositoryPaths(
 
   const paths: string[] = [];
   const unreadDirectories: string[] = [];
-  let level: string[][] = [[]];
+  let frontier: string[][] = [[]];
   let complete = true;
   let status: number | null = null;
   const budget: CallBudget = { used: 0 };
+  // The directories the walk has been to: a directory that is named twice —
+  // once by its name and once by a path from the root — is read once, and
+  // its files are listed once.
+  const visited = new Set<string>(['']);
 
-  for (let round = 0; round < MAX_TREE_ROUNDS && level.length > 0; round += 1) {
+  for (let round = 0; round < MAX_TREE_ROUNDS && frontier.length > 0; round += 1) {
     const listed = await Promise.all(
-      level.map((directory) => readDirectory(spellings, segment, directory, budget)),
+      frontier.map((directory) => readDirectory(spellings, segment, directory, budget)),
     );
 
     const next: string[][] = [];
     for (const entry of listed) {
       if (entry.failure !== null) {
-        // A directory that could not be read makes the whole listing a part of
-        // one, which is a listing nobody may draw a conclusion from.
+        // A directory that could not be read fails the listing: it is not a
+        // listing nobody may draw a conclusion from.
         return { ok: false, failure: entry.failure };
       }
       if (!entry.complete) complete = false;
       if (entry.status !== null) status = entry.status;
       for (const file of entry.files) paths.push(file);
-      for (const directory of entry.directories) next.push(directory);
-      for (const directory of entry.unread) unreadDirectories.push(directory);
+      for (const directory of entry.directories) {
+        const path = directory.join('/');
+        if (visited.has(path)) {
+          // The platform named this directory twice: it is read once, and the
+          // listing says that it is a part of the tree — the two namings may
+          // name two different directories, and only one of them was read.
+          // The naming that was not read is named as well: a directory the
+          // walk never reached is a directory the walk never reached.
+          complete = false;
+          nameUnread(unreadDirectories, labelOf(directory));
+          continue;
+        }
+        visited.add(path);
+        next.push(directory);
+      }
+      for (const directory of entry.unread) nameUnread(unreadDirectories, directory);
     }
 
     if (next.length > MAX_DIRECTORIES) {
@@ -514,18 +532,18 @@ export async function listRepositoryPaths(
       // the bounds, and the listing is a part of the tree. None of them was
       // read, and all of them are named.
       complete = false;
-      for (const directory of next) unreadDirectories.push(labelOf(directory));
-      level = [];
+      for (const directory of next) nameUnread(unreadDirectories, labelOf(directory));
+      frontier = [];
       break;
     }
-    level = next;
+    frontier = next;
   }
 
-  if (level.length > 0) {
-    // The walk ran out of rounds: the directories of this level were never
+  if (frontier.length > 0) {
+    // The walk ran out of rounds: the directories of this round were never
     // read, and they are named.
     complete = false;
-    for (const directory of level) unreadDirectories.push(labelOf(directory));
+    for (const directory of frontier) nameUnread(unreadDirectories, labelOf(directory));
   }
 
   if (status === null) {
@@ -546,6 +564,20 @@ export async function listRepositoryPaths(
  */
 function labelOf(segments: readonly string[]): string {
   return segments.length === 0 ? '.' : segments.join('/');
+}
+
+/**
+ * Names a directory that was not read.
+ *
+ * A directory is named once: the same name twice says nothing new, and the
+ * list of the directories the walk never reached is a list of names.
+ *
+ * @param names the names of the directories that were not read
+ * @param name the name of the directory that was not read
+ */
+function nameUnread(names: string[], name: string): void {
+  if (names.includes(name)) return;
+  names.push(name);
 }
 
 /**
@@ -587,7 +619,7 @@ interface DirectoryOutcome {
   /** The directories in it, as the segments of their paths. */
   directories: string[][];
   /**
-   * The directories and the entries of this level that were not read.
+   * The directories and the entries of this round that were not read.
    *
    * A directory that was never reached, a directory whose calls were spent,
    * a directory whose name could not go into a path, a directory whose pages
@@ -792,6 +824,13 @@ async function readDirectory(
  * description, not a pull request that cannot be read: the platform spells
  * it as `null`, and a whole check must not go unknown over an empty field.
  *
+ * A description in any other shape — one the platform carried, or did not
+ * carry at all — is a description this client could not read, and a pull
+ * request that cannot be read is refused: the title, the branches and the
+ * commit are refused the same way, and a caller that is handed an empty
+ * description would read a pull request without one where the truth is that
+ * it could not be read.
+ *
  * A pull request without a **branch** or without its **head commit** is a
  * pull request this client cannot read: the branches and the commit are
  * what the checks are made against, and a pull request that answers with
@@ -818,12 +857,20 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
     return { ok: false, failure: { code: 'unreadable', status } };
   }
 
+  // The description is a text, or it is null: the platform spells a pull
+  // request without one as null, and that is known. Anything else is a
+  // description this client could not read.
+  const description = record?.['description'];
+  if (description !== null && typeof description !== 'string') {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
+
   return {
     ok: true,
     value: {
       id,
       title,
-      description: readString(record?.['description']) ?? '',
+      description: description ?? '',
       sourceBranch,
       destinationBranch,
       headCommit,

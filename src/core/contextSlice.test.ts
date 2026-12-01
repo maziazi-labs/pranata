@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { sliceExternalContext, slicedContextText } from './contextSlice';
+import {
+  TICKET_FIELDS,
+  carriesAcceptanceCriteria,
+  isTicketField,
+  sliceExternalContext,
+  slicedContextText,
+} from './contextSlice';
 import type { ConfluencePagePayload } from './contextSlice';
 import {
   isConfluencePage,
@@ -72,10 +78,194 @@ describe('sliceExternalContext — acceptance criteria', () => {
     expect(slice.acceptanceCriteria).toEqual(['The export writes one file per invoice.']);
   });
 
+  it('strips a checkbox whole', () => {
+    // A checkbox is `- [ ]` or `- [x]`, and the whole of it is markup: what
+    // is left of a checkbox that was cut in half is a bracket, and a bracket
+    // is not a criterion.
+    const slice = sliceExternalContext({
+      jiraIssue: { fields: { acceptanceCriteria: ['- [ ]'] } },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual([]);
+    expect(
+      sliceExternalContext({
+        jiraIssue: { fields: { acceptanceCriteria: ['- [ ] The export writes one file.'] } },
+      }).acceptanceCriteria,
+    ).toEqual(['The export writes one file.']);
+  });
+
+  it('reads no criteria from a value that is a bracket and nothing else', () => {
+    expect(sliceExternalContext({ jiraIssue: { fields: { acceptanceCriteria: [']'] } } }).acceptanceCriteria).toEqual([]);
+    expect(sliceExternalContext({ jiraIssue: { fields: { acceptanceCriteria: '[]' } } }).acceptanceCriteria).toEqual([]);
+  });
+
+  it('reads the criteria from the list when the named field carries none', () => {
+    // The caller names a field that carries nothing: the field of the list
+    // that carries the criteria is read then, so that the slice and the
+    // picker do not disagree about the same payload.
+    const slice = sliceExternalContext(
+      {
+        jiraIssue: {
+          fields: {
+            acceptanceCriteria: [],
+            teamCriteria: ['The export uses the ticket timezone.'],
+          },
+        },
+      },
+      {
+        acceptanceCriteriaField: 'acceptanceCriteria',
+        acceptanceCriteriaFields: ['acceptanceCriteria', 'teamCriteria'],
+      },
+    );
+
+    expect(slice.acceptanceCriteria).toEqual(['The export uses the ticket timezone.']);
+  });
+
+  it('does not read a field of the ticket as the criteria when it falls back', () => {
+    // The list may name a field of the ticket: the fallback refuses it, the
+    // way the picker refuses it.
+    const slice = sliceExternalContext(
+      {
+        jiraIssue: {
+          fields: {
+            summary: 'Export respects the timezone',
+            teamCriteria: ['The export uses the ticket timezone.'],
+          },
+        },
+      },
+      {
+        acceptanceCriteriaField: 'acceptanceCriteria',
+        acceptanceCriteriaFields: ['summary', 'teamCriteria'],
+      },
+    );
+
+    expect(slice.acceptanceCriteria).toEqual(['The export uses the ticket timezone.']);
+  });
+
+  it('reads the criteria from the field of the site when the caller names none', () => {
+    // The boundary asks for the fields of the criteria and carries the one
+    // that has them. A slice that read one field only, and that field is not
+    // the one the boundary carried, would answer that the ticket has no
+    // criteria.
+    const slice = sliceExternalContext({
+      jiraIssue: {
+        fields: {
+          'customfield_10111': ["The export respects the user's timezone."],
+          summary: 'Export respects the timezone',
+        },
+      },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual(["The export respects the user's timezone."]);
+  });
+
   it('degrades to an empty list when the issue carries no criteria', () => {
     expect(sliceExternalContext({ jiraIssue: { fields: { acceptanceCriteria: [] } } }).acceptanceCriteria).toEqual([]);
     expect(sliceExternalContext({ jiraIssue: { fields: {} } }).acceptanceCriteria).toEqual([]);
     expect(sliceExternalContext({}).acceptanceCriteria).toEqual([]);
+  });
+
+  it('does not read a field of the ticket as the criteria', () => {
+    // The title, the description and the labels are the ticket's own fields.
+    // A caller that names one of them as the field of the criteria gets no
+    // criteria — the title is not the acceptance criteria of the ticket.
+    const slice = sliceExternalContext(
+      {
+        jiraIssue: {
+          fields: {
+            summary: 'Export respects the timezone',
+            description: 'The export uses the ticket timezone.',
+            labels: ['export'],
+          },
+        },
+      },
+      { acceptanceCriteriaField: 'summary' },
+    );
+
+    expect(slice.acceptanceCriteria).toEqual([]);
+  });
+
+  it('does not pick a field of the ticket as the criteria', () => {
+    const slice = sliceExternalContext({
+      jiraIssue: {
+        fields: {
+          summary: 'Export respects the timezone',
+          customfield_10111: ['The export uses the ticket timezone.'],
+        },
+      },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual(['The export uses the ticket timezone.']);
+  });
+
+  it('reads the criteria from the field list the caller names', () => {
+    // The caller says where its team keeps the criteria: the slice reads the
+    // first of those fields that carries them, and not a field the boundary
+    // never carried.
+    const slice = sliceExternalContext(
+      {
+        jiraIssue: {
+          fields: {
+            customfield_10111: ['A criterion this field does not hold.'],
+            teamCriteria: ['The export uses the ticket timezone.'],
+          },
+        },
+      },
+      { acceptanceCriteriaFields: ['teamCriteria', 'customfield_10111'] },
+    );
+
+    expect(slice.acceptanceCriteria).toEqual(['The export uses the ticket timezone.']);
+  });
+
+  it('reads no criteria from a field that carries a bullet and nothing else', () => {
+    // The rule both layers use: a field whose lines are all empty once the
+    // bullet is stripped carries no criteria.
+    const slice = sliceExternalContext({
+      jiraIssue: { fields: { customfield_10111: '- ' } },
+    });
+
+    expect(slice.acceptanceCriteria).toEqual([]);
+  });
+});
+
+describe('the fields of a ticket', () => {
+  it('names the title, the description and the labels', () => {
+    expect(TICKET_FIELDS).toEqual(['summary', 'description', 'labels']);
+  });
+
+  it('knows a field of the ticket from another name', () => {
+    expect(isTicketField('summary')).toBe(true);
+    expect(isTicketField('description')).toBe(true);
+    expect(isTicketField('labels')).toBe(true);
+    expect(isTicketField('customfield_10111')).toBe(false);
+  });
+});
+
+describe('carriesAcceptanceCriteria', () => {
+  it('says a value that carries a criterion carries the criteria', () => {
+    expect(carriesAcceptanceCriteria('One criterion')).toBe(true);
+    expect(carriesAcceptanceCriteria(['One criterion'])).toBe(true);
+    expect(carriesAcceptanceCriteria('- One criterion')).toBe(true);
+  });
+
+  it('says a value that carries no criterion carries none', () => {
+    // The bullet is stripped before the question is asked: a field that
+    // holds a bullet and nothing else holds no criterion.
+    expect(carriesAcceptanceCriteria('- ')).toBe(false);
+    expect(carriesAcceptanceCriteria(['  '])).toBe(false);
+    expect(carriesAcceptanceCriteria('')).toBe(false);
+    expect(carriesAcceptanceCriteria([])).toBe(false);
+    expect(carriesAcceptanceCriteria(null)).toBe(false);
+    expect(carriesAcceptanceCriteria(42)).toBe(false);
+  });
+
+  it('says a value that is a checkbox and nothing else carries none', () => {
+    // The checkbox is stripped whole, and what is left of a checkbox that
+    // was cut in half is a bracket: a bracket is not a criterion.
+    expect(carriesAcceptanceCriteria('- [ ]')).toBe(false);
+    expect(carriesAcceptanceCriteria('- [x]')).toBe(false);
+    expect(carriesAcceptanceCriteria(']')).toBe(false);
+    expect(carriesAcceptanceCriteria('[]')).toBe(false);
   });
 });
 

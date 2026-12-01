@@ -13,7 +13,10 @@ export type {
 } from './filterCleanDiff';
 export { auditKey, canonicalJson, contextDigest, diffHash, guideKey } from './diffHash';
 export {
-  DEFAULT_ACCEPTANCE_CRITERIA_FIELD,
+  ACCEPTANCE_CRITERIA_FIELDS,
+  TICKET_FIELDS,
+  carriesAcceptanceCriteria,
+  isTicketField,
   sliceExternalContext,
   slicedContextText,
 } from './contextSlice';
