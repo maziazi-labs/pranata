@@ -924,6 +924,37 @@ describe('the Bitbucket client', () => {
     expect(fake.calls).toHaveLength(3);
   });
 
+  it('says the listing is a part of the tree when a directory is named twice', async () => {
+    // The platform named `src` twice in the same listing. The directory is
+    // read once — the two namings may name two different directories, and
+    // only one of them was read — so the listing says that it is a part of
+    // the tree.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'src', type: 'commit_directory' },
+          { path: 'src', type: 'commit_directory' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/client.ts']);
+    expect(answer.value.complete).toBe(false);
+    // The root and `src` — and nothing twice.
+    expect(fake.calls).toHaveLength(2);
+  });
+
   it('walks a path from the root that reaches deeper than one level', async () => {
     // The platform spelled the directory as a path of three levels: the walk
     // goes on with it, however deep it is.

@@ -43,6 +43,16 @@ export const ACCEPTANCE_CRITERIA_FIELDS = ['customfield_10111', 'acceptanceCrite
 const ISSUE_FIELDS = ['summary', 'description', 'labels'] as const;
 
 /**
+ * The fields of the ticket that this client reads for itself.
+ *
+ * These are the fields the issue itself carries: the title, the description
+ * and the labels. A field of this list is read into the shape the core
+ * declares for it, and a field that cannot be read that way is named — see
+ * `unreadableFields`.
+ */
+const TICKET_FIELDS = new Set<string>(ISSUE_FIELDS);
+
+/**
  * How many criteria fields one read of an issue may ask for.
  *
  * A site that has none of them refuses the request, and every field is then
@@ -88,12 +98,20 @@ export interface JiraIssueRead {
    */
   unreadableCriteriaFields: string[];
   /**
-   * The fields of the ticket that the site did not carry.
+   * The fields of the ticket that this client could not read.
    *
    * The summary, the description and the labels are asked for with the issue,
    * and a site that answers 200 without one of them did not send it: whether
-   * the field is empty is not known. Such a field is named here, so that a
-   * caller does not read a ticket without a title as a ticket that has one.
+   * the field is empty is not known. So is a field the site sent in a shape
+   * this client cannot read — a summary that is not a text, a description
+   * that is neither a text nor a document, labels that are not a list of
+   * texts. Such a field is named here, so that a caller does not read a
+   * ticket without a title as a ticket that has one.
+   *
+   * A field the site sent as **empty** is not named: an empty description is
+   * a ticket with no description, and that is known. A title is not empty —
+   * a ticket always has one — so a summary that is not a text is named even
+   * when the site sent it.
    */
   unreadableFields: string[];
   /**
@@ -177,7 +195,7 @@ export async function readJiraIssue(
         issue: read.issue,
         refusedCriteriaFields: [],
         unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
-        unreadableFields: ISSUE_FIELDS.filter((name) => !Object.hasOwn(bodyFields, name)),
+        unreadableFields: read.unreadableFields,
         siteHost: siteHostOf(first.value),
       },
       status: first.status,
@@ -231,14 +249,13 @@ export async function readJiraIssue(
     return { ok: false, failure: { code: 'unreadable', status: base.status } };
   }
   for (const name of read.unreadableCriteriaFields) unreadable.add(name);
-  const baseFields = readRecord(readRecord(base.value)?.['fields']) ?? {};
   return {
     ok: true,
     value: {
       issue: read.issue,
       refusedCriteriaFields,
       unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
-      unreadableFields: ISSUE_FIELDS.filter((name) => !Object.hasOwn(baseFields, name)),
+      unreadableFields: read.unreadableFields,
       siteHost: siteHostOf(base.value),
     },
     status: base.status,
@@ -292,12 +309,14 @@ async function readIssue(
   );
 }
 
-/** The fields of an issue, and the criteria fields that could not be read. */
+/** The fields of an issue, and the fields that could not be read. */
 interface IssueFieldsRead {
   /** The issue, as the platform spells it. */
   issue: JiraIssuePayload;
   /** The criteria fields that were there but could not be read. */
   unreadableCriteriaFields: string[];
+  /** The fields of the ticket that could not be read. */
+  unreadableFields: string[];
 }
 
 /**
@@ -329,16 +348,69 @@ function readIssueFields(
   // must not be handed the function of the prototype.
   const fields = Object.create(null) as JiraIssueFields;
 
-  const summary = readString(issueFields['summary']);
-  if (summary !== null) fields.summary = summary;
+  // The fields of the ticket itself are read into the shape they are
+  // declared with, and a field this client cannot read that way is named —
+  // see `unreadableFields`.
+  const unreadableFields: string[] = [];
 
-  const description = readTextField(issueFields['description']);
-  if (description !== null) fields.description = description;
+  const summary = readString(issueFields['summary']);
+  if (summary !== null) {
+    fields.summary = summary;
+  } else {
+    // A title is not empty: a site that answered without a title, or with a
+    // title that is not a text, has not told this client what the ticket is
+    // about.
+    unreadableFields.push('summary');
+  }
+
+  if (!Object.hasOwn(issueFields, 'description')) {
+    // The site did not carry the description: whether the ticket has one is
+    // not known.
+    unreadableFields.push('description');
+  } else if (issueFields['description'] === null) {
+    // The site carried an empty description: the ticket has no description,
+    // and that is known.
+    fields.description = null;
+  } else {
+    const description = readTextField(issueFields['description']);
+    if (description === null) {
+      // The site carried a description in a shape this client cannot read.
+      unreadableFields.push('description');
+    } else {
+      fields.description = description;
+    }
+  }
+
+  if (!Object.hasOwn(issueFields, 'labels')) {
+    // The site did not carry the labels: whether the ticket has any is not
+    // known.
+    unreadableFields.push('labels');
+  } else if (issueFields['labels'] === null) {
+    // The site carried no labels: the ticket has none, and that is known.
+    fields['labels'] = [];
+  } else {
+    const labels = readLabels(issueFields['labels']);
+    if (labels === null) {
+      // The site carried the labels in a shape this client cannot read: a
+      // list of anything else is not a list of labels.
+      unreadableFields.push('labels');
+    } else {
+      fields['labels'] = labels;
+    }
+  }
 
   const unreadableCriteriaFields: string[] = [];
   for (const candidate of asked) {
     const value = criteriaValues.get(candidate);
     if (value === undefined || value === null) continue;
+
+    if (TICKET_FIELDS.has(candidate)) {
+      // A field of the ticket that the caller also named as a field of the
+      // criteria: the ticket's own field is the one that is read, and the
+      // criteria of that field are not read as criteria.
+      unreadableCriteriaFields.push(candidate);
+      continue;
+    }
 
     const criteria = readCriteriaValue(value);
     if (criteria === null) {
@@ -354,7 +426,7 @@ function readIssueFields(
     // The fields that were read are not read again: a field that is not a
     // text — a summary that is `null`, say — must not be carried against
     // the type it is declared with.
-    if (name === 'summary' || name === 'description') continue;
+    if (TICKET_FIELDS.has(name)) continue;
     // Every field the caller named is left out, and not only the ones that
     // were asked for: a field beyond the bound of the read is named as one
     // this client could not read, and the answer may not carry it as well.
@@ -369,7 +441,29 @@ function readIssueFields(
   const numericId = readString(record?.['id']);
   if (numericId !== null) payload.id = numericId;
 
-  return { issue: payload, unreadableCriteriaFields };
+  return { issue: payload, unreadableCriteriaFields, unreadableFields };
+}
+
+/**
+ * Reads the labels of a ticket.
+ *
+ * The labels are a list of texts, and a list of anything else is not a list
+ * of labels: a list this client cannot read is not an empty list, and the
+ * labels are then not known.
+ *
+ * @param value the value of the field
+ * @returns the labels, or `null` when they cannot be read
+ */
+function readLabels(value: unknown): string[] | null {
+  const list = readArray(value);
+  if (list === null) return null;
+
+  const labels: string[] = [];
+  for (const entry of list) {
+    if (typeof entry !== 'string') return null;
+    labels.push(entry);
+  }
+  return labels;
 }
 
 /**

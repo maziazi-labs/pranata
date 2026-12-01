@@ -449,6 +449,131 @@ describe('the Jira client', () => {
     expect(answer.value.unreadableFields).toEqual(['description', 'labels']);
   });
 
+  it('names the fields of the ticket that the site carried in a shape it cannot read', async () => {
+    // The site carried all three fields, and none of them is a shape this
+    // client can read: a title that is not a text, a description that is
+    // neither a text nor a document, labels that are not a list of texts. A
+    // field this client cannot read is a field that is not known — the same
+    // answer the criteria path gives.
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 42, description: {}, labels: 'export' },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['summary', 'description', 'labels']);
+    expect(answer.value.issue.fields?.summary).toBeUndefined();
+    expect(answer.value.issue.fields?.description).toBeUndefined();
+    expect(answer.value.issue.fields?.['labels']).toBeUndefined();
+  });
+
+  it('names the labels when the site carried them as something else than a list of texts', async () => {
+    // The labels are a list of texts: a list that carries something else is
+    // not a list of labels, and it is not an empty list either.
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'A ticket', labels: ['export', 7] },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['description', 'labels']);
+    expect(answer.value.issue.fields?.['labels']).toBeUndefined();
+  });
+
+  it('carries the fields of the ticket that the site carried as empty', async () => {
+    // The site carried the description and the labels and both are empty:
+    // the ticket has no description and no labels, and that is known.
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'A ticket', description: null, labels: [] },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual([]);
+    expect(answer.value.issue.fields?.description).toBeNull();
+    expect(answer.value.issue.fields?.['labels']).toEqual([]);
+  });
+
+  it('names the fields of the ticket that the site did not carry, when it refused the criteria', async () => {
+    // The site refused the request that asked for the criteria, and the issue
+    // it answered with carried only the title: the fields it did not carry are
+    // named here too, and not only in the path where the site answered at
+    // once.
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['description', 'labels']);
+  });
+
+  it('reads the ticket field when the caller named it as a field of the criteria', async () => {
+    // The caller named a field of the ticket as a field of the criteria: the
+    // ticket's own field is the one that is read, and the criteria of that
+    // field are not read as criteria — which is said, and not hidden.
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'A ticket', labels: ['export'] },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114', ['summary']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.issue.fields?.summary).toBe('A ticket');
+    expect(answer.value.issue.fields?.['labels']).toEqual(['export']);
+    expect(answer.value.unreadableCriteriaFields).toEqual(['summary']);
+  });
+
+  it('does not let a field of the prototype change the prototype of the world', async () => {
+    // The site sent a field whose name is a name every object carries. The
+    // field is carried under its own name in an object of no prototype, and
+    // the prototype of the world is not changed by it.
+    queue(
+      'jira',
+      200,
+      '{"key":"PROJ-114","fields":{"summary":"A ticket","__proto__":"A criterion"}}',
+    );
+
+    const answer = await readJiraIssue('PROJ-114', ['__proto__']);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(Object.getPrototypeOf(answer.value.issue.fields ?? {})).toBeNull();
+    expect(({} as Record<string, unknown>)['__proto__']).not.toBe('A criterion');
+    expect((Object.prototype as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(answer.value.issue.fields?.['__proto__']).toBe('A criterion');
+  });
+
   it('reads a field the site carried as empty as empty, and not as unknown', async () => {
     // The site carried the field and it was empty: the ticket has no
     // criteria in it, which is not the same as criteria this client cannot

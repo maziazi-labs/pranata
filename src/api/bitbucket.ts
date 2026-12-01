@@ -47,10 +47,10 @@ const PAGE_SIZE = 100;
 /** How many pages of one list are read before the read is called incomplete. */
 const MAX_PAGES = 20;
 
-/** How many directories of one level of the repository tree are read. */
+/** How many directories of one round of the walk of the tree are read. */
 const MAX_DIRECTORIES = 16;
 
-/** How many levels of the repository tree are read. */
+/** How many rounds the walk of the repository tree is bound to. */
 const MAX_TREE_ROUNDS = 3;
 
 /**
@@ -459,8 +459,8 @@ export async function readPullRequestCommits(
  * Lists the files of the repository at a commit.
  *
  * The platform has no "every file of the repository" endpoint: the source
- * endpoint lists one directory at a time. The tree is therefore walked, one
- * level per round, and the rounds are bounded — a repository bigger than the
+ * endpoint lists one directory at a time. The tree is therefore walked, a
+ * round at a time, and the rounds are bounded — a repository bigger than the
  * bounds is reported as **incomplete**, because a part of the tree is not
  * the tree, and the test-evidence check must not conclude that a test does
  * not exist because the walk stopped before it.
@@ -485,7 +485,7 @@ export async function listRepositoryPaths(
 
   const paths: string[] = [];
   const unreadDirectories: string[] = [];
-  let level: string[][] = [[]];
+  let frontier: string[][] = [[]];
   let complete = true;
   let status: number | null = null;
   const budget: CallBudget = { used: 0 };
@@ -494,9 +494,9 @@ export async function listRepositoryPaths(
   // its files are listed once.
   const visited = new Set<string>(['']);
 
-  for (let round = 0; round < MAX_TREE_ROUNDS && level.length > 0; round += 1) {
+  for (let round = 0; round < MAX_TREE_ROUNDS && frontier.length > 0; round += 1) {
     const listed = await Promise.all(
-      level.map((directory) => readDirectory(spellings, segment, directory, budget)),
+      frontier.map((directory) => readDirectory(spellings, segment, directory, budget)),
     );
 
     const next: string[][] = [];
@@ -511,7 +511,13 @@ export async function listRepositoryPaths(
       for (const file of entry.files) paths.push(file);
       for (const directory of entry.directories) {
         const path = directory.join('/');
-        if (visited.has(path)) continue;
+        if (visited.has(path)) {
+          // The platform named this directory twice: it is read once, and the
+          // listing says that it is a part of the tree — the two namings may
+          // name two different directories, and only one of them was read.
+          complete = false;
+          continue;
+        }
         visited.add(path);
         next.push(directory);
       }
@@ -524,17 +530,17 @@ export async function listRepositoryPaths(
       // read, and all of them are named.
       complete = false;
       for (const directory of next) unreadDirectories.push(labelOf(directory));
-      level = [];
+      frontier = [];
       break;
     }
-    level = next;
+    frontier = next;
   }
 
-  if (level.length > 0) {
-    // The walk ran out of rounds: the directories of this level were never
+  if (frontier.length > 0) {
+    // The walk ran out of rounds: the directories of this round were never
     // read, and they are named.
     complete = false;
-    for (const directory of level) unreadDirectories.push(labelOf(directory));
+    for (const directory of frontier) unreadDirectories.push(labelOf(directory));
   }
 
   if (status === null) {
@@ -596,7 +602,7 @@ interface DirectoryOutcome {
   /** The directories in it, as the segments of their paths. */
   directories: string[][];
   /**
-   * The directories and the entries of this level that were not read.
+   * The directories and the entries of this round that were not read.
    *
    * A directory that was never reached, a directory whose calls were spent,
    * a directory whose name could not go into a path, a directory whose pages
