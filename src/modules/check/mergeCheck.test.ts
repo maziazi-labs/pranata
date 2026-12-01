@@ -312,6 +312,8 @@ describe('the merge check', () => {
 
       expect(result.success).toBe(true);
       expect(result.message).toContain('could not tell which pull request');
+      // A payload that names no pull request names no key either.
+      expect(fake.counters.reads).toBe(0);
     }
   });
 

@@ -131,6 +131,23 @@ describe('the merge gate', () => {
     expect(decision.failures).toEqual([]);
   });
 
+  it('holds a merge on the status, not on the findings, whatever the status', () => {
+    // A state that carries findings and a status that does not hold the pull
+    // request is read as it is, whichever status it carries.
+    for (const status of PULL_REQUEST_STATUSES) {
+      const decision = decideMergeGate({
+        kind: 'state',
+        status,
+        failures: ['A finding that is not blocking.'],
+      });
+
+      expect(decision.blocks).toBe(status === 'NEEDS_FIX');
+      expect(decision.outcome).toBe(
+        status === 'NEEDS_FIX' ? 'blocked' : status === 'READY_FOR_LEAD' ? 'cleared' : 'unknown',
+      );
+    }
+  });
+
   it('carries the status it read, whatever the outcome', () => {
     // The status travels with the decision, so that a gate that blocked
     // nothing may still name the state it found.

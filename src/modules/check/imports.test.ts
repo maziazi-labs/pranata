@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,19 +89,22 @@ interface FileLoads {
 /**
  * What a file loads, read by the compiler's own parser.
  *
+ * The parser is asked for every way a module can be loaded and for every
+ * way the network can be called: a plain import, a re-export, the `import =`
+ * form, a dynamic import, a `require` — bare, on a namespace, in brackets —
+ * and a `fetch` however it is written, including one that is only held in a
+ * variable. A name that is computed is refused, and a `require` that is
+ * held rather than called is refused too: the walk cannot know what it
+ * would load.
+ *
  * @param file the file to read
  * @returns the modules it loads and whether it calls the network
  */
 function loadsOf(file: string): FileLoads {
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const names: string[] = [];
   const computed: string[] = [];
+  const requireCallees = new Set<ts.Node>();
   let fetches = false;
 
   /** The name of an argument, when it is one plain name. */
@@ -112,6 +115,28 @@ function loadsOf(file: string): FileLoads {
     return null;
   };
 
+  /** The expression of a call, without the parentheses and the assertions. */
+  const calleeOf = (expression: ts.Expression): ts.Expression => {
+    let current = expression;
+    while (
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression;
+    }
+    return current;
+  };
+
+  /** Whether a name is one the walk knows how to read. */
+  const isNamed = (expression: ts.Expression, name: string): boolean =>
+    (ts.isIdentifier(expression) && expression.text === name) ||
+    (ts.isPropertyAccessExpression(expression) && expression.name.text === name) ||
+    (ts.isElementAccessExpression(expression) &&
+      ts.isStringLiteral(expression.argumentExpression) &&
+      expression.argumentExpression.text === name);
+
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier;
@@ -120,23 +145,52 @@ function loadsOf(file: string): FileLoads {
       }
     }
     if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      const name = nameOf(node.moduleReference.expression);
-      if (name === null) computed.push('an import');
-      else names.push(name);
+      // `import x = require('y')` — the module is named by the reference,
+      // which is either the name itself or a call of `require`.
+      const expression = node.moduleReference.expression;
+      const call = ts.isCallExpression(expression) ? expression : undefined;
+      const callee = call === undefined ? undefined : calleeOf(call.expression);
+      const name =
+        call === undefined
+          ? nameOf(expression)
+          : isNamed(callee ?? expression, 'require')
+            ? nameOf(call.arguments[0])
+            : null;
+      if (name !== null && name.length > 0) {
+        names.push(name);
+      } else {
+        computed.push('an import');
+      }
     }
     if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      const isImport = callee.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(callee) && callee.text === 'require';
-      if (isImport || isRequire) {
+      const callee = calleeOf(node.expression);
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
         const name = nameOf(node.arguments[0]);
         // A name of nothing is not a name: no module has that name.
-        if (name === null || name.length === 0) computed.push(isImport ? 'an import' : 'a require');
+        if (name === null || name.length === 0) computed.push('an import');
         else names.push(name);
-      }
-      if ((ts.isIdentifier(callee) && callee.text === 'fetch') ||
-        (ts.isPropertyAccessExpression(callee) && callee.name.text === 'fetch')) {
+      } else if (isNamed(callee, 'require')) {
+        const name = nameOf(node.arguments[0]);
+        if (name === null || name.length === 0) computed.push('a require');
+        else names.push(name);
+        if (ts.isIdentifier(callee)) requireCallees.add(callee);
+      } else if (isNamed(callee, 'fetch')) {
         fetches = true;
+      }
+    }
+    if (ts.isIdentifier(node)) {
+      if (node.text === 'fetch') {
+        // Any mention of `fetch` is a call the walk cannot rule out: one
+        // that is only held in a variable is still one that can be called.
+        fetches = true;
+      }
+      if (node.text === 'require') {
+        // A `require` that is called is read; a `require` that is only
+        // held is a name the walk cannot follow.
+        const parent = node.parent;
+        const isPropertyName =
+          parent !== undefined && ts.isPropertyAccessExpression(parent) && parent.name === node;
+        if (!isPropertyName && !requireCallees.has(node)) computed.push('a require');
       }
     }
     ts.forEachChild(node, visit);
@@ -153,6 +207,10 @@ function loadsOf(file: string): FileLoads {
  * and the file of a directory. A name written with a `.js` extension names
  * the TypeScript file of the same name, which is what the compiler does.
  *
+ * A candidate that is a **directory** is not a file: `existsSync` says yes
+ * to a directory, and the walk would then read a directory as a file. Only
+ * a regular file may answer.
+ *
  * @param from the file that holds the import
  * @param specifier the name the import holds
  * @returns the file, or `null` when the name resolves to no file
@@ -163,13 +221,16 @@ function resolveRelative(from: string, specifier: string): string | null {
     target,
     `${target}.ts`,
     `${target}.tsx`,
+    `${target}.d.ts`,
     path.join(target, 'index.ts'),
     path.join(target, 'index.tsx'),
   ];
   if (target.endsWith('.js')) {
     candidates.unshift(`${target.slice(0, -'.js'.length)}.ts`);
   }
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+  return (
+    candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null
+  );
 }
 
 /**
@@ -303,6 +364,7 @@ describe('the walk itself', () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'pranata-imports-'));
     const written = Object.entries(files).map(([name, content]) => {
       const file = path.join(directory, name);
+      mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, content, 'utf8');
       return file;
     });
@@ -484,6 +546,120 @@ describe('the walk itself', () => {
       },
       (first) => {
         expect(reachablePackages(first).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('follows a module that is re-exported', () => {
+    withFile('export { thing } from "@forge/sql";\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module that is re-exported with a star', () => {
+    withFile('export * from "@forge/sql";\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module that is imported with the `import =` form', () => {
+    withFile('import client = require("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module that is loaded by a `require` on a namespace', () => {
+    withFile('const client = module.require("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module that is loaded by a `require` in parentheses', () => {
+    withFile('const client = (require)("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('refuses a `require` that is held rather than called', () => {
+    // The walk cannot know what a held `require` would load.
+    withFile('const load = require;\nconst client = load("@forge/sql");\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('sees a network call that is written on the global', () => {
+    withFile('const answer = await globalThis.fetch("https://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('sees a network call that is written in brackets', () => {
+    withFile('const answer = await globalThis["fetch"]("https://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('sees a network call that is held in a variable', () => {
+    // The call is not made here, but the walk cannot rule out that it is
+    // made somewhere else.
+    withFile('const call = fetch;\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('follows a module loaded under a template that holds nothing', () => {
+    withFile('const client = await import(`@forge/sql`);\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('refuses a module loaded with no name at all', () => {
+    withFile('const client = await import();\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('does not see a `require` in a comment or in a string', () => {
+    withFile('// const client = require("@forge/sql");\nconst sentence = "require(x)";\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set());
+    });
+  });
+
+  it('follows a file that imports itself', () => {
+    // A file that imports itself is a circle, and a walk that followed it
+    // would never end.
+    withFiles(
+      {
+        'first.ts': 'import { thing } from "./second";\n',
+        'second.ts': 'import { other } from "./first";\nimport { more } from "@forge/sql";\n',
+      },
+      (first) => {
+        expect(reachablePackages(first).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('follows a file that is named by a directory', () => {
+    // A directory is not a file: the walk reads the file inside it.
+    withFiles(
+      {
+        'first.ts': 'import { thing } from "./folder";\n',
+        'folder/index.ts': 'import { other } from "@forge/sql";\n',
+      },
+      (first) => {
+        expect(reachablePackages(first).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('follows a file that is named by a declaration of types', () => {
+    withFiles(
+      {
+        'first.ts': 'import type { Thing } from "./types";\n',
+        'types.d.ts': 'export type Thing = string;\n',
+      },
+      (first) => {
+        expect(reachablePackages(first).outside).toEqual(new Set());
       },
     );
   });
