@@ -37,7 +37,9 @@ this file is the contract a reviewer needs.
    not a diffstat, and a part of a tree is not a tree: the caller may not
    draw a conclusion from either. An **entry** that cannot be read is
    dropped, and the list says `complete: false` as well: a list that lost an
-   entry is not the whole list.
+   entry is not the whole list. A **page that came back full** and that the
+   platform named no next page for is a page the platform may have cut
+   short, and the list says `complete: false` for that reason too.
 6. **The shape of the answer is this client's business.** The body is read
    with readers that return `null` for what they cannot read, and a value
    that is not the shape the caller needs is refused — the answer is not
@@ -92,12 +94,12 @@ answers a 400, and the fields are then asked for one at a time.
 | `resolveRepository` | `GET /2.0/repositories/{repository}` | The repository with the spelling of its path that answered |
 | `readPullRequest` | `GET /2.0/repositories/{repository}/pullrequests/{id}` | The title, the description, the branches and the head commit |
 | `readPullRequestDiff` | `…/diff` | The raw git diff, as text |
-| `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, and the lines it changed |
+| `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, the lines it changed, and whether the list is whole |
 | `readPullRequestCommits` | `…/commits` | The commits and the first line of each message |
-| `listRepositoryPaths` | `…/src/{commit}/…` | The paths of the files of the repository, and whether the listing saw all of them |
+| `listRepositoryPaths` | `…/src/{commit}/…` | The paths of the files of the repository, whether the listing saw all of them, and which directories it did not read |
 | `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text, and the criteria fields the site refused |
 | `readJiraComments` | `GET /rest/api/3/issue/{key}/comment` | The comments, and whether every page of them was read |
-| `readJiraRemoteLinks` | `GET /rest/api/3/issue/{key}/remotelink` | The links of the ticket that point outside Jira |
+| `readJiraRemoteLinks` | `GET /rest/api/3/issue/{key}/remotelink` | The links of the ticket that point outside Jira, and whether all of them were read |
 | `readConfluencePage` | `GET /wiki/api/v2/pages/{id}?body-format=storage` | The page, its title and its body |
 
 The repository is addressed by its **UUID**, because the pull request event
@@ -123,6 +125,14 @@ spelling **once for all of them**: `resolveRepository()` answers with the
 repository and the spelling that answered, and that repository is what the
 other reads are given. The spelling is then asked for once per event and not
 once per read.
+
+The spelling is carried as **text** — the path of the repository under
+`/2.0/repositories` — and not as a `Route`. A `Route` is an object, and an
+object does not survive a round trip through JSON: a spelling that came back
+as a plain object would be written into the path as `[object Object]`. The
+text is written into the path here, where every segment of it is checked; a
+spelling that cannot be written is not a spelling, and the spellings the
+caller knows by name are used instead.
 
 The diff is read as **text**: the platform answers that endpoint with
 `text/plain`, and `src/core/filterCleanDiff.ts` reads that format. A body
@@ -157,6 +167,10 @@ The fields the site refused are named in the answer
 (`refusedCriteriaFields`), and so are the fields that are **there but that
 this client cannot read** — a checklist, say (`unreadableCriteriaFields`).
 
+The issue and the criteria are asked for **at once**: when the site refuses
+the request, the issue without the criteria and every criteria field are
+read in one batch, because none of them depends on another.
+
 What the caller says follows from the criteria themselves, not from the
 lists: a field that carries the criteria means the criteria are **known**,
 whatever else was refused; no field carries them and one of them was refused
@@ -171,13 +185,31 @@ check is made against is therefore found in the remote links
 (`readJiraRemoteLinks` and `findConfluencePageIdInRemoteLinks`), and the id
 of the page is read out of the address of the link.
 
+Two things about the links are said rather than guessed:
+
+- A link this client cannot read is a link that is **not known to be there**.
+  The read answers `complete: false`, and a caller that got a part of the
+  links may not say that the ticket links to **no page** — the page may be in
+  the link that was not read.
+- The address of a link is only read as a page when it names a page of a
+  **Confluence site of Atlassian**: an address of another site that happens
+  to carry the same shape is not a page of this site, and the check would be
+  made against a page that has nothing to do with the ticket.
+
 The comments of a ticket are read in pages, and the page that was asked for
 does not decide where the reading ends: the platform says where the next
 page begins — by an index or by a cursor, or by the address of the next page
 — how many comments there are in all, and whether the page is the last one. A
 page that is short **and** that the platform says is not the last one does
 not end the reading, and neither does the platform's own count end it while
-the platform says that there is more.
+the platform says that there is more. The count and the length of the page
+both keep the reading going: a platform that says there are more comments
+than were read is not finished, and a page that holds as many comments as one
+page may hold is a page the platform may have cut short.
+
+A comment whose **body** this client cannot read is a comment this client
+cannot read: it is left out, and the list says that it is a part of one. What
+a reader would act on is the text of the comment.
 
 The query of the address the platform names is carried **as it is**: the
 names this client does not know are carried too, because the platform named
@@ -207,12 +239,25 @@ outruns the time of the function is a walk that never answers at all.
 
 The tree is the one listing that reads more than one thing at a time, so it
 is also the one listing that has to say **which** of its directories were
-read. A directory whose page could not be read **fails the listing**, like a
-page of the diffstat fails the diffstat: a tree nobody may draw a conclusion
-from is not a tree that is reported as a part of one. What is *not* a failure
-of the platform — the calls being spent, a name that could not be written
-into a path — leaves the listing a part of one, and the listing carries the
-status of the last answer that came.
+left out: the listing carries them in `unreadDirectories`. A directory the
+walk never reached, a directory whose calls were spent and a directory whose
+name could not go into a path are three different things, and all three are
+named. The root of the repository is written as `.`: it is the only directory
+that has no name of its own.
+
+The envelope of a Bitbucket list names the length of the page (`pagelen`),
+the number of the page (`page`) and the address of the next page (`next`). It
+carries **no count of the whole list**, so a page that came back full and
+that the platform named no next page for is a page the platform may have cut
+short: the list answers `complete: false` for that reason. A list that was
+read whole and whose last page was not full is a whole list.
+
+A directory whose page could not be read **fails the listing**, like a page
+of the diffstat fails the diffstat: a tree nobody may draw a conclusion from
+is not a tree that is reported as a part of one. What is *not* a failure of
+the platform — the calls being spent, a name that could not be written into
+a path — leaves the listing a part of one, and the listing carries the status
+of the last answer that came.
 
 ## What was measured, and what was not
 
@@ -237,6 +282,14 @@ The **uuid paths of a repository** were not measured either: the recon read
 the repository by its slugs. The spellings are tried in turn, and the one
 that answers is used, because a spelling the platform does not know answers
 that there is no such thing.
+
+The **count of a whole list** is not measured either: only one page of each
+list was ever read, so whether the `size` of the envelope is the number of
+entries of the page or the number of entries of the whole list could not be
+told apart. The client therefore does not rely on it: it reads the length of
+the page (`pagelen`), which the recon measured as the platform's own page
+length, and it reports a list as a part of one when a page came back full
+and the platform named no next page.
 
 ## The scopes the reads need
 

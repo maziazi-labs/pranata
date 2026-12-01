@@ -655,10 +655,35 @@ describe('the Jira client', () => {
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
-    expect(answer.value).toHaveLength(2);
-    expect(answer.value[0]?.url).toContain('/pages/98765/');
-    expect(answer.value[0]?.title).toBe('Export design');
+    expect(answer.value.links).toHaveLength(2);
+    expect(answer.value.links[0]?.url).toContain('/pages/98765/');
+    expect(answer.value.links[0]?.title).toBe('Export design');
+    expect(answer.value.complete).toBe(true);
     expect(fake.calls[0]?.url).toBe('/rest/api/3/issue/PROJ-114/remotelink');
+  });
+
+  it('says the links are a part of the list when one of them could not be read', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify([
+        {
+          id: 1,
+          object: {
+            url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export',
+            title: 'Export design',
+          },
+        },
+        { id: 2, object: { title: 'No address at all' } },
+      ]),
+    );
+
+    const answer = await readJiraRemoteLinks('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.links).toHaveLength(1);
+    expect(answer.value.complete).toBe(false);
   });
 
   it('says the links could not be read when the answer is not a list', async () => {
@@ -692,6 +717,26 @@ describe('the Jira client', () => {
     expect(findConfluencePageIdInRemoteLinks([])).toBeNull();
   });
 
+  it('does not read a link to another site as a page of this one', () => {
+    // The shape of a page link is not enough: the link has to name a page of
+    // a Confluence site of Atlassian.
+    expect(
+      findConfluencePageIdInRemoteLinks([
+        { url: 'https://example.com/wiki/spaces/DOC/pages/98765/Export' },
+      ]),
+    ).toBeNull();
+    expect(
+      findConfluencePageIdInRemoteLinks([
+        { url: 'https://site.atlassian.net/pages/98765/Export' },
+      ]),
+    ).toBeNull();
+    expect(
+      findConfluencePageIdInRemoteLinks([
+        { url: 'https://site.atlassian.net/wiki/viewpage.action?pageId=98765' },
+      ]),
+    ).toBe('98765');
+  });
+
   it('says the comments were not all read when the pages run out', async () => {
     for (let page = 0; page < 20; page += 1) {
       const values = Array.from({ length: 100 }, (_, index) => ({
@@ -707,6 +752,98 @@ describe('the Jira client', () => {
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(false);
     expect(answer.value.comments).toHaveLength(2000);
+  });
+
+  it('goes on when the platform says there are more comments than were read', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        total: 3,
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        total: 3,
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    expect(answer.value.complete).toBe(true);
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&startAt=1',
+    );
+  });
+
+  it('goes on when the page came back full and the platform named no next page', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        maxResults: 1,
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        maxResults: 1,
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    expect(answer.value.complete).toBe(true);
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&startAt=1',
+    );
+  });
+
+  it('says a comment whose body cannot be read is missing', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }, { id: '2' }],
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.comments).toHaveLength(1);
+  });
+
+  it('asks for the issue and for the criteria at once, even when the issue fails', async () => {
+    queue('jira', 400, '{"errorMessages":["Field customfield_10111 cannot be set"]}');
+    queue('jira', 500, 'oops');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    // The issue could not be read, and the criteria were asked for all the
+    // same: the reads do not wait for one another.
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+    expect(fake.calls).toHaveLength(4);
   });
 });
 

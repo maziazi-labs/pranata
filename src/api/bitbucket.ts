@@ -83,8 +83,15 @@ export interface RepositoryRef {
    * the spelling once — `resolveRepository()` — and carries it here, so that
    * the other reads do not ask again for a spelling the platform has already
    * refused.
+   *
+   * The spelling is carried as **text** — the path of the repository under
+   * `/2.0/repositories` — and not as a `Route`. A `Route` is an object the
+   * platform's own tooling cannot carry: a spelling that came back from a
+   * round trip through JSON is a plain object, and a plain object written
+   * into a path becomes `[object Object]`. Text survives that trip, and the
+   * path is written from the text here, where it is checked.
    */
-  root?: Route;
+  root?: string;
 }
 
 /** What the platform says about a pull request, as the checks need it. */
@@ -159,12 +166,37 @@ export interface RepositoryListing {
    * it.
    */
   complete: boolean;
+  /**
+   * The directories of the tree that were not read.
+   *
+   * The tree is the one listing that reads more than one thing at a time, so
+   * it is also the one listing that has to say **which** of its directories
+   * were left out. A directory the walk never reached, a directory whose
+   * calls were spent and a directory whose name could not go into a path are
+   * three different things, and all three are named here.
+   */
+  unreadDirectories: string[];
 }
 
 /** How many calls a listing of the tree has spent. */
 interface CallBudget {
   /** The calls that were made. */
   used: number;
+}
+
+/**
+ * One spelling of the path of a repository.
+ *
+ * The spelling is kept as **text** next to the path it makes: the text is
+ * what a caller may carry — through JSON, through a log, through the
+ * storage of this app — and the path is written from the text here, where it
+ * is checked.
+ */
+interface RepositorySpelling {
+  /** The spelling, as text under `/2.0/repositories`. */
+  readonly text: string;
+  /** The path of the repository under that spelling. */
+  readonly route: Route;
 }
 
 /**
@@ -177,9 +209,9 @@ interface CallBudget {
  */
 interface RepositorySpellings {
   /** The spellings, in the order they are tried. */
-  readonly roots: readonly Route[];
+  readonly spellings: readonly RepositorySpelling[];
   /** The spelling that answered, once one has. */
-  root: Route | undefined;
+  settled: RepositorySpelling | undefined;
 }
 
 /**
@@ -197,19 +229,19 @@ interface RepositorySpellings {
 export async function resolveRepository(
   repository: RepositoryRef,
 ): Promise<ApiResult<RepositoryRef>> {
-  const roots = repositoryRoots(repository);
-  if (roots.length === 0) {
+  const spellings = repositorySpellings(repository);
+  if (spellings.length === 0) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
-  const answer = await firstAnswering(roots, (root) =>
+  const answer = await firstAnswering(spellings, (root) =>
     readJson(() => api.asApp().requestBitbucket(route`${root}`), isRecord),
   );
   if (!answer.answer.ok) return answer.answer;
 
   return {
     ok: true,
-    value: { ...repository, root: answer.root },
+    value: { ...repository, root: answer.spelling.text },
     status: answer.answer.status,
   };
 }
@@ -225,13 +257,13 @@ export async function readPullRequest(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<PullRequestSummary>> {
-  const roots = repositoryRoots(repository);
+  const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
-  if (roots.length === 0 || target === null) {
+  if (spellings.length === 0 || target === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
-  const first = await firstAnswering(roots, (root) =>
+  const first = await firstAnswering(spellings, (root) =>
     readJson(
       () => api.asApp().requestBitbucket(route`${root}/pullrequests/${target}`),
       isRecord,
@@ -257,13 +289,13 @@ export async function readPullRequestDiff(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<string>> {
-  const roots = repositoryRoots(repository);
+  const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
-  if (roots.length === 0 || target === null) {
+  if (spellings.length === 0 || target === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
-  const first = await firstAnswering(roots, (root) =>
+  const first = await firstAnswering(spellings, (root) =>
     readText(() => api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/diff`)),
   );
   if (!first.answer.ok) return first.answer;
@@ -296,34 +328,34 @@ export async function readPullRequestDiffstat(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<DiffstatListing>> {
-  const roots = repositoryRoots(repository);
+  const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
-  if (roots.length === 0 || target === null) {
+  if (spellings.length === 0 || target === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
   const files: DiffstatFile[] = [];
   let complete = true;
   let status = 200;
-  let root: Route | undefined;
+  let settled: RepositorySpelling | undefined;
 
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
+  for (let number = 1; number <= MAX_PAGES; number += 1) {
     const read = (candidate: Route): Promise<ApiResult<unknown>> =>
       readJson(
         () =>
           api.asApp().requestBitbucket(
-            route`${candidate}/pullrequests/${target}/diffstat?${pageOf(page)}`,
+            route`${candidate}/pullrequests/${target}/diffstat?${pageOf(number)}`,
           ),
         isPagedList,
       );
 
     let answer: ApiResult<unknown>;
-    if (root === undefined) {
-      const first = await firstAnswering(roots, read);
-      root = first.root;
+    if (settled === undefined) {
+      const first = await firstAnswering(spellings, read);
+      settled = first.spelling;
       answer = first.answer;
     } else {
-      answer = await read(root);
+      answer = await read(settled.route);
     }
     if (!answer.ok) {
       // A page that could not be read makes the whole list a part of one,
@@ -333,7 +365,8 @@ export async function readPullRequestDiffstat(
     status = answer.status;
 
     const envelope = readRecord(answer.value);
-    for (const entry of readArray(envelope?.['values']) ?? []) {
+    const entries = readArray(envelope?.['values']) ?? [];
+    for (const entry of entries) {
       const file = readDiffstatEntry(entry);
       if (file === null) {
         // An entry this client cannot read is a file whose churn is
@@ -344,7 +377,9 @@ export async function readPullRequestDiffstat(
       files.push(file);
     }
 
-    if (!hasNextPage(envelope)) return { ok: true, value: { files, complete }, status };
+    const page = readPage(envelope, entries.length);
+    if (page.full && !page.next) complete = false;
+    if (!page.next) return { ok: true, value: { files, complete }, status };
   }
 
   // The last page that was read still had a page after it: the list was cut
@@ -367,40 +402,41 @@ export async function readPullRequestCommits(
   repository: RepositoryRef,
   prId: number,
 ): Promise<ApiResult<CommitListing>> {
-  const roots = repositoryRoots(repository);
+  const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
-  if (roots.length === 0 || target === null) {
+  if (spellings.length === 0 || target === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
   const commits: CommitSummary[] = [];
   let complete = true;
   let status = 200;
-  let root: Route | undefined;
+  let settled: RepositorySpelling | undefined;
 
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
+  for (let number = 1; number <= MAX_PAGES; number += 1) {
     const read = (candidate: Route): Promise<ApiResult<unknown>> =>
       readJson(
         () =>
           api.asApp().requestBitbucket(
-            route`${candidate}/pullrequests/${target}/commits?${pageOf(page)}`,
+            route`${candidate}/pullrequests/${target}/commits?${pageOf(number)}`,
           ),
         isPagedList,
       );
 
     let answer: ApiResult<unknown>;
-    if (root === undefined) {
-      const first = await firstAnswering(roots, read);
-      root = first.root;
+    if (settled === undefined) {
+      const first = await firstAnswering(spellings, read);
+      settled = first.spelling;
       answer = first.answer;
     } else {
-      answer = await read(root);
+      answer = await read(settled.route);
     }
     if (!answer.ok) return { ok: false, failure: answer.failure };
     status = answer.status;
 
     const envelope = readRecord(answer.value);
-    for (const entry of readArray(envelope?.['values']) ?? []) {
+    const entries = readArray(envelope?.['values']) ?? [];
+    for (const entry of entries) {
       const commit = readCommitEntry(entry);
       if (commit === null) {
         complete = false;
@@ -409,7 +445,9 @@ export async function readPullRequestCommits(
       commits.push(commit);
     }
 
-    if (!hasNextPage(envelope)) return { ok: true, value: { commits, complete }, status };
+    const page = readPage(envelope, entries.length);
+    if (page.full && !page.next) complete = false;
+    if (!page.next) return { ok: true, value: { commits, complete }, status };
   }
 
   return { ok: true, value: { commits, complete: false }, status };
@@ -433,13 +471,18 @@ export async function listRepositoryPaths(
   repository: RepositoryRef,
   ref: string,
 ): Promise<ApiResult<RepositoryListing>> {
-  const spellings: RepositorySpellings = { roots: repositoryRoots(repository), root: undefined };
-  const segment = safeSegment(ref);
-  if (spellings.roots.length === 0 || segment === null) {
+  const spellings: RepositorySpellings = {
+    spellings: repositorySpellings(repository),
+    settled: undefined,
+  };
+  const commit = readString(ref);
+  const segment = commit === null ? null : safeSegment(commit);
+  if (spellings.spellings.length === 0 || segment === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
   const paths: string[] = [];
+  const unreadDirectories: string[] = [];
   let level: string[][] = [[]];
   let complete = true;
   let status: number | null = null;
@@ -461,25 +504,46 @@ export async function listRepositoryPaths(
       if (entry.status !== null) status = entry.status;
       for (const file of entry.files) paths.push(file);
       for (const directory of entry.directories) next.push(directory);
+      for (const directory of entry.unread) unreadDirectories.push(directory);
     }
 
     if (next.length > MAX_DIRECTORIES) {
       // More directories than one round may read: the tree is bigger than
-      // the bounds, and the listing is a part of the tree.
+      // the bounds, and the listing is a part of the tree. None of them was
+      // read, and all of them are named.
       complete = false;
+      for (const directory of next) unreadDirectories.push(labelOf(directory));
       level = [];
       break;
     }
     level = next;
   }
 
-  if (level.length > 0) complete = false;
+  if (level.length > 0) {
+    // The walk ran out of rounds: the directories of this level were never
+    // read, and they are named.
+    complete = false;
+    for (const directory of level) unreadDirectories.push(labelOf(directory));
+  }
 
   if (status === null) {
     // Nothing was ever read: there is no listing to answer with.
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
-  return { ok: true, value: { paths, complete }, status };
+  return { ok: true, value: { paths, complete, unreadDirectories }, status };
+}
+
+/**
+ * The name of a directory of the tree, as it is carried in the answer.
+ *
+ * The root of the repository is written as `.`: it is the only directory that
+ * has no name of its own.
+ *
+ * @param segments the segments of the directory
+ * @returns the name of the directory
+ */
+function labelOf(segments: readonly string[]): string {
+  return segments.length === 0 ? '.' : segments.join('/');
 }
 
 /** What one directory of the repository holds. */
@@ -488,6 +552,14 @@ interface DirectoryOutcome {
   files: string[];
   /** The directories in it, as the segments of their paths. */
   directories: string[][];
+  /**
+   * The directories of this level that were not read.
+   *
+   * A directory that was never reached, a directory whose calls were spent
+   * and a directory whose name could not go into a path are three different
+   * things, and all three are named.
+   */
+  unread: string[];
   /** Whether every page of the directory was read. */
   complete: boolean;
   /** The status of the last answer that was read, when there was one. */
@@ -538,10 +610,11 @@ async function readDirectory(
 ): Promise<DirectoryOutcome> {
   const files: string[] = [];
   const directories: string[][] = [];
+  const unread: string[] = [];
   let complete = true;
   let status: number | null = null;
 
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
+  for (let number = 1; number <= MAX_PAGES; number += 1) {
     const read = async (candidate: Route): Promise<TreeRead> => {
       if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
@@ -560,25 +633,26 @@ async function readDirectory(
       budget.used += 1;
 
       const result = await readJson(
-        () => api.asApp().requestBitbucket(route`${path}?${pageOf(page)}`),
+        () => api.asApp().requestBitbucket(route`${path}?${pageOf(number)}`),
         isPagedList,
       );
       return { kind: 'answer', result };
     };
 
     let outcome: TreeRead;
-    if (spellings.root === undefined) {
-      const first = await firstAnsweringTree(spellings.roots, read);
-      spellings.root = first.root;
+    if (spellings.settled === undefined) {
+      const first = await firstAnsweringTree(spellings.spellings, read);
+      spellings.settled = first.spelling;
       outcome = first.outcome;
     } else {
-      outcome = await read(spellings.root);
+      outcome = await read(spellings.settled.route);
     }
 
     if (outcome.kind === 'spent' || outcome.kind === 'refused') {
       // The calls are spent, or the path could not be written: the directory
       // is a part of one, and the listing says that it is.
-      return { files, directories, complete: false, status, failure: null };
+      unread.push(labelOf(segments));
+      return { files, directories, unread, complete: false, status, failure: null };
     }
     if (!outcome.result.ok) {
       // The platform answered and the answer cannot be read: the listing
@@ -586,6 +660,7 @@ async function readDirectory(
       return {
         files,
         directories,
+        unread,
         complete: false,
         status,
         failure: outcome.result.failure,
@@ -594,7 +669,8 @@ async function readDirectory(
     status = outcome.result.status;
 
     const envelope = readRecord(outcome.result.value);
-    for (const entry of readArray(envelope?.['values']) ?? []) {
+    const entries = readArray(envelope?.['values']) ?? [];
+    for (const entry of entries) {
       const record = readRecord(entry);
       const name = readString(record?.['path']);
       if (name === null) {
@@ -607,6 +683,7 @@ async function readDirectory(
         // not read; the tree is not whole, and the caller has to know that.
         if (!isPathName(name)) {
           complete = false;
+          unread.push([...segments, name].join('/'));
           continue;
         }
         directories.push([...segments, name]);
@@ -621,12 +698,14 @@ async function readDirectory(
       }
     }
 
-    if (!hasNextPage(envelope)) {
-      return { files, directories, complete, status, failure: null };
+    const page = readPage(envelope, entries.length);
+    if (page.full && !page.next) complete = false;
+    if (!page.next) {
+      return { files, directories, unread, complete, status, failure: null };
     }
   }
 
-  return { files, directories, complete: false, status, failure: null };
+  return { files, directories, unread, complete: false, status, failure: null };
 }
 
 /**
@@ -733,15 +812,45 @@ function firstLine(text: string): string {
 }
 
 /**
- * Whether the page that was read is the last one.
+ * What the platform says about the page that was read.
+ *
+ * The envelope of a Bitbucket list names the length of the page
+ * (`pagelen`), the number of the page (`page`) and the address of the next
+ * page (`next`). It carries no count of the whole list: the client cannot
+ * tell a page the platform cut short from the last page of a list it read
+ * whole.
+ *
+ * A page that is **full** — a page that holds as many entries as the page
+ * may hold — and names no next page is therefore a page the platform may
+ * have cut short: the list is reported as a part of one.
+ */
+interface PageAnswer {
+  /** Whether the page was full. */
+  readonly full: boolean;
+  /** Whether the platform names another page. */
+  readonly next: boolean;
+}
+
+/**
+ * Reads what the platform says about the page that was read.
+ *
+ * The length of the page is the one the platform answers with, not the one
+ * that was asked for: the platform may hold a page of its own length, and
+ * only its own length says whether the page it sent was full.
  *
  * @param envelope the page of the answer
- * @returns whether another page follows
+ * @param entries how many entries of the page were read
+ * @returns whether the page was full, and whether another page follows
  */
-function hasNextPage(envelope: Record<string, unknown> | null): boolean {
-  if (envelope === null) return false;
+function readPage(envelope: Record<string, unknown> | null, entries: number): PageAnswer {
+  if (envelope === null) return { full: false, next: false };
+
   const next = readString(envelope['next']);
-  return next !== null && next.length > 0;
+  const length = readNumber(envelope['pagelen']);
+  return {
+    full: length !== null && length > 0 && length === entries,
+    next: next !== null && next.length > 0,
+  };
 }
 
 /**
@@ -775,54 +884,124 @@ function pageOf(page: number): URLSearchParams {
  * that there is no such thing, so the spellings are tried in turn and the
  * one that answers is the one the read goes on with.
  *
+ * A spelling the caller already knows is the only one that is tried: the
+ * caller resolved it, and the other spellings are the ones the platform has
+ * already refused. A spelling that cannot be written into a path is not a
+ * spelling at all, and the spellings the caller knows by name are used
+ * instead.
+ *
  * @param repository the repository to address
- * @returns the paths of the repository
+ * @returns the spellings of the repository
  */
-function repositoryRoots(repository: RepositoryRef): Route[] {
-  // A spelling the caller already knows is the only one that is tried.
-  if (repository.root !== undefined) return [repository.root];
-
-  const roots: Route[] = [];
-
-  const workspace = repository.workspace === undefined ? null : safeSegment(repository.workspace);
-  const slug = repository.slug === undefined ? null : safeSegment(repository.slug);
-  if (workspace !== null && slug !== null) {
-    roots.push(route`/2.0/repositories/${workspace}/${slug}`);
+function repositorySpellings(repository: RepositoryRef): RepositorySpelling[] {
+  const known = readString(repository.root);
+  if (known !== null) {
+    const spelling = spellingOf(known);
+    if (spelling !== null) return [spelling];
   }
 
-  const uuid = safeSegment(unwrapUuid(repository.uuid));
+  const spellings: RepositorySpelling[] = [];
+
+  const workspace = readString(repository.workspace);
+  const slug = readString(repository.slug);
+  if (workspace !== null && slug !== null) {
+    const safeWorkspace = safeSegment(workspace);
+    const safeSlug = safeSegment(slug);
+    if (safeWorkspace !== null && safeSlug !== null) {
+      spellings.push({
+        text: `${safeWorkspace}/${safeSlug}`,
+        route: route`/2.0/repositories/${safeWorkspace}/${safeSlug}`,
+      });
+    }
+  }
+
+  const uuid = uuidOf(repository.uuid);
   if (uuid !== null) {
-    roots.push(route`/2.0/repositories/${uuid}`);
+    spellings.push({ text: uuid, route: route`/2.0/repositories/${uuid}` });
     // The braces of the uuid are written into the path encoded: the path
     // holds them, and a path may not hold them raw.
-    roots.push(route`/2.0/repositories/${encodeURIComponent(`{${uuid}}`)}`);
+    spellings.push({
+      text: `{${uuid}}`,
+      route: route`/2.0/repositories/${encodeURIComponent(`{${uuid}}`)}`,
+    });
   }
 
-  return roots;
+  return spellings;
+}
+
+/**
+ * The uuid of a repository, ready to go into a path.
+ *
+ * The uuid arrives from the event payload, and the payload is not checked
+ * anywhere else: a uuid that is not a text is a repository this client
+ * cannot address, and it is refused here rather than in a call that throws.
+ *
+ * @param uuid the uuid the caller gave
+ * @returns the uuid without its braces, or `null` when it cannot go into a path
+ */
+function uuidOf(uuid: unknown): string | null {
+  const value = readString(uuid);
+  if (value === null) return null;
+  return safeSegment(unwrapUuid(value));
+}
+
+/**
+ * The spelling of a path the caller carries.
+ *
+ * The spelling is text, and it is written into the path here — where every
+ * segment of it is checked. A spelling that cannot be written is not a
+ * spelling: the caller falls back to the spellings it knows by name.
+ *
+ * @param text the spelling, as text under `/2.0/repositories`
+ * @returns the spelling, or `null` when it cannot go into a path
+ */
+function spellingOf(text: string): RepositorySpelling | null {
+  const segments = text.split('/');
+  if (segments.length < 1 || segments.length > 2) return null;
+
+  for (const segment of segments) {
+    if (segment.length === 0 || segment.length > 128) return null;
+    if (segment.startsWith('{') || segment.endsWith('}')) {
+      // The uuid the platform spells with braces.
+      if (!/^\{[A-Za-z0-9._~-]+\}$/.test(segment)) return null;
+      continue;
+    }
+    if (safeSegment(segment) === null) return null;
+  }
+
+  const first = segments[0] as string;
+  if (segments.length === 1) {
+    return { text, route: route`/2.0/repositories/${encodeURIComponent(first)}` };
+  }
+  const second = segments[1] as string;
+  return {
+    text,
+    route: route`/2.0/repositories/${encodeURIComponent(first)}/${encodeURIComponent(second)}`,
+  };
 }
 
 /**
  * Reads through the spellings of the repository's path.
  *
- * @param roots the paths of the repository, in the order they are tried
+ * @param spellings the spellings of the repository, in the order they are tried
  * @param read the read to make, with the path to use
- * @returns the root that answered, and its answer
+ * @returns the spelling that answered, and its answer
  */
 async function firstAnswering<T>(
-  roots: readonly Route[],
+  spellings: readonly RepositorySpelling[],
   read: (root: Route) => Promise<ApiResult<T>>,
-): Promise<{ root: Route; answer: ApiResult<T> }> {
-  const first = roots[0] as Route;
-  let root = first;
-  let answer = await read(root);
+): Promise<{ spelling: RepositorySpelling; answer: ApiResult<T> }> {
+  const first = spellings[0] as RepositorySpelling;
+  let spelling = first;
+  let answer = await read(spelling.route);
 
-  for (let index = 1; index < roots.length; index += 1) {
+  for (let index = 1; index < spellings.length; index += 1) {
     if (answer.ok || answer.failure.code !== 'not_found') break;
-    root = roots[index] as Route;
-    answer = await read(root);
+    spelling = spellings[index] as RepositorySpelling;
+    answer = await read(spelling.route);
   }
 
-  return { root, answer };
+  return { spelling, answer };
 }
 
 /**
@@ -832,26 +1011,26 @@ async function firstAnswering<T>(
  * not an answer — the calls being spent, a path that could not be written —
  * stop the trying: another spelling would answer the same way.
  *
- * @param roots the paths of the repository, in the order they are tried
+ * @param spellings the spellings of the repository, in the order they are tried
  * @param read the read to make, with the path to use
- * @returns the root that was tried last, and what it answered
+ * @returns the spelling that was tried last, and what it answered
  */
 async function firstAnsweringTree(
-  roots: readonly Route[],
+  spellings: readonly RepositorySpelling[],
   read: (root: Route) => Promise<TreeRead>,
-): Promise<{ root: Route; outcome: TreeRead }> {
-  const first = roots[0] as Route;
-  let root = first;
-  let outcome = await read(root);
+): Promise<{ spelling: RepositorySpelling; outcome: TreeRead }> {
+  const first = spellings[0] as RepositorySpelling;
+  let spelling = first;
+  let outcome = await read(spelling.route);
 
-  for (let index = 1; index < roots.length; index += 1) {
+  for (let index = 1; index < spellings.length; index += 1) {
     if (outcome.kind !== 'answer') break;
     if (outcome.result.ok || outcome.result.failure.code !== 'not_found') break;
-    root = roots[index] as Route;
-    outcome = await read(root);
+    spelling = spellings[index] as RepositorySpelling;
+    outcome = await read(spelling.route);
   }
 
-  return { root, outcome };
+  return { spelling, outcome };
 }
 
 /**

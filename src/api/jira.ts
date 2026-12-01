@@ -125,16 +125,16 @@ export async function readJiraIssue(
     return { ok: false, failure: first.failure };
   }
 
-  // The site refused the request. The issue is read without the criteria
-  // first, so that a ticket is a ticket even when the site has no field for
-  // the criteria at all. Each criteria field is then asked for on its own, so
-  // that a field the site does not have does not take the others with it.
-  const base = await readIssue(key, ISSUE_FIELDS);
+  // The site refused the request. The issue is read without the criteria,
+  // and each criteria field is asked for on its own — all of them at once,
+  // because none of them depends on another: a field the site does not have
+  // must not take the other fields with it, and one round trip is one round
+  // trip.
+  const [base, ...probes] = await Promise.all([
+    readIssue(key, ISSUE_FIELDS),
+    ...criteriaFields.map((candidate) => readIssue(key, [candidate])),
+  ]);
   if (!base.ok) return { ok: false, failure: base.failure };
-
-  const probes = await Promise.all(
-    criteriaFields.map((candidate) => readIssue(key, [candidate])),
-  );
 
   const refusedCriteriaFields: string[] = [];
   const criteriaValues: Record<string, unknown> = {};
@@ -342,15 +342,20 @@ export async function readJiraComments(
  * Reads the links of an issue that point outside Jira.
  *
  * A Confluence page is attached to a ticket as a **remote link**, not as an
- * issue link: the issue link is a relation between two tickets. This is the
+ * issue link: an issue link is a relation between two tickets. This is the
  * read that finds the page a ticket is checked against.
  *
+ * A link this client cannot read is a link that is not known to be there:
+ * the answer says that the list is a part of one, and a caller that got a
+ * part of one may not say that the ticket links to no page — the page may
+ * be in the link that was not read.
+ *
  * @param issueKey the key of the issue, such as `PROJ-114`
- * @returns the links, or the reason there is no answer
+ * @returns the links and whether all of them were read, or the reason there is no answer
  */
 export async function readJiraRemoteLinks(
   issueKey: string,
-): Promise<ApiResult<JiraRemoteLink[]>> {
+): Promise<ApiResult<{ links: JiraRemoteLink[]; complete: boolean }>> {
   const key = safeIssueKey(issueKey);
   if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
@@ -361,16 +366,23 @@ export async function readJiraRemoteLinks(
   if (!body.ok) return body;
 
   const links: JiraRemoteLink[] = [];
+  let complete = true;
   for (const entry of readArray(body.value) ?? []) {
     const object = readRecord(readRecord(entry)?.['object']);
     const url = readString(object?.['url']);
-    if (url === null) continue;
+    if (url === null) {
+      // A link that could not be read is a link that is not known to be
+      // there: the list is a part of one.
+      complete = false;
+      continue;
+    }
     const title = readString(object?.['title']);
     links.push({ url, ...(title === null ? {} : { title }) });
   }
 
-  return { ok: true, value: links, status: body.status };
+  return { ok: true, value: { links, complete }, status: body.status };
 }
+
 
 /**
  * Picks the field the acceptance criteria of an issue live in.
@@ -419,17 +431,43 @@ export function findConfluencePageIdInRemoteLinks(
 /**
  * The page id a Confluence link names.
  *
+ * The link has to name a page of a Confluence site: a link to any other
+ * address that happens to carry the same shape is not a page of this site,
+ * and the check would be made against a page that has nothing to do with the
+ * ticket.
+ *
  * @param url the link the issue carries
  * @returns the id of the page, or `null` when the link names no page
  */
 function pageIdOf(url: string): string | null {
+  const address = readAddress(url);
+  if (address === null) return null;
+
+  // A Confluence site of Atlassian, and a page under its wiki.
+  if (!address.hostname.endsWith('.atlassian.net')) return null;
+  if (!address.pathname.includes('/wiki/')) return null;
+
   const match =
-    /\/pages\/(\d+)/.exec(url) ??
-    /\/content\/(\d+)/.exec(url) ??
-    /[?&]pageId=(\d+)/.exec(url);
+    /\/pages\/(\d+)/.exec(address.pathname) ??
+    /\/content\/(\d+)/.exec(address.pathname) ??
+    /[?&]pageId=(\d+)/.exec(address.search);
   if (match === null) return null;
   const id = match[1];
   return id === undefined ? null : id;
+}
+
+/**
+ * The address a link carries.
+ *
+ * @param url the link the issue carries
+ * @returns the address, or `null` when it is not one
+ */
+function readAddress(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -443,6 +481,11 @@ function pageIdOf(url: string): string | null {
  *
  * The platform's word comes first: a page that says there is more is never
  * the last page, however few entries it holds and whatever the count says.
+ *
+ * The count and the page length come next, and they both keep the reading
+ * going: a platform that says there are more comments than were read is not
+ * finished, and a page that holds as many comments as one page may hold is a
+ * page the platform may have cut short.
  *
  * @param envelope the page of the answer
  * @param seen how many entries have been read so far
@@ -469,10 +512,21 @@ function nextPageOf(
   }
 
   const total = readNumber(envelope['total']);
-  if (total !== null && seen >= total) return null;
+  if (total !== null) {
+    // The platform says how many comments there are in all: the reading goes
+    // on until all of them were read.
+    if (seen >= total) return null;
+    return commentQuery(seen);
+  }
 
   const maxResults = readNumber(envelope['maxResults']);
-  if (maxResults !== null && count < maxResults) return null;
+  if (maxResults !== null) {
+    // The platform says how many comments one page may hold: a page that
+    // holds as many is a page the platform may have cut short.
+    if (count < maxResults) return null;
+    return commentQuery(seen);
+  }
+
   if (count < COMMENT_PAGE_SIZE) return null;
   return commentQuery(seen);
 }
@@ -557,6 +611,11 @@ function readCommentValues(body: unknown): unknown[] {
 /**
  * Reads one comment.
  *
+ * A comment whose body this client cannot read is a comment this client
+ * cannot read: it is left out and the list says that it is a part of one.
+ * A comment without a body is such a comment — what a reader would act on is
+ * the text of the comment, and a comment without one says nothing.
+ *
  * @param value the entry of the answer
  * @returns the comment, or `null` when the entry cannot be read
  */
@@ -564,15 +623,16 @@ function readComment(value: unknown): JiraCommentPayload | null {
   const record = readRecord(value);
   if (record === null) return null;
 
-  const comment: JiraCommentPayload = {};
+  const body = readTextField(record['body']);
+  if (body === null) return null;
+
+  const comment: JiraCommentPayload = { body };
   const id = readString(record['id']);
   if (id !== null) comment.id = id;
   const created = readString(record['created']);
   if (created !== null) comment.created = created;
   const updated = readString(record['updated']);
   if (updated !== null) comment.updated = updated;
-  const body = readTextField(record['body']);
-  if (body !== null) comment.body = body;
 
   const author = readRecord(record['author']);
   if (author !== null) {
