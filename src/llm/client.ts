@@ -218,6 +218,25 @@ export interface ToolCallRequest<T> {
 }
 
 /**
+ * The tokens one request costs.
+ *
+ * The cost is everything that goes **into** the call: the system message, the
+ * context and the tool schema. The model's own answer is capped separately,
+ * by `MAX_OUTPUT_TOKENS`, and is not counted here.
+ *
+ * @param prompt the prompt to send
+ * @param tool the tool the model has to fill
+ * @returns the tokens the request costs
+ */
+export function requestCost(prompt: BuiltPrompt, tool: ToolDefinition): number {
+  return (
+    estimateTokens(prompt.system) +
+    estimateTokens(prompt.user) +
+    estimateTokens(JSON.stringify(tool))
+  );
+}
+
+/**
  * Asks the model to fill a tool and reads the answer.
  *
  * The call is made with the tool **forced**: the model is not asked whether it
@@ -230,11 +249,7 @@ export interface ToolCallRequest<T> {
  * @returns the answer, or the reason there is none
  */
 export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcome<T>> {
-  const tokens =
-    estimateTokens(request.prompt.system) +
-    estimateTokens(request.prompt.user) +
-    estimateTokens(JSON.stringify(request.tool));
-  if (tokens > DEFAULT_TOKEN_BUDGET) {
+  if (requestCost(request.prompt, request.tool) > DEFAULT_TOKEN_BUDGET) {
     return {
       kind: 'unknown',
       reason: REASON_OUT_OF_BUDGET,
@@ -446,6 +461,17 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     };
   }
 
+  if (requestCost(request.prompt, AUDIT_TOOL) > DEFAULT_TOKEN_BUDGET) {
+    // The request does not fit into one call. This is decided before
+    // anything else: a request that cannot be sent is refused whatever the
+    // cache and the marker say.
+    return {
+      kind: 'unknown',
+      reason: REASON_OUT_OF_BUDGET,
+      code: 'out_of_budget',
+    };
+  }
+
   if (request.scope.kind !== 'action') {
     // The answer was cut off the last time and the marker of it is still
     // fresh. Asking again would pay for the same cut-off answer again, so
@@ -459,6 +485,9 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
         code: 'cut_off',
       };
     }
+    // A marker that cannot be read is treated as no marker at all: the
+    // marker only saves a call, and the call is worth spending when the
+    // marker is not known to be there.
   }
 
   const outcome = await runTool<PrAudit>({

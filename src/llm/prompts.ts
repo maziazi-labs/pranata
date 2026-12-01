@@ -15,7 +15,7 @@
  */
 
 import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
-import { AUDIT_TOOL } from './schemas';
+import { AUDIT_TOOL, normalizeText } from './schemas';
 import type { GroundingContext } from './schemas';
 
 /**
@@ -72,7 +72,9 @@ export interface AuditPromptInput {
  * @returns the prompt, in the order the sections are sent
  */
 export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
-  const criteria = input.acceptanceCriteria.filter((criterion) => criterion.trim().length > 0);
+  const criteria = input.acceptanceCriteria.filter(
+    (criterion) => normalizeText(criterion).length > 0,
+  );
   return {
     system: auditSystemPrompt(),
     user: [
@@ -84,7 +86,13 @@ export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
       .join('\n\n'),
     allowed: {
       criteria: [...criteria],
-      documents: input.writtenRules.map((rule) => rule.title),
+      // A page without a title is not a page a finding can be named
+      // against, so it is not in the set of what the answer may name. Its
+      // text is still in the prompt: the decision behind it is context the
+      // model reads.
+      documents: input.writtenRules
+        .map((rule) => rule.title)
+        .filter((title) => normalizeText(title).length > 0),
     },
   };
 }
@@ -133,11 +141,14 @@ export function auditUserMessageBudget(): number {
  * @returns the tokens the diff text may use
  */
 export function auditDiffBudget(otherSections: string, diffFrame: string): number {
+  // The two are measured as the message is sent: the other sections, the
+  // separator the prompt puts between the sections, and the frame of the
+  // diff section. Measuring the parts apart rounds twice, and a diff packed
+  // to the last token of the budget then costs one token more than the
+  // budget and is refused.
   return Math.max(
     0,
-    auditUserMessageBudget() -
-      estimateTokens(otherSections) -
-      estimateTokens(diffFrame),
+    auditUserMessageBudget() - estimateTokens(`${otherSections}\n\n${diffFrame}`),
   );
 }
 
@@ -198,7 +209,9 @@ function writtenRulesSection(rules: readonly WrittenRule[]): string | null {
   if (rules.length === 0) {
     return null;
   }
-  const lines = rules.map((rule) => `- ${rule.title}: ${rule.rule}`);
+  const lines = rules.map((rule) =>
+    normalizeText(rule.title).length > 0 ? `- ${rule.title}: ${rule.rule}` : `- ${rule.rule}`,
+  );
   return [
     '### Decisions written down',
     ...fence('decisions', lines.join('\n')),
@@ -241,17 +254,13 @@ function diffSection(
   if (changedFiles.length === 0 && packedDiff.length === 0) {
     return null;
   }
-  const parts: string[] = [
-    '### Changed files',
-    ...fence('changed-files', changedFiles.join('\n')),
-  ];
-  if (packedDiff.length > 0) {
-    parts.push('### Diff', ...fence('diff', packedDiff));
-  }
-  if (packedNote !== null && packedNote.length > 0) {
-    parts.push(`### What is missing from the diff`, ...fence('missing', packedNote));
-  }
-  return parts.join('\n');
+  // The section is the frame with the diff written into the empty line the
+  // frame holds for it. One layout, two uses: the section that is sent and
+  // the frame the budget is measured against cannot drift apart.
+  const pieces = diffFramePieces(changedFiles, packedNote);
+  const marker = pieces.indexOf('<diff>');
+  pieces.splice(marker + 1, 1, ...fence('diff', packedDiff).slice(1, -1));
+  return pieces.join('\n');
 }
 
 /**
@@ -272,6 +281,7 @@ function diffFramePieces(changedFiles: readonly string[], packedNote: string | n
     ...fence('changed-files', changedFiles.join('\n')),
     '### Diff',
     '<diff>',
+    '',
     '</diff>',
   ];
   if (packedNote !== null && packedNote.length > 0) {
@@ -294,6 +304,11 @@ function diffFramePieces(changedFiles: readonly string[], packedNote: string | n
  * @returns the lines of the fenced text
  */
 function fence(tag: string, content: string): string[] {
-  const safe = content.replace(/<\//g, '< /');
+  // The slash of a closing tag is replaced by an underscore, so that a
+  // closing marker inside the text cannot end the fence early. The
+  // replacement is as long as what it replaces: the budget of the diff
+  // counts the text that is sent, and the escaping must not make the text
+  // longer than the room that was measured for it.
+  const safe = content.replace(/<\//g, '<_');
   return [`<${tag}>`, safe, `</${tag}>`];
 }

@@ -94,6 +94,38 @@ describe('the audit prompt', () => {
     expect(withBlank.allowed.criteria).toEqual(['The export writes one file per invoice.']);
     expect(withBlank.user).not.toContain('-   \n');
   });
+
+  it('leaves a criterion that is only a checkbox out, in the prompt and in what it allows', () => {
+    const withCheckbox = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ['The export writes one file per invoice.', '- [ ]'],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    expect(withCheckbox.allowed.criteria).toEqual(['The export writes one file per invoice.']);
+    expect(withCheckbox.user).not.toContain('- [ ]');
+  });
+
+  it('keeps a page without a title out of what the answer may name, and keeps its rule', () => {
+    const withBlankTitle = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [
+        { title: '', rule: 'Currency conversion stays in the service layer.' },
+        { title: 'Payments Architecture', rule: 'One page, one decision.' },
+      ],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    expect(withBlankTitle.allowed.documents).toEqual(['Payments Architecture']);
+    // The rule behind a page without a title is still context the model reads.
+    expect(withBlankTitle.user).toContain('Currency conversion stays in the service layer.');
+  });
 });
 
 describe('the budget of the context', () => {
@@ -110,8 +142,11 @@ describe('the budget of the context', () => {
     const other = '### Decisions written down\n<decisions>\n- Payments Architecture\n</decisions>';
     const frame = auditDiffFrame(['src/export/report.ts'], null);
 
+    // The parts are measured as the message is sent: the other sections,
+    // the separator between them and the frame. Measuring them apart
+    // rounds twice, and the room is then one token short of what fits.
     expect(auditDiffBudget(other, frame)).toBe(
-      auditUserMessageBudget() - estimateTokens(other) - estimateTokens(frame),
+      auditUserMessageBudget() - estimateTokens(`${other}\n\n${frame}`),
     );
   });
 
@@ -131,5 +166,101 @@ describe('the budget of the context', () => {
     });
 
     expect(estimateTokens(built.user)).toBeLessThanOrEqual(auditUserMessageBudget());
+  });
+
+  it('leaves a diff of exactly the budget room inside the budget, whatever the residue', () => {
+    // The room and the message are measured apart in some builds and
+    // together in others; the lengths below are the ones where the two
+    // roundings differ.
+    for (const extra of [0, 1, 2, 3, 4, 5]) {
+      const other = `### Decisions written down\n<decisions>\n- Payments Architecture\n</decisions>${'x'.repeat(extra)}`;
+      const frame = auditDiffFrame(['src/export/report.ts'], null);
+      const room = auditDiffBudget(other, frame);
+      const packed = 'y'.repeat(room * CHAR_PER_TOKEN);
+
+      const built = buildAuditPrompt({
+        issueKey: 'PROJ-114',
+        acceptanceCriteria: [],
+        writtenRules: [],
+        changedFiles: ['src/export/report.ts'],
+        packedDiff: packed,
+        packedNote: null,
+      });
+
+      expect(estimateTokens(built.user)).toBeLessThanOrEqual(auditUserMessageBudget());
+    }
+  });
+
+  it('leaves a diff with a closing marker in it inside the budget of the call', () => {
+    // The marker inside the diff is broken up with a replacement of the
+    // same length, so the escaping costs the text nothing and the diff
+    // that was measured for the room is the diff that is sent.
+    const other = '### Decisions written down\n<decisions>\n- Payments Architecture\n</decisions>';
+    const frame = auditDiffFrame(['src/export/report.ts'], null);
+    const room = auditDiffBudget(other, frame);
+    const characters = room * CHAR_PER_TOKEN;
+    const packed = `${'a'.repeat(Math.floor(characters / 2))}</${'b'.repeat(characters - Math.floor(characters / 2) - 2)}`;
+
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: packed,
+      packedNote: null,
+    });
+
+    expect(estimateTokens(built.user)).toBeLessThanOrEqual(auditUserMessageBudget());
+  });
+
+  it('does not make the diff longer when a closing marker inside it is broken up', () => {
+    const diff = '+const marker = "</diff>";';
+
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: diff,
+      packedNote: null,
+    });
+
+    // The marker inside the diff is broken up with a replacement of the
+    // same length, so the text that is sent is as long as the text that
+    // was measured for the room.
+    expect(built.user).toContain('+const marker = "<_diff>";');
+    expect(built.user).toContain(diff.replace('</', '<_'));
+    expect(built.user.length).toBe(
+      auditDiffFrame(['src/export/report.ts'], null).length + diff.length,
+    );
+  });
+});
+
+describe('the diff section', () => {
+  it('is the frame with the diff written into it', () => {
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    const frame = auditDiffFrame(['src/export/report.ts'], null);
+
+    // The frame is the section without the diff text: the section with an
+    // empty diff is the frame.
+    const empty = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '',
+      packedNote: null,
+    });
+
+    expect(empty.user).toBe(frame);
+    expect(built.user).toContain(frame.split('\n')[0] ?? '');
   });
 });

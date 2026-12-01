@@ -162,7 +162,7 @@ describe('the parser of the audit', () => {
     expect(parsed.value.mixedIntent.couldNotTell).toBe(false);
   });
 
-  it('refuses an answer whose "could not tell" is not a yes or a no', () => {
+  it('leaves a "could not tell" the model wrote alone, whatever it says', () => {
     const parsed = parsePrAudit({
       coveredCriteria: [],
       uncoveredCriteria: [],
@@ -176,9 +176,9 @@ describe('the parser of the audit', () => {
       summary: 'The export writes one file per invoice.',
     });
 
-    expect(parsed.ok).toBe(false);
-    if (parsed.ok) return;
-    expect(parsed.code).toBe('mixed_intent_unreadable');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.mixedIntent.couldNotTell).toBe(false);
   });
 });
 
@@ -512,6 +512,30 @@ describe('the grounding gate', () => {
     expect(grounded.audit.coveredCriteria).toHaveLength(1);
   });
 
+  it('keeps one criterion when the model also listed it as uncovered after it was moved', () => {
+    const audit = auditOf('audit-answer-hallucinated.json');
+    const both: PrAudit = {
+      ...audit,
+      uncoveredCriteria: [
+        ...audit.uncoveredCriteria,
+        { criterion: 'The export writes one file per invoice.', reason: 'It does not.' },
+      ],
+    };
+
+    const grounded = groundAudit(both, ['src/export/timezone.ts'], CONTEXT);
+
+    // The criterion was moved to the uncovered list with the reason of the
+    // move, and the model's own copy of it is dropped: one criterion, one
+    // reason.
+    const mentions = grounded.audit.uncoveredCriteria.filter(
+      (entry) => entry.criterion === 'The export writes one file per invoice.',
+    );
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0]?.reason).toBe(REASON_COVERAGE_UNCONFIRMED);
+    expect(grounded.movedCoverage).toBe(1);
+    expect(grounded.droppedFindings).toBeGreaterThan(0);
+  });
+
   it('says it could not tell when a mixed-intent claim has no file left', () => {
     const audit = auditOf('audit-answer.json');
     const withMixedIntent: PrAudit = {
@@ -566,5 +590,79 @@ describe('the grounding gate', () => {
 
     expect(grounded.audit.coveredCriteria).toHaveLength(1);
     expect(grounded.droppedFindings).toBe(0);
+  });
+
+  it('forgives the checkbox in front of a criterion the model copied', () => {
+    const audit = auditOf('audit-answer.json');
+    const checked: PrAudit = {
+      ...audit,
+      coveredCriteria: [
+        {
+          criterion: '- [x] The export writes one file per invoice.',
+          evidence: audit.coveredCriteria[0]!.evidence,
+          files: ['src/export/report.ts'],
+        },
+      ],
+    };
+
+    const grounded = groundAudit(checked, ['src/export/report.ts'], CONTEXT);
+
+    expect(grounded.audit.coveredCriteria).toHaveLength(1);
+    expect(grounded.droppedFindings).toBe(0);
+  });
+
+  it('takes out a criterion that is only a checkbox, because there is nothing behind it', () => {
+    const audit = auditOf('audit-answer.json');
+    const withCheckbox: GroundingContext = {
+      ...CONTEXT,
+      criteria: [...CONTEXT.criteria, '- [ ]'],
+    };
+    const aboutTheCheckbox: PrAudit = {
+      ...audit,
+      coveredCriteria: [
+        {
+          criterion: '- [ ]',
+          evidence: 'report.ts writes a file.',
+          files: ['src/export/report.ts'],
+        },
+      ],
+    };
+
+    const grounded = groundAudit(
+      aboutTheCheckbox,
+      ['src/export/report.ts'],
+      withCheckbox,
+    );
+
+    expect(grounded.audit.coveredCriteria).toHaveLength(0);
+    expect(grounded.droppedFindings).toBe(1);
+  });
+
+  it('takes out a decision about a page that has no title, because it cannot be named', () => {
+    const audit = auditOf('audit-answer.json');
+    const withUnnamedPage: GroundingContext = {
+      ...CONTEXT,
+      documents: [...CONTEXT.documents, ''],
+    };
+    const aboutTheUnnamedPage: PrAudit = {
+      ...audit,
+      contradictions: [
+        {
+          document: '',
+          rule: 'Nothing is written on Fridays.',
+          reason: 'The diff writes on a Friday.',
+          files: ['src/export/report.ts'],
+        },
+      ],
+    };
+
+    const grounded = groundAudit(
+      aboutTheUnnamedPage,
+      ['src/export/report.ts'],
+      withUnnamedPage,
+    );
+
+    expect(grounded.audit.contradictions).toHaveLength(0);
+    expect(grounded.droppedFindings).toBe(1);
   });
 });

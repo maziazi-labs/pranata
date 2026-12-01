@@ -577,6 +577,58 @@ describe('the reasoning layer', () => {
     expect(fake.chatCalls).toHaveLength(1);
   });
 
+  it('says the answer was cut off on the stronger class as well, and marks it', async () => {
+    fake.response = readFixture('chat-response-truncated.json');
+
+    const outcome = await auditDiff({ ...request(), tier: 'sonnet' });
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_CUT_OFF);
+    expect(outcome.code).toBe('cut_off');
+    expect(fake.setCalls[0]?.key).toBe(cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST));
+  });
+
+  it('holds an event off with a marker a person wrote, and the person is not held off', async () => {
+    fake.response = readFixture('chat-response-truncated.json');
+    await auditDiff({ ...request(), scope: manualScope() });
+
+    expect(fake.store.has(cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST))).toBe(true);
+
+    fake.chatCalls.length = 0;
+    const event = await auditDiff(request());
+
+    expect(event.kind).toBe('unknown');
+    if (event.kind !== 'unknown') return;
+    expect(event.reason).toBe(REASON_CUT_OFF);
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('refuses a request that does not fit before it reads the marker of a cut-off', async () => {
+    fake.store.set(cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: { cutOff: true },
+      writtenAt: Date.now(),
+    });
+    const big = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ['A criterion.'],
+      writtenRules: [],
+      changedFiles: CHANGED_FILES,
+      packedDiff: 'x'.repeat(60_000),
+      packedNote: null,
+    });
+
+    const outcome = await auditDiff({ ...request(), prompt: big });
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    // The request cannot be sent at all, so it is refused whatever the
+    // marker says: the marker saves a call, and this call is not made.
+    expect(outcome.code).toBe('out_of_budget');
+    expect(outcome.reason).toContain('did not fit the model budget');
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
   it('says it could not check this one when the platform sent no answer at all', async () => {
     fake.response = undefined;
 

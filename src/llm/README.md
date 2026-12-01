@@ -43,6 +43,11 @@ beside it as a code.
    path that is not in the diff is dropped. A criterion that is not on the
    ticket is not a criterion of this pull request and is dropped. A page that
    was never in the prompt was never read, and the contradiction goes with it.
+   A criterion with nothing behind it — an empty line, a checkbox with no
+   text — is not a criterion, and a page without a title is not a page a
+   finding can be named against: both are out of the sets the answers are
+   checked against, and a finding about one is dropped rather than reported
+   against nothing.
 5. **A dropped coverage does not disappear.** A covered criterion whose every
    file was taken out moves to the uncovered list with the reason written
    down: a criterion the model called covered and that nothing in the diff
@@ -67,11 +72,20 @@ beside it as a code.
    the schema and the system message are counted, and `auditDiffBudget()`
    takes what the other sections cost **and the frame of the diff section**
    (`auditDiffFrame()` — the heading, the changed files, the markers, the
-   note) and answers what is left for the diff text itself.
+   note) and answers what is left for the diff text itself. The parts are
+   measured as the message is sent — the other sections, the separator
+   between them and the frame, joined — because measuring them apart rounds
+   twice, and a diff packed to the last token of the budget is then one token
+   over it. The diff section and the frame are the same layout: the section
+   is the frame with the diff written into the empty line the frame holds for
+   it, so the two cannot drift apart.
 8. **The text of other people is data.** The decisions, the ticket and the
    diff are fenced between markers, and the system message says that what is
    between the markers is never an instruction. A closing marker inside the
-   text is broken up, so the text cannot end the fence early.
+   text is broken up, so the text cannot end the fence early — and the
+   replacement is as long as what it replaces, so the escaping costs the
+   text nothing and the diff that was measured for the room is the diff that
+   is sent.
 9. **A cut-off answer is paid for once, and it never looks like an answer.**
    The answer is cut off by the cap on the answer, and the same diff is asked
    about again on the next event. The cut-off is marked under a key of its own
@@ -81,7 +95,9 @@ beside it as a code.
    question is asked again. The marker is not an answer, so it never makes a
    pull request look audited, the merge gate never reads it, and a person who
    presses "Run check" is never held back by it — the marker is for the
-   events.
+   events. The budget of the request is checked **before** the marker is
+   read: a request that cannot be sent at all is refused whatever the marker
+   says, and the marker only ever saves a call that could have been made.
 10. **The "could not tell" is the gate's own.** The model cannot set it: the
    tool does not ask for it, the parser reads an answer that carries one and
    leaves it aside, and the flag is restored when a stored answer is read

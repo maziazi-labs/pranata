@@ -421,15 +421,7 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
   const mixed = mixedIntentValue['mixed'];
   const mixedReason = readText(mixedIntentValue['reason']);
   const mixedFiles = readTextArray(mixedIntentValue['files'], { optional: true });
-  const couldNotTell = mixedIntentValue['couldNotTell'];
   if (typeof mixed !== 'boolean' || mixedReason === null || mixedFiles === null) {
-    return {
-      ok: false,
-      code: 'mixed_intent_unreadable',
-      detail: 'the answer about the intent of the diff could not be read',
-    };
-  }
-  if (couldNotTell !== undefined && typeof couldNotTell !== 'boolean') {
     return {
       ok: false,
       code: 'mixed_intent_unreadable',
@@ -470,11 +462,10 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
       mixedIntent: {
         mixed,
         // The flag is the gate's own, not the model's: the tool does not ask
-        // for it, so an answer that carries one is an answer that says it
-        // could not tell — and that is what the gate decides, after it has
-        // checked the files the model named. The value the model wrote is
-        // read for its shape and then left aside; it is restored when a
-        // stored answer is read back, in {@link parseCachedAudit}.
+        // for it, so whatever the model wrote under that name is left aside
+        // — it is neither read nor refused. The flag is restored when a
+        // stored answer is read back, in {@link parseCachedAudit}, and it is
+        // set by the gate, after it has checked the files the model named.
         couldNotTell: false,
         reason: mixedReason,
         files: mixedFiles,
@@ -721,8 +712,17 @@ export function groundAudit(
   context: GroundingContext,
 ): GroundingResult {
   const changed = new Set(changedFiles.map((path) => normalizePath(path)));
-  const criteria = new Set(context.criteria.map((criterion) => normalizeText(criterion)));
-  const documents = new Set(context.documents.map((document) => normalizeText(document)));
+  // A criterion or a page without a text of its own is not one: an empty
+  // line on the ticket and a checkbox with nothing behind it are both
+  // nothing to be covered by, and a page without a title cannot be named
+  // by a finding. Neither is in the set, so a finding about one is dropped
+  // instead of being reported against nothing.
+  const criteria = new Set(
+    context.criteria.map((criterion) => normalizeText(criterion)).filter((text) => text.length > 0),
+  );
+  const documents = new Set(
+    context.documents.map((document) => normalizeText(document)).filter((text) => text.length > 0),
+  );
   const droppedPaths: string[] = [];
 
   const ground = (paths: readonly string[]): string[] => {
@@ -858,15 +858,19 @@ export function groundAudit(
  * has one. The text is still the same text, and a text that is dropped for a
  * space at the end of it is a text that silently disappeared from the report.
  *
+ * The list marker is taken off before the checkbox, so that a criterion
+ * written as a list of checkboxes ("- [ ]") is read as what it is: a
+ * checkbox, and nothing behind it.
+ *
  * @param text the text as it was written
  * @returns the text without its spaces, its case and its punctuation
  */
-function normalizeText(text: string): string {
+export function normalizeText(text: string): string {
   return text
     .trim()
-    .replace(/^\[(?:x|X| )?\]\s*/, '')
     .replace(/^[-*]\s+/, '')
     .replace(/^\d+[.)]\s+/, '')
+    .replace(/^\[(?:x|X| )?\]\s*/, '')
     .replace(/^["“‘']+/, '')
     .replace(/["“”‘’]+$/, '')
     .replace(/\s+/g, ' ')
