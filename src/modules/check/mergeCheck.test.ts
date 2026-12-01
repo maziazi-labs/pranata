@@ -70,7 +70,11 @@ vi.mock('@forge/kvs', () => ({
  * a failure of this code from being a failed check — is reached only when
  * the module itself falls over. The switch is what lets a test reach it.
  */
-const storeModule = vi.hoisted(() => ({ falls: false }));
+const storeModule = vi.hoisted(() => ({
+  falls: false,
+  /** What the fall over throws: an error, a string, or something else. */
+  fallsWith: 'error' as 'error' | 'string' | 'other',
+}));
 
 vi.mock('../../data/kvsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof KvsStore>();
@@ -78,6 +82,12 @@ vi.mock('../../data/kvsStore', async (importOriginal) => {
     ...actual,
     readPrState: async (repoUuid: string, prId: number) => {
       if (storeModule.falls) {
+        if (storeModule.fallsWith === 'string') {
+          throw 'the store fell over in a string';
+        }
+        if (storeModule.fallsWith === 'other') {
+          throw 42;
+        }
         throw new Error('the store fell over in a way nobody planned for');
       }
       return actual.readPrState(repoUuid, prId);
@@ -125,6 +135,7 @@ beforeEach(() => {
   fake.counters.readKeys = [];
   fake.switches.failGet = false;
   storeModule.falls = false;
+  storeModule.fallsWith = 'error';
 });
 
 describe('the merge check', () => {
@@ -208,6 +219,16 @@ describe('the merge check', () => {
     expect(result.message).toContain('A thing to fix.');
   });
 
+  it('shows a finding without the spaces around it', async () => {
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['  A thing to fix.  '] }));
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('A thing to fix.');
+    expect(result.message).not.toContain('  A thing to fix.');
+  });
+
   it('lets a merge through when nothing is stored for the pull request', async () => {
     const result = await mergeCheck(payload(7));
 
@@ -254,6 +275,8 @@ describe('the merge check', () => {
       '',
       ' 7',
       '7.0',
+      '0',
+      '9007199254740992',
       true,
       null,
       undefined,
@@ -267,7 +290,7 @@ describe('the merge check', () => {
   });
 
   it('lets a merge through when the payload names no repository', async () => {
-    for (const uuid of ['{}', '   ']) {
+    for (const uuid of ['{}', '{   }', '{', '}', '   ']) {
       const result = await mergeCheck({
         repository: { uuid },
         pullrequest: { id: 7 },
@@ -337,6 +360,26 @@ describe('the merge check', () => {
     }
   });
 
+  it('lets a merge through when what was thrown is not an error', async () => {
+    // The log says what was thrown, and it must say something even when
+    // what was thrown is a string or a number.
+    for (const fallsWith of ['string', 'other'] as const) {
+      storeModule.falls = true;
+      storeModule.fallsWith = fallsWith;
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        const result = await mergeCheck(payload(7));
+
+        expect(result.success).toBe(true);
+        expect(result.message).toContain('could not read what it remembers');
+        expect(warnings).toHaveBeenCalled();
+      } finally {
+        warnings.mockRestore();
+      }
+    }
+  });
+
   it('answers for a pull request whose number arrived as digits', async () => {
     storeState(7, state({ status: 'NEEDS_FIX' }));
 
@@ -383,6 +426,15 @@ describe('the payload of the merge check', () => {
     });
 
     expect(target?.repoUuid).toBe('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}');
+  });
+
+  it('reads a repository that arrives without braces', () => {
+    const target = targetOf({
+      repository: { uuid: BARE_REPO_UUID },
+      pullrequest: { id: 42 },
+    });
+
+    expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 42 });
   });
 });
 

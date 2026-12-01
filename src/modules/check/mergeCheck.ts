@@ -21,9 +21,9 @@
  * - **The gate is faithful to the status it reads.** A hold stays as long as
  *   the state says it holds: the gate cannot tell that the failure behind it
  *   was fixed, because the pipeline writes a new state only when it decided
- *   something, and the payload of a merge check carries no commit to compare
- *   against. Whether a hold may outlive the failure that caused it is the
- *   pipeline's rule, not the gate's.
+ *   something, and the head commit of the pull request is not known to be in
+ *   the payload of a merge check. Whether a hold may outlive the failure that
+ *   caused it is the pipeline's rule, not the gate's.
  * - **The handler never throws.** Bitbucket treats an exception inside a
  *   check as a *failed* check, so a failure of this code would stop merges
  *   for the wrong reason. Every problem is a message, not an exception.

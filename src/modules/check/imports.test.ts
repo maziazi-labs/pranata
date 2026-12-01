@@ -75,8 +75,9 @@ function reachablePackages(file: string): { forge: Set<string>; outside: Set<str
   const forge = new Set<string>();
   const outside = new Set<string>();
   // Static, bare, dynamic and CommonJS forms alike, with or without a space
-  // before the specifier (`from'@forge/sql'` is an import too).
-  const IMPORT = /(?:\bfrom\s*|\bimport\s*|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g;
+  // before the specifier (`from'@forge/sql'` is an import too), in single
+  // quotes, double quotes or backticks.
+  const IMPORT = /(?:\bfrom\s*|\bimport\s*|\bimport\(\s*|\brequire\(\s*)[`'"]([^`'"]+)[`'"]/g;
 
   const visit = (current: string): void => {
     if (visited.has(current)) return;
@@ -85,6 +86,9 @@ function reachablePackages(file: string): { forge: Set<string>; outside: Set<str
     for (const match of source.matchAll(IMPORT)) {
       const specifier = match[1];
       if (specifier === undefined) continue;
+      // A specifier never holds a space. Prose in a comment does — "from
+      // 'a new diff needs an answer'" is a sentence, not an import.
+      if (/\s/.test(specifier)) continue;
       if (specifier.startsWith('.')) {
         const target = path.resolve(path.dirname(current), specifier);
         const resolved = [`${target}.ts`, `${target}.tsx`, path.join(target, 'index.ts')].find((candidate) =>
@@ -106,33 +110,25 @@ function reachablePackages(file: string): { forge: Set<string>; outside: Set<str
   return { forge, outside, files: [...visited] };
 }
 
-/** The packages that could reach the network on their own. */
-const NETWORK_PACKAGES = new Set([
-  'node:http',
-  'node:https',
-  'node:net',
-  'node:tls',
-  'node:dgram',
-  'node:dns',
-  'undici',
-  'http',
-  'https',
-  'net',
-  'tls',
-]);
+/**
+ * The packages outside the platform that the merge path may reach.
+ *
+ * An **allowlist**, not a denylist: `node:crypto` is the one, because the
+ * store hashes a diff with it. A list of the packages that must not be
+ * there would leave every package nobody thought of — a database driver, a
+ * client of an HTTP library — free to sit behind the handler.
+ */
+const ALLOWED_OUTSIDE = new Set(['node:crypto']);
 
 describe('what the merge gate may import', () => {
   it('lets the merge check reach the key-value store and nothing else', () => {
     expect(reachablePackages(entryOfModule('pranata-merge-check')).forge).toEqual(new Set(['@forge/kvs']));
   });
 
-  it('lets the merge check reach no package that could reach the network', () => {
+  it('lets the merge check reach no package outside the platform but the one', () => {
     const { outside } = reachablePackages(entryOfModule('pranata-merge-check'));
 
-    // `node:crypto` is fine — the store hashes a diff with it. A package
-    // that opens a socket is not: the app has no egress, and the merge path
-    // is the last place that could spend one.
-    expect([...outside].filter((specifier) => NETWORK_PACKAGES.has(specifier))).toEqual([]);
+    expect(outside).toEqual(ALLOWED_OUTSIDE);
   });
 
   it('lets the merge check make no call to the network of its own', () => {
