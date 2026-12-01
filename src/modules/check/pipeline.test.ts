@@ -305,6 +305,32 @@ const ANSWER: LlmOutcome<PrAudit> = {
   },
 };
 
+/**
+ * The answer of a run that flagged a second intent.
+ *
+ * The flag is advisory: it names a file the diff did change, so the finding
+ * is kept, and it never holds the pull request.
+ */
+const ADVISORY_ANSWER: LlmOutcome<PrAudit> = {
+  kind: 'answered',
+  value: {
+    coveredCriteria: [],
+    uncoveredCriteria: [],
+    mixedIntent: {
+      mixed: true,
+      couldNotTell: false,
+      reason: 'The diff changes a fix and a feature — a second intent.',
+      files: ['src/export/report.ts'],
+    },
+    contradictions: [],
+    summary: 'The export writes the timezone.',
+  },
+  model: 'claude-haiku-4-5-20251001',
+  fromCache: false,
+  cached: false,
+  grounding: null,
+};
+
 /** The scope a run from a pull request event is made under. */
 function scope(): WriteScope {
   return eventScope({
@@ -463,6 +489,76 @@ describe('the gate of the check', () => {
 
     expect(result.status).toBe('READY_FOR_LEAD');
     expect(writtenState()?.status).toBe('READY_FOR_LEAD');
+  });
+
+  it('clears a pull request whose only finding is advisory', async () => {
+    // The model flagged a second intent and named a file the diff changed.
+    // The flag is a note for the reviewer: it never holds the pull request,
+    // and it never reaches the state. This is the half of the rule that the
+    // merge gate relies on and cannot hold itself — the gate reads the
+    // status, and the status is what this run writes.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [
+          { path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
+          { path: 'src/export/report.test.ts', status: 'modified', linesAdded: 3, linesRemoved: 0 },
+        ],
+        complete: true,
+      },
+    };
+    clients.tree = {
+      ok: true,
+      value: {
+        paths: ['src/export/report.ts', 'src/export/report.test.ts'],
+        complete: true,
+        unreadDirectories: [],
+      },
+    };
+    reasoning.answer = ADVISORY_ANSWER;
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBe('READY_FOR_LEAD');
+    const state = writtenState();
+    expect(state?.status).toBe('READY_FOR_LEAD');
+    expect(state?.failures).toEqual([]);
+    // The flag is really there, and it really is advisory: the test would
+    // pass on a run that never flagged anything, and it would not hold.
+    const findings = result.verdict.heuristics.flatMap((heuristic) => heuristic.findings);
+    expect(findings.some((finding) => finding.message.includes('second intent'))).toBe(true);
+    expect(findings.every((finding) => finding.blocking === false)).toBe(true);
+  });
+
+  it('writes only the findings that hold the pull request', async () => {
+    // The test that covers the file did not change, and the model flagged a
+    // second intent. The hold is the missing test; the flag is a note, and
+    // the state holds the note's absence — the merge gate reads the state
+    // and blocks on what it says.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: true,
+      },
+    };
+    reasoning.answer = ADVISORY_ANSWER;
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBe('NEEDS_FIX');
+    const state = writtenState();
+    expect(state?.status).toBe('NEEDS_FIX');
+    expect(state?.failures.length).toBeGreaterThan(0);
+    expect(state?.failures.join(' ')).not.toContain('second intent');
   });
 
   it('writes nothing when the audit could not tell', async () => {
