@@ -15,11 +15,13 @@ repository rather than in a plan document.
 |---|---|
 | `onPullRequest.ts` | The trigger handler the platform calls. The guard, the event, the scope. |
 | `pipeline.ts` | The orchestration: what is read, in which order, and what is written. |
+| `mergeCheck.ts` | The merge gate: the payload, the read of the state, the answer. |
 | `audit.ts` | The answer of the model as a contribution to the verdict. |
 | `reasons.ts` | The sentences the module says, and nothing else. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title, its branch or its description. |
 | `../../core/decisionKeywords.ts` | The words a section of the decision page is matched against. |
 | `../../core/filterCleanDiff.ts` | The diff the model reads, the files it holds and what it dropped. |
+| `../../core/mergeGate.ts` | The rules of the gate: what holds a merge, and what only clears it. |
 
 ## The order of the pipeline
 
@@ -166,6 +168,53 @@ new here — they are the rules of the core (`src/core/checkVerdict.ts`):
   that would say what it already says, so a check that found nothing new
   costs nothing. The result of the check says whether the store wrote.
 
+## The merge gate
+
+The gate is the enforcement surface: the one place where the app may stop a
+merge. It is therefore the smallest piece of code in the product, and it is
+**separate** from the pipeline above: the pipeline writes the state, and the
+gate reads it.
+
+```
+the merge check payload        the repository, the pull request, the trigger
+        │
+        ▼
+readPrState()                  one key of the store: pr:{repo}:{pr}:state
+        │
+        ▼
+decideMergeGate()              the rules of the core: NEEDS_FIX blocks, and only that
+        │
+        ▼
+{ success, message }           the platform reads it and shows the sentence
+```
+
+**It reads the store and nothing else.** No model, no API, no database: a
+merge check runs on the merge path, where the answer has to come back in a
+moment and has to be the same every time. The gate does not re-run the
+check, so it cannot decide anything the pipeline has not already decided.
+
+**Only a deterministic failure blocks.** The pipeline writes `NEEDS_FIX` when
+a deterministic check failed with a blocking finding, and the gate blocks on
+that status and on nothing else. An advisory finding — one the audit or the
+mixed-intent heuristic produced — never reaches the status, so it never
+reaches the gate: the pull request is cleared and the merge goes through.
+
+**A check that could not answer never blocks.** A state that is missing,
+unreadable or out of reach is `unknown`: the gate says that it could not
+tell, and the merge goes through. It is not a clearance either — only
+`READY_FOR_LEAD` says that the check passed.
+
+**The handler never throws.** Bitbucket treats an exception inside a check
+as a *failed* check, so a failure of this code would stop merges for the
+wrong reason. Every problem is a message.
+
+What the gate does **not** know is written down rather than guessed at: the
+payload does not carry the head commit of the pull request, so the gate
+cannot tell whether the state it read was reached at the commit that is
+about to be merged. The check runs on every push, and the state it writes
+carries the commit it was decided at — but the gate does not compare the
+two, because it may not call the platform to learn the commit.
+
 ## What the audit is asked about
 
 The model is asked about a pull request that this app **knows**: the list of
@@ -293,6 +342,19 @@ and are not repeated here; the module uses the ones the layer hands it.
 | The answer of an earlier check was no longer in the cache | "Couldn't check this one — the answer of an earlier check was no longer in the cache, so nothing was sent to the model." |
 | The pull request has no changed file to check | "Couldn't check this one — this pull request has no changed files to check, so nothing was sent." (from `src/llm/reasons.ts`) |
 
+And the sentences the **merge gate** says:
+
+| When | What the user reads |
+|---|---|
+| The check is holding the pull request | "Blocked by Pranata: Check is holding — 2 things to fix first." followed by the findings that hold it |
+| The check answered and found nothing to fix | "Cleared for review — Pranata's check found nothing to fix." |
+| The payload names no pull request | "Couldn't check this one — the merge check could not tell which pull request it is about. Not blocking." |
+| Nothing is stored for the pull request | "Couldn't check this one — Pranata has not checked this pull request yet. Not blocking." |
+| The state could not be read | "Couldn't check this one — the app could not read what it remembers about this pull request. Not blocking." |
+| The lead sent the pull request back | "Your lead sent this back with a fix plan. Not blocking." |
+| The pull request is behind `main` | "This pull request is behind `main` — rebase before you continue. Not blocking." |
+| The pull request was merged already | "Merged. Ownership recorded. Not blocking." |
+
 The sentences of a **finding** — the ones the model wrote, or the ones the
 grounding gate wrote — are not written here either: the shape that names the
 thing a finding is about lives in `reasons.ts` as well.
@@ -343,6 +405,8 @@ over in a way it did not plan for is said out loud in the log as well.
 | `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; an event that carries no number, or a number that is not the number of a pull request, is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing; a store that refuses a write does not make the handler throw, and the claim it took is released. |
 | `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The files: a file the filter dropped is not named to the model, a pull request that only touches a lockfile has no changed file to check, the file the packer writes is the file the filter resolved, and a file the platform spells differently is not among the files a finding may be about. The history: a history that could not be read is said out loud, and the answer stands — and it is said out loud even when the audit already carries a degradation. The budget: the prompt fits the call. The writes: the state is written on a transition only, the index is written even when the pull request could not be read, and a store that refuses a write is reported and writes no state. The claim: a run that took it releases it, a run that fell over releases it too, a run that answered from the cache leaves the claim of another run alone, a cached answer that cannot be read is not an answer that is already there, the claim and the read of the cache use one clock, and a run that holds no claim asks the model nothing. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
+| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a cleared pull request merges, an advisory finding does not block, a state that is missing, unreadable or out of reach does not block, a payload that names no pull request does not block, the path writes nothing, the repository is unwrapped once, and the merge path imports no model, no API and no database. |
+| `../../core/mergeGate.test.ts` | The rules of the gate: one status holds a merge, one status clears it, and everything else is `unknown` — which holds nothing and is not a clearance. |
 
 The clients are stood in for in these tests and used for real in their own;
 the store and the reasoning layer are used as they are, because the cache,

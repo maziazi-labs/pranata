@@ -101,6 +101,74 @@ export const REASON_ANSWER_NOT_CACHED =
   "Couldn't check this one — the answer of an earlier check was no longer in the cache, so nothing was sent to the model.";
 
 /**
+ * The merge gate holds the merge.
+ *
+ * The merge check is the one surface that may stop a merge, so the sentence
+ * it says when it does is the one the naming document fixes: "Blocked by
+ * Pranata: Check is holding".
+ */
+export const REASON_MERGE_BLOCKED = 'Blocked by Pranata: Check is holding';
+
+/** The merge gate lets the merge through, because the check found nothing to fix. */
+export const REASON_MERGE_CLEARED =
+  "Cleared for review — Pranata's check found nothing to fix.";
+
+/**
+ * The merge check could not tell which pull request it is about.
+ *
+ * The payload is read defensively, because an exception inside a check is a
+ * failed check, and a failed check is a merge that stops for the wrong
+ * reason.
+ */
+export const REASON_MERGE_PAYLOAD_UNREADABLE =
+  "Couldn't check this one — the merge check could not tell which pull request it is about.";
+
+/**
+ * The app has nothing to say about this pull request.
+ *
+ * No state is stored for it: the check has not run for it yet, or it ran and
+ * decided nothing, and nothing was written. It is not a clearance and it is
+ * not a hold.
+ */
+export const REASON_MERGE_NOT_CHECKED =
+  "Couldn't check this one — Pranata has not checked this pull request yet.";
+
+/**
+ * The state of the pull request could not be read.
+ *
+ * The store could not be reached, or what it holds is not the shape the app
+ * writes. A gate that cannot read the state must not look like a gate that
+ * found nothing to block.
+ */
+export const REASON_MERGE_STATE_UNREADABLE =
+  "Couldn't check this one — the app could not read what it remembers about this pull request.";
+
+/**
+ * The lead sent the pull request back with a fix plan.
+ *
+ * The status is not a hold of the check, so the merge gate does not block on
+ * it — but the gate says what the state is, because a person reading the
+ * merge check is about to merge this pull request.
+ */
+export const REASON_MERGE_SENT_BACK = 'Your lead sent this back with a fix plan.';
+
+/** The pull request is behind `main`. */
+export const REASON_MERGE_BEHIND_MAIN =
+  'This pull request is behind `main` — rebase before you continue.';
+
+/** The pull request was merged already. */
+export const REASON_MERGE_ALREADY_MERGED = 'Merged. Ownership recorded.';
+
+/**
+ * The merge check does not hold the merge.
+ *
+ * It is said at the end of every sentence the merge check says when it does
+ * not block, so that a person reading it knows that the merge is going
+ * through.
+ */
+export const REASON_MERGE_NOT_BLOCKING = 'Not blocking.';
+
+/**
  * A sentence that names the thing it is about.
  *
  * The model usually names the criterion or the page in its own words, and the

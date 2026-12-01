@@ -127,6 +127,8 @@ export type {
   RiskRankOptions,
 } from './riskRank';
 export { comparePaths, normalizePath } from './pathOrder';
+export { decideMergeGate } from './mergeGate';
+export type { MergeGateDecision, MergeGateOutcome, MergeGateRead } from './mergeGate';
 export { DEFAULT_TOKEN_BUDGET, packContext } from './contextPacker';
 export type {
   ContextPackerInput,

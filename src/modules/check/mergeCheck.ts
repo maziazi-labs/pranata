@@ -1,0 +1,251 @@
+/**
+ * The merge gate of Pranata.
+ *
+ * This is the enforcement surface: the one place where the app may stop a
+ * merge. It is therefore the smallest piece of code in the product — it
+ * reads **one** key of the key-value store and it reads nothing else.
+ *
+ * - **No model, no API, no database.** A merge check runs on the merge path,
+ *   where the work is a correctness concern: it has to answer in a moment
+ *   and it has to answer the same way every time. So it reads the state the
+ *   Check pipeline wrote and it decides from that state alone.
+ * - **Only a deterministic failure blocks.** The pipeline writes
+ *   `NEEDS_FIX` when a deterministic check failed with a blocking finding,
+ *   and the gate blocks on that status and on nothing else. Advisory
+ *   findings — the ones the audit and the mixed-intent heuristic produce —
+ *   are notes for the reviewer and never reach the status.
+ * - **A check that could not answer never blocks.** A state that is missing,
+ *   unreadable or out of reach is `unknown`: the gate says that it could not
+ *   tell and lets the merge through (R9). It is not a clearance either —
+ *   only `READY_FOR_LEAD` says that the check passed.
+ * - **The handler never throws.** Bitbucket treats an exception inside a
+ *   check as a *failed* check, so a failure of this code would stop merges
+ *   for the wrong reason. Every problem is a message, not an exception.
+ */
+
+import { decideMergeGate } from '../../core/mergeGate';
+import type { MergeGateDecision, MergeGateRead } from '../../core/mergeGate';
+import { unwrapUuid } from '../../core/uuid';
+import { readPrState } from '../../data/kvsStore';
+import type { PrStateRead } from '../../data/kvsStore';
+import {
+  REASON_MERGE_ALREADY_MERGED,
+  REASON_MERGE_BEHIND_MAIN,
+  REASON_MERGE_BLOCKED,
+  REASON_MERGE_CLEARED,
+  REASON_MERGE_NOT_BLOCKING,
+  REASON_MERGE_NOT_CHECKED,
+  REASON_MERGE_PAYLOAD_UNREADABLE,
+  REASON_MERGE_SENT_BACK,
+  REASON_MERGE_STATE_UNREADABLE,
+} from './reasons';
+
+/**
+ * What the merge check answers.
+ *
+ * The platform reads `success` and shows `message`: `success: false` blocks
+ * the merge, and the message is what the person reads about it.
+ */
+export interface MergeCheckResult {
+  /** Whether the merge may go through. */
+  success: boolean;
+  /** The sentence the person reads. */
+  message: string;
+}
+
+/**
+ * The pull request the merge check is about.
+ *
+ * The repository UUID is **unwrapped** — the braces are taken off once, at
+ * the boundary, because the store rejects the braced form.
+ */
+export interface MergeCheckTarget {
+  /** The UUID of the repository the pull request belongs to, unwrapped. */
+  repoUuid: string;
+  /** The number of the pull request. */
+  prId: number;
+}
+
+/**
+ * Runs the merge check of one pull request.
+ *
+ * The handler answers for every payload it is given. A payload it cannot
+ * read is not an error: the merge goes through and the message says that
+ * the check could not tell which pull request it was about.
+ *
+ * @param event the payload the platform delivered
+ * @returns whether the merge may go through, and what a person reads
+ */
+export async function mergeCheck(event: unknown): Promise<MergeCheckResult> {
+  try {
+    const target = targetOf(event);
+    if (target === null) {
+      return {
+        success: true,
+        message: `${REASON_MERGE_PAYLOAD_UNREADABLE} ${REASON_MERGE_NOT_BLOCKING}`,
+      };
+    }
+
+    const read = await readPrState(target.repoUuid, target.prId);
+    const gateRead = toGateRead(read);
+    const decision = decideMergeGate(gateRead);
+    return { success: !decision.blocks, message: messageOf(gateRead, decision) };
+  } catch (error) {
+    // The check fell over in a way it did not plan for. A failed check is a
+    // merge that stops for the wrong reason, so the gate holds nothing and
+    // says that it could not tell.
+    console.warn(`pranata: the merge check fell over: ${messageOfError(error)}`);
+    return {
+      success: true,
+      message: `${REASON_MERGE_STATE_UNREADABLE} ${REASON_MERGE_NOT_BLOCKING}`,
+    };
+  }
+}
+
+/**
+ * The pull request the payload is about.
+ *
+ * The payload of a merge check carries the workspace, the repository, the
+ * pull request and the trigger. Only the repository and the pull request
+ * are read here, and both are read defensively: the number may arrive as a
+ * number or as the digits of a number, and anything else is not a pull
+ * request this app can read.
+ *
+ * @param event the payload the platform delivered
+ * @returns the pull request the check is about, or `null` when the payload does not name one
+ */
+export function targetOf(event: unknown): MergeCheckTarget | null {
+  if (typeof event !== 'object' || event === null) {
+    return null;
+  }
+  const candidate = event as { repository?: unknown; pullrequest?: unknown };
+  const repository = candidate.repository;
+  const pullrequest = candidate.pullrequest;
+  if (typeof repository !== 'object' || repository === null) {
+    return null;
+  }
+  if (typeof pullrequest !== 'object' || pullrequest === null) {
+    return null;
+  }
+
+  const uuid = (repository as { uuid?: unknown }).uuid;
+  if (typeof uuid !== 'string' || uuid.length === 0) {
+    return null;
+  }
+
+  const prId = numberOf((pullrequest as { id?: unknown }).id);
+  if (prId === null) {
+    return null;
+  }
+
+  return { repoUuid: unwrapUuid(uuid), prId };
+}
+
+/**
+ * The number of a pull request, from a number or from the digits of one.
+ *
+ * A pull request number is a positive number that fits in a JavaScript
+ * number. A zero, a negative one, a fractional one, one that does not fit
+ * and anything that is not a number at all is not a pull request this app
+ * can read.
+ *
+ * @param value the number the payload carried
+ * @returns the number, or `null` when the value is not one
+ */
+function numberOf(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * What the gate read, in the shape the rules take.
+ *
+ * The read of the store says what happened, and every kind of it is carried
+ * over as it is: a state that could not be read is not a state that says
+ * nothing to block.
+ *
+ * @param read what the store answered
+ * @returns the read, in the shape of the gate
+ */
+function toGateRead(read: PrStateRead): MergeGateRead {
+  if (read.kind === 'found') {
+    return {
+      kind: 'state',
+      status: read.state.status,
+      failures: read.state.failures,
+    };
+  }
+  return { kind: read.kind };
+}
+
+/**
+ * The sentence the merge check says.
+ *
+ * A gate that blocks says what is holding the pull request and names the
+ * things to fix. A gate that clears says so. A gate that does not know says
+ * what it could not read, and says that it is not blocking — a person
+ * reading it has to be able to tell the difference between "the check found
+ * nothing" and "the check could not tell".
+ *
+ * @param read what the gate read
+ * @param decision what the gate concluded
+ * @returns the sentence the person reads
+ */
+function messageOf(read: MergeGateRead, decision: MergeGateDecision): string {
+  if (decision.outcome === 'blocked') {
+    const count = decision.failures.length;
+    const things = count === 1 ? '1 thing to fix first' : `${count} things to fix first`;
+    const lines = decision.failures.map((failure) => failure.trim()).filter((line) => line !== '');
+    return [`${REASON_MERGE_BLOCKED} — ${things}.`, ...lines].join('\n');
+  }
+  if (decision.outcome === 'cleared') {
+    return REASON_MERGE_CLEARED;
+  }
+  return `${reasonOfUnknown(read)} ${REASON_MERGE_NOT_BLOCKING}`;
+}
+
+/**
+ * The sentence that says why the gate does not know.
+ *
+ * @param read what the gate read
+ * @returns the sentence a person reads
+ */
+function reasonOfUnknown(read: MergeGateRead): string {
+  if (read.kind === 'missing') {
+    return REASON_MERGE_NOT_CHECKED;
+  }
+  if (read.kind === 'state') {
+    // The state is there and it is not one that clears or holds the pull
+    // request: the gate says what the state is, in the words the naming
+    // document uses for it.
+    if (read.status === 'RETURNED_FOR_FIX') {
+      return REASON_MERGE_SENT_BACK;
+    }
+    if (read.status === 'OUTDATED_WITH_MAIN') {
+      return REASON_MERGE_BEHIND_MAIN;
+    }
+    if (read.status === 'MERGED') {
+      return REASON_MERGE_ALREADY_MERGED;
+    }
+    return REASON_MERGE_NOT_CHECKED;
+  }
+  return REASON_MERGE_STATE_UNREADABLE;
+}
+
+/**
+ * The message of what was thrown.
+ *
+ * @param error what the platform threw
+ * @returns the message, or a short line when there is none
+ */
+function messageOfError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return 'the failure was not a message';
+}

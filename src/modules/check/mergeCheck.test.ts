@@ -1,0 +1,282 @@
+import { readFileSync } from 'node:fs';
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { mergeCheck, targetOf } from './mergeCheck';
+import { prStateKey } from '../../data/kvsStore';
+import type { PrState } from '../../data/kvsStore';
+
+/**
+ * The merge gate.
+ *
+ * The gate is the one surface that may stop a merge, so the tests are about
+ * **when it stops one**: on a deterministic failure and on nothing else.
+ * The store is stood in for at the platform's boundary, and the real
+ * `readPrState` is used on top of it, so the path from the payload to the
+ * answer is the path the app takes.
+ */
+
+/**
+ * A stand-in for `@forge/kvs`.
+ *
+ * The store is a map. The counters say how often the app read, wrote and
+ * deleted, so a test can prove that the merge path writes nothing: the gate
+ * reads the state and it does not touch it.
+ */
+const fake = vi.hoisted(() => {
+  const store = new Map<string, unknown>();
+  const counters = { reads: 0, writes: 0, deletes: 0, readKeys: [] as string[] };
+  const switches = { failGet: false };
+
+  const kvs = {
+    async get<T>(key: string): Promise<T | undefined> {
+      counters.reads += 1;
+      counters.readKeys.push(key);
+      if (switches.failGet) {
+        throw new Error('the store cannot be reached');
+      }
+      return store.get(key) as T | undefined;
+    },
+    async set<T>(key: string, value: T): Promise<void> {
+      counters.writes += 1;
+      store.set(key, value);
+    },
+    async delete(key: string): Promise<void> {
+      counters.deletes += 1;
+      store.delete(key);
+    },
+    query(): never {
+      throw new Error('the query API is not available on this install');
+    },
+  };
+
+  return { store, counters, switches, kvs };
+});
+
+vi.mock('@forge/kvs', () => ({
+  kvs: fake.kvs,
+  WhereConditions: {
+    beginsWith: (value: string) => ({ condition: 'beginsWith', values: [value] }),
+  },
+}));
+
+/** The repository of the pull request, as the platform spells it. */
+const REPO_UUID = '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}';
+
+/** The repository, as the store spells it. */
+const BARE_REPO_UUID = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
+
+/** The payload the platform delivers to a merge check. */
+function payload(prId: unknown): unknown {
+  return {
+    workspace: { uuid: '{11111111-2222-4333-8444-555555555555}' },
+    repository: { uuid: REPO_UUID },
+    pullrequest: { id: prId },
+    trigger: { type: 'on-code-pushed' },
+  };
+}
+
+/** A state of a pull request. */
+function state(overrides: Partial<PrState> = {}): PrState {
+  return {
+    status: 'READY_FOR_LEAD',
+    commitSha: 'abc123',
+    decidedAt: '2026-12-01T00:00:00.000Z',
+    failures: [],
+    ...overrides,
+  };
+}
+
+/** The state of a pull request, as the store holds it. */
+function storeState(prId: number, value: PrState): void {
+  fake.store.set(prStateKey(BARE_REPO_UUID, prId), value);
+}
+
+beforeEach(() => {
+  fake.store.clear();
+  fake.counters.reads = 0;
+  fake.counters.writes = 0;
+  fake.counters.deletes = 0;
+  fake.counters.readKeys = [];
+  fake.switches.failGet = false;
+});
+
+describe('the merge check', () => {
+  it('blocks a merge when the check is holding the pull request', async () => {
+    storeState(7, {
+      ...state({ status: 'NEEDS_FIX' }),
+      failures: ['No test file changed alongside `src/billing/invoice.ts`.'],
+    });
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('Blocked by Pranata: Check is holding');
+    expect(result.message).toContain('1 thing to fix first');
+    expect(result.message).toContain('No test file changed alongside `src/billing/invoice.ts`.');
+  });
+
+  it('names every thing to fix when it holds a merge', async () => {
+    storeState(7, {
+      ...state({ status: 'NEEDS_FIX' }),
+      failures: ['First thing to fix.', 'Second thing to fix.'],
+    });
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('2 things to fix first');
+    expect(result.message).toContain('First thing to fix.');
+    expect(result.message).toContain('Second thing to fix.');
+  });
+
+  it('lets a merge through when the check found nothing to fix', async () => {
+    storeState(7, state());
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('Cleared for review');
+  });
+
+  it('lets a merge through when the findings are advisory', async () => {
+    // The pipeline writes the findings that **hold** the pull request, and
+    // nothing else: an advisory finding — one the audit or the mixed-intent
+    // heuristic produced — never reaches the state. A pull request whose
+    // findings are all advisory is therefore cleared, and the gate lets the
+    // merge through.
+    storeState(7, state({ status: 'READY_FOR_LEAD', failures: [] }));
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(true);
+    expect(result.message).not.toContain('Blocked by Pranata');
+  });
+
+  it('lets a merge through when nothing is stored for the pull request', async () => {
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('has not checked this pull request yet');
+    expect(result.message).toContain('Not blocking.');
+  });
+
+  it('lets a merge through when the stored state cannot be read', async () => {
+    fake.store.set(prStateKey(BARE_REPO_UUID, 7), { nonsense: true });
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('could not read what it remembers');
+  });
+
+  it('lets a merge through when the store cannot be reached', async () => {
+    fake.switches.failGet = true;
+
+    const result = await mergeCheck(payload(7));
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('could not read what it remembers');
+  });
+
+  it('lets a merge through when the payload names no pull request', async () => {
+    for (const payload of [null, undefined, {}, { repository: {} }, { pullrequest: { id: 7 } }]) {
+      const result = await mergeCheck(payload);
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('could not tell which pull request');
+    }
+  });
+
+  it('lets a merge through when the payload carries no number of a pull request', async () => {
+    for (const prId of [0, -1, 1.5, 'abc', '', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      const result = await mergeCheck(payload(prId));
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('could not tell which pull request');
+    }
+  });
+
+  it('reads the state of the pull request and writes nothing', async () => {
+    storeState(7, state());
+
+    await mergeCheck(payload(7));
+
+    expect(fake.counters.reads).toBeGreaterThan(0);
+    expect(fake.counters.writes).toBe(0);
+    expect(fake.counters.deletes).toBe(0);
+  });
+
+  it('reads the key of the unwrapped repository', async () => {
+    storeState(7, state());
+
+    await mergeCheck(payload(7));
+
+    expect(fake.counters.readKeys).toContain(`pr:${BARE_REPO_UUID}:7:state`);
+    expect(fake.counters.readKeys.every((key) => !key.includes('{'))).toBe(true);
+  });
+
+  it('never throws, whatever the store does', async () => {
+    fake.switches.failGet = true;
+
+    await expect(mergeCheck(payload(7))).resolves.toBeTruthy();
+  });
+
+  it('answers for a pull request whose number arrived as digits', async () => {
+    storeState(7, state({ status: 'NEEDS_FIX' }));
+
+    const result = await mergeCheck(payload('7'));
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('the payload of the merge check', () => {
+  it('reads the repository and the pull request', () => {
+    const target = targetOf(payload(42));
+
+    expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 42 });
+  });
+
+  it('unwraps the repository once', () => {
+    const target = targetOf({
+      repository: { uuid: '{{a1b2c3d4-e5f6-4789-abcd-ef0123456789}}' },
+      pullrequest: { id: 3 },
+    });
+
+    expect(target?.repoUuid).toBe('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}');
+  });
+});
+
+describe('the merge path is a read of the store and nothing else', () => {
+  /**
+   * The gate runs on the merge path: it may not call a model, an API or a
+   * database, and it may not spend a credit. The rule is checked on the
+   * source, because an import that nobody calls is still an import.
+   */
+  const sources = [
+    ['src/modules/check/mergeCheck.ts', new URL('./mergeCheck.ts', import.meta.url)],
+    ['src/core/mergeGate.ts', new URL('../../core/mergeGate.ts', import.meta.url)],
+  ] as const;
+
+  it('imports no model, no API and no database', () => {
+    for (const [name, url] of sources) {
+      const source = readFileSync(url, 'utf8');
+
+      expect(source, `${name} must not import @forge/llm`).not.toMatch(/@forge\/llm/);
+      expect(source, `${name} must not import @forge/sql`).not.toMatch(/@forge\/sql/);
+      expect(source, `${name} must not import @forge/api`).not.toMatch(/@forge\/api/);
+      expect(source, `${name} must not import a client`).not.toMatch(/from '\.\.\/\.\.\/api\//);
+    }
+  });
+
+  it('imports no platform package outside the store', () => {
+    for (const [name, url] of sources) {
+      const source = readFileSync(url, 'utf8');
+      const imports = [...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]);
+      const platform = imports.filter((specifier) => specifier?.startsWith('@forge/'));
+
+      expect(platform, `${name} may not import a platform package at all`).toEqual([]);
+    }
+  });
+});

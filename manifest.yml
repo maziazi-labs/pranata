@@ -14,6 +14,14 @@ modules:
     # the events the app itself caused.
     - key: pranata-check-on-pull-request
       handler: modules/check/onPullRequest.onPullRequest
+    # The merge gate: the one surface that may stop a merge. It reads the
+    # state the check wrote and nothing else — no model, no API, no database
+    # — because it runs on the merge path, where the answer has to be the
+    # same every time. `forge lint` rejects any `timeoutSeconds` on a merge
+    # check function (measured 2026-11-30), so the check runs at the
+    # platform's own default.
+    - key: pranata-merge-check-fn
+      handler: modules/check/mergeCheck.mergeCheck
 
   # The Check trigger. Both events are handled by the same handler: a pull
   # request that is opened and a pull request that is pushed to are the same
@@ -24,6 +32,21 @@ modules:
       events:
         - avi:bitbucket:created:pullrequest
         - avi:bitbucket:updated:pullrequest
+
+  # The merge gate. It blocks a merge while the Check module holds the pull
+  # request, and it lets it through in every other case — including when the
+  # check could not tell. The module belongs to the Bitbucket app of the
+  # two-app split (docs/00 §4 Q5); it is declared here in the skeleton, next
+  # to the trigger that writes the state it reads.
+  bitbucket:mergeCheck:
+    - key: pranata-merge-check
+      function: pranata-merge-check-fn
+      name: Pranata
+      description: Checks the pull request against the ticket before it merges.
+        Blocks the merge only while a deterministic check is holding it.
+      triggers:
+        - on-code-pushed
+        - on-merge
 
   # The durable store of the Trace index: the merged pull requests, their
   # files, the decisions and the bug history. One module per app, and the
