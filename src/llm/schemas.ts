@@ -629,6 +629,26 @@ export function parseCachedAudit(value: unknown): ParseResult<CachedAudit> {
 }
 
 /**
+ * The check a cached answer is read with, in the shape the store reads a
+ * cache with.
+ *
+ * The store does not know what an answer looks like, so the caller brings
+ * the check. There is **one** check for the cached audit, and every reader
+ * of that cache uses it: a claim that says "already audited" and a read that
+ * answers from the cache have to agree on what an answer is, or a run may
+ * hold no claim while it asks the model for an answer it already has.
+ *
+ * @param value the value that was stored
+ * @returns the answer, or the reason it could not be read
+ */
+export function cachedAuditParser(
+  value: unknown,
+): { ok: true; value: CachedAudit } | { ok: false; reason: string } {
+  const parsed = parseCachedAudit(value);
+  return parsed.ok ? { ok: true, value: parsed.value } : { ok: false, reason: parsed.code };
+}
+
+/**
  * Reads the "could not tell" out of a stored answer.
  *
  * The flag is the gate's own, so it is not part of the answer the model
