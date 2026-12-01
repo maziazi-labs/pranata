@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  findConfluencePageIdInRemoteLinks,
   findLinkedConfluencePageId,
   pickAcceptanceCriteriaField,
   readJiraComments,
   readJiraIssue,
+  readJiraRemoteLinks,
 } from './jira';
 import type { JiraIssuePayload } from '../core/contextSlice';
 
@@ -160,7 +162,7 @@ describe('the Jira client', () => {
 
     const answer = await readJiraIssue('PROJ-114');
 
-    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
 
   it('says the platform forbade the read when it answers 403', async () => {
@@ -171,12 +173,97 @@ describe('the Jira client', () => {
     expect(answer).toEqual({ ok: false, failure: { code: 'forbidden', status: 403 } });
   });
 
+  it('reads a description that is written as a document', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: {
+          summary: 'Export respects the timezone',
+          description: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'The export uses the ticket timezone.' }],
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.fields?.description).toContain('The export uses the ticket timezone.');
+  });
+
+  it('reads the acceptance criteria as text', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: {
+          customfield_10111: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'The export uses the ticket timezone.' }],
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.fields?.['customfield_10111']).toContain(
+      'The export uses the ticket timezone.',
+    );
+  });
+
+  it('asks again without the criteria fields when the site refuses them', async () => {
+    queue('jira', 400, '{"errorMessages":["Field customfield_10111 does not exist"]}');
+    queue(
+      'jira',
+      200,
+      JSON.stringify({ key: 'PROJ-114', fields: { summary: 'Export respects the timezone' } }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.fields?.summary).toBe('Export respects the timezone');
+    expect(fake.calls[0]?.url).toContain('customfield_10111');
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2Cissuelinks',
+    );
+  });
+
+  it('says the read was refused when the site refuses it twice', async () => {
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'refused', status: 400 } });
+  });
+
   it('reads the comments of an issue', async () => {
     queue(
       'jira',
       200,
       JSON.stringify({
-        values: [
+        comments: [
           {
             id: '1',
             created: '2026-11-30T10:00:00.000+0000',
@@ -208,6 +295,121 @@ describe('the Jira client', () => {
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
     expect(answer.value.comments).toHaveLength(1);
+  });
+
+  it('refuses an answer that carries no comments', async () => {
+    queue('jira', 200, JSON.stringify({ total: 0 }));
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('stops at the page the platform says is the last', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        isLast: true,
+        total: 1,
+        maxResults: 100,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(1);
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it('follows the start of the next page the platform names', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        total: 2,
+        maxResults: 1,
+        nextPage: { startAt: 1 },
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        total: 2,
+        maxResults: 1,
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&startAt=1',
+    );
+  });
+
+  it('says a comment that could not be read is missing', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }, 'not a comment'],
+        total: 2,
+        maxResults: 100,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.comments).toHaveLength(1);
+  });
+
+  it('reads the links of an issue that point outside Jira', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify([
+        {
+          id: 1,
+          object: {
+            url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export',
+            title: 'Export design',
+          },
+        },
+        { id: 2, object: { url: 'https://example.com/other' } },
+      ]),
+    );
+
+    const answer = await readJiraRemoteLinks('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toHaveLength(2);
+    expect(answer.value[0]?.url).toContain('/pages/98765/');
+    expect(answer.value[0]?.title).toBe('Export design');
+    expect(fake.calls[0]?.url).toBe('/rest/api/3/issue/PROJ-114/remotelink');
+  });
+
+  it('finds the page among the links of an issue', async () => {
+    expect(
+      findConfluencePageIdInRemoteLinks([
+        { url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Export' },
+      ]),
+    ).toBe('98765');
+    expect(findConfluencePageIdInRemoteLinks([{ url: 'https://example.com/other' }])).toBeNull();
+    expect(findConfluencePageIdInRemoteLinks([])).toBeNull();
   });
 
   it('says the comments were not all read when the pages run out', async () => {

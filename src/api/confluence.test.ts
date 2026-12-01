@@ -159,6 +159,26 @@ describe('the Confluence client', () => {
 
     const answer = await readConfluencePage('98765');
 
-    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a page that came without a body', async () => {
+    queue('confluence', 200, JSON.stringify({ id: '98765', title: 'Export design' }));
+
+    const answer = await readConfluencePage('98765');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a page whose body carries no text', async () => {
+    queue(
+      'confluence',
+      200,
+      JSON.stringify({ id: '98765', body: { storage: { value: 42 } } }),
+    );
+
+    const answer = await readConfluencePage('98765');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
 });

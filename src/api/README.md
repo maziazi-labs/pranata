@@ -7,19 +7,20 @@ this file is the contract a reviewer needs.
 | File | What it holds |
 |---|---|
 | `http.ts` | The shape every read answers with, the readers of a body, and the check a path segment has to pass |
+| `adf.ts` | The text of a Jira field that is written as a document |
 | `bitbucket.ts` | The pull request, its diff, its diffstat, its commits, and the tree of the repository |
-| `jira.ts` | The issue, its comments, the field its acceptance criteria live in, and the page it links to |
+| `jira.ts` | The issue, its comments, its remote links, the field its acceptance criteria live in, and the page it links to |
 | `confluence.ts` | One page, in the storage format |
 
 ## What the boundary guarantees
 
 1. **A read is a value, never an exception.** Every function answers
-   `{ ok: true, value }` or `{ ok: false, failure }`. A failure is a **code**
-   and a status: the platform answered and said no, or the answer never
-   arrived, or the answer arrived in a shape this client cannot read. The
-   caller turns the code into `unknown` or `skipped` — the sentences live in
-   `src/llm/reasons.ts` and in the module that owns the check, and the code
-   travels beside the sentence for the logs.
+   `{ ok: true, value, status }` or `{ ok: false, failure }`. A failure is a
+   **code** and a status: the platform answered and said no, or the answer
+   never arrived, or the answer arrived in a shape this client cannot read.
+   The caller turns the code into `unknown` or `skipped` — the sentences live
+   in `src/llm/reasons.ts` and in the module that owns the check, and the
+   code travels beside the sentence for the logs.
 2. **Nothing is a silent pass.** A read that failed is not an empty list, an
    empty page or a pull request with nothing in it. A caller that cannot
    conclude anything says `unknown`.
@@ -34,32 +35,51 @@ this file is the contract a reviewer needs.
 5. **A list that was cut off says so.** A paginated read that hits the
    bounds of this client answers `complete: false`. A part of a diffstat is
    not a diffstat, and a part of a tree is not a tree: the caller may not
-   draw a conclusion from either.
+   draw a conclusion from either. An **entry** that cannot be read is
+   dropped, and the list says `complete: false` as well: a list that lost an
+   entry is not the whole list.
 6. **The shape of the answer is this client's business.** The body is read
    with readers that return `null` for what they cannot read, and a value
    that is not the shape the caller needs is refused — the answer is not
    believed because the platform sent it.
+7. **The status of the answer is carried.** A read that succeeded carries
+   the status it came with, and so does a read that failed: a 200 that could
+   not be read is a different thing from a 404, and the logs have to say
+   which one it was.
 
 ## What a caller gets
 
 ```ts
-type ApiFailureCode = 'not_found' | 'forbidden' | 'server' | 'unreachable' | 'unreadable';
+type ApiFailureCode =
+  | 'not_found'
+  | 'forbidden'
+  | 'refused'
+  | 'server'
+  | 'unreachable'
+  | 'unreadable';
 type ApiFailure = { code: ApiFailureCode; status: number | null };
-type ApiResult<T> = { ok: true; value: T } | { ok: false; failure: ApiFailure };
+type ApiResult<T> =
+  | { ok: true; value: T; status: number }
+  | { ok: false; failure: ApiFailure };
 ```
 
 | What happened | What the caller gets |
 |---|---|
 | The platform answered 404 | `not_found` |
-| The platform answered 403 | `forbidden` |
+| The platform answered 403 or 401 | `forbidden` |
+| The platform answered 400 or 422 | `refused` |
 | The platform answered 5xx | `server` |
 | The call never arrived | `unreachable`, with no status |
-| The answer arrived in a shape this client cannot read | `unreadable` |
-| The answer was a body that is not JSON | `unreadable` |
+| The answer arrived in a shape this client cannot read | `unreadable`, with the status |
+| The answer was a body that is not JSON | `unreadable`, with the status |
 | The path could not be built from what the caller gave | `unreadable`, without a call |
 
 A status the platform answers with that is none of these (a 302, a 429) is
 `unreachable` with the status attached, so the cause is in the logs.
+
+`refused` is its own code because a request the platform **refused** is not a
+request that was forbidden: a site that has no acceptance-criteria field
+answers a 400, and the issue is read again without that field.
 
 ## The reads
 
@@ -70,8 +90,9 @@ A status the platform answers with that is none of these (a 302, a 429) is
 | `readPullRequestDiffstat` | `…/diffstat` | The files, what happened to each, and the lines it changed |
 | `readPullRequestCommits` | `…/commits` | The commits and the first line of each message |
 | `listRepositoryPaths` | `…/src/{commit}/…` | The paths of the files of the repository, and whether the listing saw all of them |
-| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields |
+| `readJiraIssue` | `GET /rest/api/3/issue/{key}?fields=…` | The issue and its fields, with the text of the fields read as text |
 | `readJiraComments` | `GET /rest/api/3/issue/{key}/comment` | The comments, and whether every page of them was read |
+| `readJiraRemoteLinks` | `GET /rest/api/3/issue/{key}/remotelink` | The links of the ticket that point outside Jira |
 | `readConfluencePage` | `GET /wiki/api/v2/pages/{id}?body-format=storage` | The page, its title and its body |
 
 The repository is addressed by its **UUID**, because the pull request event
@@ -84,13 +105,35 @@ The diff is read as **text**: the platform answers that endpoint with
 
 The page is read in the **storage** format, which is the format the decisions
 are written in. A page read in the wrong format has no headings, and a page
-without headings cannot be sliced into the decisions it holds.
+without headings cannot be sliced into the decisions it holds. A page that
+came **without a body** is refused: a page that says nothing and a page that
+could not be read are two different things, and the caller may not confuse
+them.
+
+The fields of a ticket are written in the **Atlassian Document Format**, and
+the text of them is flattened at the boundary, in `adf.ts` — one block per
+line. Everything above the boundary reads text, and the slice in
+`src/core/contextSlice.ts` reads a criterion out of a line.
 
 The acceptance criteria are read from whichever field the ticket keeps them
 in: Jira Cloud's own field is `customfield_10111`, a team that keeps them in
 a field of its own names that field, and `pickAcceptanceCriteriaField()`
 answers which one carries them. The field that carries them is asked for by
-name, and a field that is not asked for is not returned.
+name, and a field that is not asked for is not returned. A site that **has
+no such field** answers a 400, and the issue is read again without it: a
+ticket without criteria is a ticket without criteria, not a ticket that could
+not be read.
+
+A Confluence page is attached to a ticket as a **remote link**, not as an
+issue link — an issue link is a relation between two tickets. The page the
+check is made against is therefore found in the remote links
+(`readJiraRemoteLinks` and `findConfluencePageIdInRemoteLinks`). The older
+issue-link shape is still read by `findLinkedConfluencePageId`.
+
+The comments of a ticket are read in pages, and the page that was asked for
+does not decide where the reading ends: the platform says where the next
+page begins, how many comments there are in all, and whether the page is the
+last one.
 
 ## What is bounded
 
@@ -102,24 +145,31 @@ name, and a field that is not asked for is not returned.
 | Levels of the tree | 3 |
 | Comments of one issue | 20 pages of 100 |
 | Characters of one path segment | 128 |
+| Characters of one name in the tree | 128 |
 
 What does not fit is **reported**, not hidden: a diffstat that ran out of
 pages answers `complete: false`, a list of commits answers `complete: false`,
-and the tree answers `complete: false`.
+the tree answers `complete: false`, and a comment that could not be read
+answers `complete: false` as well.
 
 ## What was measured, and what was not
 
 The Day-0 recon measured the pull request, the diff, the diffstat, the Jira
 issue and the Confluence page against the dev site. The **commits endpoint,
-the comments endpoint and the source endpoint were not measured** — the shapes
-they are read for are the ones the platform documents, and the clients read
-them defensively: a body that is a plain list of comments is read as well as
-one that carries a `values` envelope, and a commit message is read as an
-object with a `raw` text or as a plain string.
+the comments endpoint, the remote-link endpoint and the source endpoint were
+not measured** — the shapes they are read for are the ones the platform
+documents, and the clients read them defensively: a body that is a plain list
+of comments is read as well as one that carries a `comments` or a `values`
+envelope, and a commit message is read as an object with a `raw` text or as a
+plain string.
 
 A path that the platform reported as **empty** is not a path: a removed file
 has no new path, and the diffstat entry of a removed file is read by its old
 path.
+
+The **acceptance-criteria retry** was not measured against a live site either:
+the 400 that a site without the field answers was taken from the platform's
+own answer to a request for a field it does not have.
 
 ## The scopes the reads need
 

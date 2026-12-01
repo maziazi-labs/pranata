@@ -4,9 +4,10 @@ import type { APIResponse } from '@forge/api';
 
 import {
   failureOfStatus,
+  isPathName,
   isRecord,
+  readArray,
   readJson,
-  readList,
   readNumber,
   readRecord,
   readString,
@@ -38,7 +39,7 @@ describe('the boundary reader', () => {
   it('reads a body of text', async () => {
     const answer = await readText(async () => response(200, 'plain words'));
 
-    expect(answer).toEqual({ ok: true, value: 'plain words' });
+    expect(answer).toEqual({ ok: true, value: 'plain words', status: 200 });
   });
 
   it('says the call never arrived when the call throws', async () => {
@@ -58,13 +59,21 @@ describe('the boundary reader', () => {
   it('reads a body of JSON', async () => {
     const answer = await readJson(async () => response(200, '{"a":1}'));
 
-    expect(answer).toEqual({ ok: true, value: { a: 1 } });
+    expect(answer).toEqual({ ok: true, value: { a: 1 }, status: 200 });
   });
 
-  it('says a body that is not JSON cannot be read', async () => {
+  it('says a body that is not JSON cannot be read, and keeps the status', async () => {
     const answer = await readJson(async () => response(200, 'not json at all'));
 
-    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a body the guard will not have, and keeps the status', async () => {
+    const answer = await readJson(async () => response(200, '{}'), (value) => {
+      return typeof value === 'object' && value !== null && 'values' in value;
+    });
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
 
   it('carries the failure of the status of the answer', async () => {
@@ -81,6 +90,18 @@ describe('what a status says', () => {
 
   it('says the app may not read this for 403', () => {
     expect(failureOfStatus(403)).toEqual({ code: 'forbidden', status: 403 });
+  });
+
+  it('says the app may not read this for 401', () => {
+    expect(failureOfStatus(401)).toEqual({ code: 'forbidden', status: 401 });
+  });
+
+  it('says the request was refused for 400', () => {
+    expect(failureOfStatus(400)).toEqual({ code: 'refused', status: 400 });
+  });
+
+  it('says the request was refused for 422', () => {
+    expect(failureOfStatus(422)).toEqual({ code: 'refused', status: 422 });
   });
 
   it('says the platform had a bad day for 500', () => {
@@ -116,10 +137,11 @@ describe('the readers of a body', () => {
     expect(readRecord([1])).toBeNull();
   });
 
-  it('reads a list, and an empty list when there is none', () => {
-    expect(readList([1, 2])).toEqual([1, 2]);
-    expect(readList({ a: 1 })).toEqual([]);
+  it('reads a list, and says so when the value is not one', () => {
+    expect(readArray([1, 2])).toEqual([1, 2]);
+    expect(readArray({ a: 1 })).toBeNull();
   });
+
 });
 
 describe('a segment of a path', () => {
@@ -134,7 +156,29 @@ describe('a segment of a path', () => {
     expect(safeSegment('')).toBeNull();
   });
 
+  it('refuses a segment that walks up the path', () => {
+    expect(safeSegment('..')).toBeNull();
+    expect(safeSegment('a..b')).toBeNull();
+  });
+
   it('refuses a segment that is too long', () => {
     expect(safeSegment('a'.repeat(129))).toBeNull();
+  });
+});
+
+describe('a name the platform reported', () => {
+  it('takes a name that can go into a path', () => {
+    expect(isPathName('src')).toBe(true);
+    expect(isPathName('my folder')).toBe(true);
+    expect(isPathName('@scope')).toBe(true);
+  });
+
+  it('refuses a name that walks up the path or ends it', () => {
+    expect(isPathName('..')).toBe(false);
+    expect(isPathName('a..b')).toBe(false);
+    expect(isPathName('a/b')).toBe(false);
+    expect(isPathName('a?b')).toBe(false);
+    expect(isPathName('a#b')).toBe(false);
+    expect(isPathName('')).toBe(false);
   });
 });

@@ -13,8 +13,8 @@
  * that form is the one the Day-0 recon measured.
  *
  * Every path is built with `route`, and every segment that goes into one is
- * checked by `safeSegment` first: `route` refuses a segment that would
- * change the path, and a read that throws is a read that never happened.
+ * checked first: `route` refuses a segment that would change the path by
+ * throwing, and a read that throws is a read that never happened.
  *
  * Nothing here throws. A read that fails is a value with a code, and the
  * caller turns it into `unknown` or `skipped` — never into a pass.
@@ -25,7 +25,17 @@ import type { Route } from '@forge/api';
 
 import { toChangedFileStatus } from '../core/guards';
 import type { ChangedFileStatus } from '../core/types';
-import { readJson, readList, readNumber, readRecord, readString, readText, safeSegment } from './http';
+import {
+  isPathName,
+  isRecord,
+  readArray,
+  readJson,
+  readNumber,
+  readRecord,
+  readString,
+  readText,
+  safeSegment,
+} from './http';
 import type { ApiResult } from './http';
 
 /** How many files one page of a list holds. */
@@ -98,9 +108,9 @@ export interface DiffstatListing {
   /**
    * Whether every page of the diffstat was read.
    *
-   * `false` means the list was cut off by the bounds of this client, so the
-   * churn of the pull request is understated and nothing may be concluded
-   * from it.
+   * `false` means the list was cut off by the bounds of this client, or that
+   * an entry of it could not be read, so the churn of the pull request is
+   * understated and nothing may be concluded from it.
    */
   complete: boolean;
 }
@@ -120,10 +130,11 @@ export interface RepositoryListing {
   /**
    * Whether the listing saw the whole tree.
    *
-   * `false` means the tree was larger than the bounds of this client, so the
-   * list is a part of the repository and not the repository. A caller that
-   * needs the whole tree — the test-evidence check does — must not conclude
-   * anything from a part of it.
+   * `false` means the tree was larger than the bounds of this client, or that
+   * a directory of it could not be read, so the list is a part of the
+   * repository and not the repository. A caller that needs the whole tree —
+   * the test-evidence check does — must not conclude anything from a part of
+   * it.
    */
   complete: boolean;
 }
@@ -142,12 +153,13 @@ export async function readPullRequest(
   const target = pullRequestTarget(repository, prId);
   if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
-  const body = await readJson(() =>
-    api.asApp().requestBitbucket(route`${target.root}/pullrequests/${target.prId}`),
+  const body = await readJson(
+    () => api.asApp().requestBitbucket(route`${target.root}/pullrequests/${target.prId}`),
+    isRecord,
   );
   if (!body.ok) return body;
 
-  return readSummary(body.value);
+  return readSummary(body.value, body.status);
 }
 
 /**
@@ -193,11 +205,15 @@ export async function readPullRequestDiffstat(
   if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
   const files: DiffstatFile[] = [];
+  let complete = true;
+
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const body = await readJson(() =>
-      api.asApp().requestBitbucket(
-        route`${target.root}/pullrequests/${target.prId}/diffstat?${pageOf(page)}`,
-      ),
+    const body = await readJson(
+      () =>
+        api.asApp().requestBitbucket(
+          route`${target.root}/pullrequests/${target.prId}/diffstat?${pageOf(page)}`,
+        ),
+      isPagedList,
     );
     if (!body.ok) {
       // A page that could not be read makes the whole list a part of one,
@@ -206,18 +222,23 @@ export async function readPullRequestDiffstat(
     }
 
     const envelope = readRecord(body.value);
-    const values = readList(envelope?.['values']);
-    for (const entry of values) {
+    for (const entry of readArray(envelope?.['values']) ?? []) {
       const file = readDiffstatEntry(entry);
-      if (file !== null) files.push(file);
+      if (file === null) {
+        // An entry this client cannot read is a file whose churn is
+        // unknown: the list is a part of one.
+        complete = false;
+        continue;
+      }
+      files.push(file);
     }
 
-    if (!hasNextPage(envelope)) return { ok: true, value: { files, complete: true } };
+    if (!hasNextPage(envelope)) return { ok: true, value: { files, complete }, status: body.status };
   }
 
   // The last page that was read still had a page after it: the list was cut
   // off, and the caller has to know that.
-  return { ok: true, value: { files, complete: false } };
+  return { ok: true, value: { files, complete: false }, status: 200 };
 }
 
 /**
@@ -239,27 +260,34 @@ export async function readPullRequestCommits(
   if (target === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
   const commits: CommitSummary[] = [];
+  let complete = true;
+
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const body = await readJson(() =>
-      api.asApp().requestBitbucket(
-        route`${target.root}/pullrequests/${target.prId}/commits?${pageOf(page)}`,
-      ),
+    const body = await readJson(
+      () =>
+        api.asApp().requestBitbucket(
+          route`${target.root}/pullrequests/${target.prId}/commits?${pageOf(page)}`,
+        ),
+      isPagedList,
     );
     if (!body.ok) {
       return page === 1 ? body : { ok: false, failure: body.failure };
     }
 
     const envelope = readRecord(body.value);
-    const values = readList(envelope?.['values']);
-    for (const entry of values) {
+    for (const entry of readArray(envelope?.['values']) ?? []) {
       const commit = readCommitEntry(entry);
-      if (commit !== null) commits.push(commit);
+      if (commit === null) {
+        complete = false;
+        continue;
+      }
+      commits.push(commit);
     }
 
-    if (!hasNextPage(envelope)) return { ok: true, value: { commits, complete: true } };
+    if (!hasNextPage(envelope)) return { ok: true, value: { commits, complete }, status: body.status };
   }
 
-  return { ok: true, value: { commits, complete: false } };
+  return { ok: true, value: { commits, complete: false }, status: 200 };
 }
 
 /**
@@ -273,7 +301,7 @@ export async function readPullRequestCommits(
  * not exist because the walk stopped before it.
  *
  * @param repository the repository to list
- * @param ref the commit, or the branch, the listing is made at
+ * @param ref the commit the listing is made at
  * @returns the paths that were found, and whether the listing saw all of them
  */
 export async function listRepositoryPaths(
@@ -300,6 +328,7 @@ export async function listRepositoryPaths(
     const next: string[][] = [];
     for (const entry of listed) {
       if (!entry.ok) continue;
+      if (!entry.value.complete) complete = false;
       for (const file of entry.value.files) paths.push(file);
       for (const directory of entry.value.directories) next.push(directory);
     }
@@ -316,7 +345,7 @@ export async function listRepositoryPaths(
 
   if (directories.length > 0) complete = false;
 
-  return { ok: true, value: { paths, complete } };
+  return { ok: true, value: { paths, complete }, status: 200 };
 }
 
 /** What one directory of the repository holds. */
@@ -325,13 +354,19 @@ interface DirectoryListing {
   files: string[];
   /** The directories in it, as the segments of their paths. */
   directories: string[][];
+  /** Whether every page of the directory was read. */
+  complete: boolean;
 }
 
 /**
  * Reads one directory of the repository.
  *
+ * The directory is read page by page: a folder with more than a page of
+ * entries in it is a folder whose rest was never listed, and a listing that
+ * stopped at the first page would say the tree was whole.
+ *
  * @param root the path of the repository
- * @param ref the commit, or the branch, the listing is made at
+ * @param ref the commit the listing is made at
  * @param segments the segments of the directory, empty for the root
  * @returns what the directory holds, or the reason there is no answer
  */
@@ -341,64 +376,82 @@ async function readDirectory(
   segments: readonly string[],
 ): Promise<ApiResult<DirectoryListing>> {
   const prefix = route`${root}/src/${ref}`;
-  const path = routeOfSegments(prefix, segments);
-  const body = await readJson(() =>
-    api.asApp().requestBitbucket(route`${path}?${pageOf(1)}`),
-  );
-  if (!body.ok) return body;
-
-  const envelope = readRecord(body.value);
-  const values = readList(envelope?.['values']);
   const files: string[] = [];
   const directories: string[][] = [];
+  let complete = true;
 
-  for (const entry of values) {
-    const record = readRecord(entry);
-    const name = readString(record?.['path']);
-    if (name === null) continue;
-    const type = readString(record?.['type']);
-    if (type === 'commit_directory') {
-      const child = [...segments, name];
-      // A name that cannot go into a path is a name this client does not
-      // read; the directory is left out rather than called with a path that
-      // would be refused.
-      if (child.every((part) => safeSegment(part) !== null)) directories.push(child);
-    } else {
-      files.push([...segments, name].join('/'));
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const path = routeOfSegments(prefix, segments);
+    const body = await readJson(
+      () => api.asApp().requestBitbucket(route`${path}?${pageOf(page)}`),
+      isPagedList,
+    );
+    if (!body.ok) {
+      return page === 1 ? body : { ok: false, failure: body.failure };
+    }
+
+    const envelope = readRecord(body.value);
+    for (const entry of readArray(envelope?.['values']) ?? []) {
+      const record = readRecord(entry);
+      const name = readString(record?.['path']);
+      if (name === null) {
+        complete = false;
+        continue;
+      }
+      const type = readString(record?.['type']);
+      if (type === 'commit_directory') {
+        // A name that cannot go into a path is a directory this client does
+        // not read; the tree is not whole, and the caller has to know that.
+        if (!isPathName(name)) {
+          complete = false;
+          continue;
+        }
+        directories.push([...segments, name]);
+      } else {
+        files.push([...segments, name].join('/'));
+      }
+    }
+
+    if (!hasNextPage(envelope)) {
+      return { ok: true, value: { files, directories, complete }, status: body.status };
     }
   }
 
-  return { ok: true, value: { files, directories } };
+  return { ok: true, value: { files, directories, complete: false }, status: 200 };
 }
 
 /**
  * Reads what the platform says about a pull request.
  *
+ * A pull request without a description is a pull request with no
+ * description, not a pull request that cannot be read: the platform spells
+ * it as `null`, and a whole check must not go unknown over an empty field.
+ *
  * @param body the body of the answer
+ * @param status the status the platform answered with
  * @returns the summary, or the reason the body cannot be read
  */
-function readSummary(body: unknown): ApiResult<PullRequestSummary> {
+function readSummary(body: unknown, status: number): ApiResult<PullRequestSummary> {
   const record = readRecord(body);
   const id = readNumber(record?.['id']);
-  const title = readString(record?.['title']);
-  const description = readString(record?.['description']);
+  if (id === null) {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
+
   const source = readRecord(record?.['source']);
   const destination = readRecord(record?.['destination']);
-
-  if (id === null || title === null || description === null) {
-    return { ok: false, failure: { code: 'unreadable', status: null } };
-  }
 
   return {
     ok: true,
     value: {
       id,
-      title,
-      description,
+      title: readString(record?.['title']) ?? '',
+      description: readString(record?.['description']) ?? '',
       sourceBranch: readString(readRecord(source?.['branch'])?.['name']) ?? '',
       destinationBranch: readString(readRecord(destination?.['branch'])?.['name']) ?? '',
       headCommit: readString(readRecord(source?.['commit'])?.['hash']) ?? '',
     },
+    status,
   };
 }
 
@@ -407,6 +460,10 @@ function readSummary(body: unknown): ApiResult<PullRequestSummary> {
  *
  * The path of a file that was removed is its **old** path: a removed file has
  * no new one, and the platform answers with an empty new path for it.
+ *
+ * An entry without a path, or without the number of lines it changed, is an
+ * entry this client cannot read: the file is left out and the caller is told
+ * that the list is a part of one.
  *
  * @param entry the entry of the answer
  * @returns the file, or `null` when the entry cannot be read
@@ -420,11 +477,15 @@ function readDiffstatEntry(entry: unknown): DiffstatFile | null {
   const path = newPath !== null && newPath.length > 0 ? newPath : oldPath;
   if (path === null || path.length === 0) return null;
 
+  const linesAdded = readNumber(record['lines_added']);
+  const linesRemoved = readNumber(record['lines_removed']);
+  if (linesAdded === null || linesRemoved === null) return null;
+
   return {
     path,
     status: toChangedFileStatus(readString(record['status']) ?? ''),
-    linesAdded: readNumber(record['lines_added']) ?? 0,
-    linesRemoved: readNumber(record['lines_removed']) ?? 0,
+    linesAdded,
+    linesRemoved,
   };
 }
 
@@ -471,6 +532,19 @@ function hasNextPage(envelope: Record<string, unknown> | null): boolean {
   if (envelope === null) return false;
   const next = readString(envelope['next']);
   return next !== null && next.length > 0;
+}
+
+/**
+ * Whether a body is a page of a list.
+ *
+ * A body that is not a page is refused rather than read as an empty page: a
+ * diffstat that could not be read is not a diffstat with no files.
+ *
+ * @param value the body of the answer
+ * @returns whether the body carries a list
+ */
+function isPagedList(value: unknown): boolean {
+  return readArray(readRecord(value)?.['values']) !== null;
 }
 
 /**
@@ -527,6 +601,10 @@ function pullRequestTarget(
  * number of segments nobody knows in advance, so the template is built here:
  * one fragment per segment, and one parameter per segment.
  *
+ * The segments are the names the platform reported, and they are written into
+ * the path **encoded** — a folder may be called `my folder`, and the
+ * platform has to be asked for it by the name it has.
+ *
  * @param prefix the path the segments are put behind
  * @param segments the segments of the path
  * @returns the path
@@ -539,5 +617,5 @@ function routeOfSegments(prefix: Route, segments: readonly string[]): Route {
   // `route` reads the template as an array of fragments and a list of
   // parameters, so a template built here is the same thing a written one is.
   const template = fragments as unknown as TemplateStringsArray;
-  return route(template, prefix, ...segments);
+  return route(template, prefix, ...segments.map((segment) => encodeURIComponent(segment)));
 }

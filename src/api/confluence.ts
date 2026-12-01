@@ -14,11 +14,16 @@
 import api, { route } from '@forge/api';
 
 import type { ConfluencePagePayload } from '../core/contextSlice';
-import { readJson, readRecord, readString } from './http';
+import { isRecord, readJson, readRecord, readString } from './http';
 import type { ApiResult } from './http';
 
 /**
  * Reads one page.
+ *
+ * A page without a body is refused: the body is what the decision was
+ * written in, and a page that came without one is a read that did not
+ * happen — the caller cannot tell it from a page that says nothing, and one
+ * of the two is a page the check cannot use.
  *
  * @param pageId the id of the page
  * @returns the page, or the reason there is no answer
@@ -28,23 +33,25 @@ export async function readConfluencePage(pageId: string): Promise<ApiResult<Conf
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
-  const body = await readJson(() =>
-    api.asApp().requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`),
+  const body = await readJson(
+    () =>
+      api.asApp().requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`),
+    isRecord,
   );
   if (!body.ok) return body;
 
   const record = readRecord(body.value);
-  if (record === null) return { ok: false, failure: { code: 'unreadable', status: null } };
-
-  const storage = readRecord(readRecord(record['body'])?.['storage']);
+  const storage = readRecord(readRecord(record?.['body'])?.['storage']);
   const value = readString(storage?.['value']);
+  if (value === null) {
+    return { ok: false, failure: { code: 'unreadable', status: body.status } };
+  }
 
-  const page: ConfluencePagePayload = {};
-  const id = readString(record['id']);
+  const page: ConfluencePagePayload = { body: { storage: { value } } };
+  const id = readString(record?.['id']);
   if (id !== null) page.id = id;
-  const title = readString(record['title']);
+  const title = readString(record?.['title']);
   if (title !== null) page.title = title;
-  if (value !== null) page.body = { storage: { value } };
 
-  return { ok: true, value: page };
+  return { ok: true, value: page, status: body.status };
 }

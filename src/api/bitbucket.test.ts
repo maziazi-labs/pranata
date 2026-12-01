@@ -205,7 +205,7 @@ describe('the Bitbucket client', () => {
 
     const answer = await readPullRequest(repository, 7);
 
-    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
 
   it('reads the diff as the text it is', async () => {
@@ -416,5 +416,159 @@ describe('the Bitbucket client', () => {
 
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
     expect(fake.calls).toHaveLength(0);
+  });
+  it('reads a pull request without a description as one with no description', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: null,
+        source: { branch: { name: 'feature' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.description).toBe('');
+  });
+
+  it('refuses a diffstat page that is not a page', async () => {
+    queue('bitbucket', 200, JSON.stringify({ error: { message: 'not a page' } }));
+
+    const answer = await readPullRequestDiffstat(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('says the diffstat is a part of one when an entry cannot be read', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { status: 'modified', lines_added: 1, lines_removed: 0, new: { path: 'a.ts' } },
+          { status: 'modified', new: { path: 'b.ts' } },
+        ],
+      }),
+    );
+
+    const answer = await readPullRequestDiffstat(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.files).toHaveLength(1);
+  });
+
+  it('says the whole read failed when a page after the first cannot be read', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [], next: 'https://api.bitbucket.org/next' }));
+    queue('bitbucket', 500, 'oops');
+
+    const answer = await readPullRequestDiffstat(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+  });
+
+  it('reads a commit whose message is a plain string', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [{ hash: 'abc123', message: 'fix: one' }] }));
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.commits).toEqual([{ hash: 'abc123', title: 'fix: one' }]);
+  });
+
+  it('says the commits are a part of one when a commit cannot be read', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [{ message: 'fix: one' }] }));
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.commits).toHaveLength(0);
+  });
+
+  it('reads every page of a directory', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ path: 'a.ts', type: 'commit_file' }],
+        next: 'https://api.bitbucket.org/next',
+      }),
+    );
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'b.ts', type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.paths).toEqual(['a.ts', 'b.ts']);
+    expect(fake.calls).toHaveLength(2);
+  });
+
+  it('says the listing is a part of the tree when a directory has more pages than the bound', async () => {
+    for (let page = 0; page < 20; page += 1) {
+      queue(
+        'bitbucket',
+        200,
+        JSON.stringify({
+          values: [{ path: `a${page}.ts`, type: 'commit_file' }],
+          next: 'https://api.bitbucket.org/next',
+        }),
+      );
+    }
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.paths).toHaveLength(20);
+  });
+
+  it('says the listing is a part of the tree when the tree is deeper than the bound', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'one', type: 'commit_directory' }] }));
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'two', type: 'commit_directory' }] }));
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'three', type: 'commit_directory' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+  });
+
+  it('says the listing is a part of the tree when a directory cannot go into a path', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'a/../b', type: 'commit_directory' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.paths).toHaveLength(0);
+  });
+
+  it('asks for a directory whose name has a space in it, written into the path', async () => {
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'my folder', type: 'commit_directory' }] }));
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'a.ts', type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['my folder/a.ts']);
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder?pagelen=100&page=1',
+    );
   });
 });

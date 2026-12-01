@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+
+import { adfToText, readTextField } from './adf';
+
+/** A document of one paragraph of words. */
+function paragraph(text: string): Record<string, unknown> {
+  return {
+    type: 'doc',
+    version: 1,
+    content: [
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text }],
+      },
+    ],
+  };
+}
+
+describe('the text of a field', () => {
+  it('takes a field that is already text', () => {
+    expect(readTextField('The export uses the ticket timezone.')).toBe(
+      'The export uses the ticket timezone.',
+    );
+  });
+
+  it('takes the words of a field that is a document', () => {
+    const text = readTextField(paragraph('The export uses the ticket timezone.'));
+
+    expect(text).toContain('The export uses the ticket timezone.');
+  });
+
+  it('says there is no text when the field is nothing', () => {
+    expect(readTextField(null)).toBeNull();
+    expect(readTextField(undefined)).toBeNull();
+    expect(readTextField(42)).toBeNull();
+    expect(readTextField([])).toBeNull();
+  });
+
+  it('says there is no text when the document is empty', () => {
+    expect(readTextField({ type: 'doc', content: [] })).toBe('');
+  });
+});
+
+describe('the words of a document', () => {
+  it('writes one block per line', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Timezone' }] },
+        paragraph('The export uses the ticket timezone.'),
+      ],
+    });
+
+    expect(text).toBe('Timezone\nThe export uses the ticket timezone.\n');
+  });
+
+  it('keeps the words of a node in one line', () => {
+    const text = adfToText({
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'The export ' },
+        { type: 'text', text: 'uses the ticket timezone.' },
+      ],
+    });
+
+    expect(text).toBe('The export uses the ticket timezone.\n');
+  });
+
+  it('names a person rather than dropping them', () => {
+    const text = adfToText({
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Asked ' },
+        { type: 'mention', attrs: { text: '@Dita', id: 'acc-1' } },
+      ],
+    });
+
+    expect(text).toBe('Asked @Dita\n');
+  });
+
+  it('keeps the address of a card', () => {
+    const text = adfToText({
+      type: 'paragraph',
+      content: [
+        {
+          type: 'inlineCard',
+          attrs: { url: 'https://site.atlassian.net/wiki/pages/98765' },
+        },
+      ],
+    });
+
+    expect(text).toBe('https://site.atlassian.net/wiki/pages/98765\n');
+  });
+
+  it('says there is no text when the value is not a document', () => {
+    expect(adfToText('words')).toBeNull();
+    expect(adfToText(null)).toBeNull();
+    expect(adfToText({})).toBeNull();
+  });
+});
