@@ -522,6 +522,50 @@ describe('the Bitbucket client', () => {
     expect(answer.value.description).toBe('');
   });
 
+  it('refuses a pull request whose description it cannot read', async () => {
+    // The description is a text, or it is null: the platform spells a pull
+    // request without one as null. A description in any other shape is a
+    // description this client could not read, and a pull request that cannot
+    // be read is refused — the same way the title, the branches and the
+    // commit are.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 42,
+        source: { branch: { name: 'feature' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('refuses a pull request whose description the platform did not carry', async () => {
+    // The platform did not carry the description: whether the pull request
+    // has one is not known, and a caller that is handed an empty description
+    // would read a pull request without one where the truth is that it could
+    // not be read.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        source: { branch: { name: 'feature' }, commit: { hash: 'abc123' } },
+        destination: { branch: { name: 'main' } },
+      }),
+    );
+
+    const answer = await readPullRequest(repository, 7);
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
   it('refuses a diffstat page that is not a page', async () => {
     queue('bitbucket', 200, JSON.stringify({ error: { message: 'not a page' } }));
 
@@ -888,6 +932,23 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual([]);
     expect(answer.value.complete).toBe(false);
     expect(answer.value.unreadDirectories).toEqual([]);
+  });
+
+  it('names a directory that was left out once', async () => {
+    // The platform named the same entry twice, and neither of them says
+    // whether it is a file or a directory: the name is named once, because
+    // the same name twice says nothing new.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'notes.md' }, { path: 'notes.md' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadDirectories).toEqual(['notes.md']);
   });
 
   it('walks a directory that is named twice once', async () => {

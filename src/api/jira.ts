@@ -225,6 +225,11 @@ export async function readJiraIssue(
   const refusedCriteriaFields: string[] = [];
   const unreadable = new Set<string>(notAsked);
   const criteriaValues = new Map<string, unknown>();
+  // The fields the site volunteered to a probe: the probe asked for one
+  // field, and the answer may carry more. They are named, like the fields
+  // the site volunteers to the batch — one read of one issue answers in one
+  // way, whatever the shape of the answer was.
+  const volunteered = new Set<string>();
   for (const [index, candidate] of asked.entries()) {
     const probe = probes[index];
     if (probe === undefined) {
@@ -253,6 +258,15 @@ export async function readJiraIssue(
       unreadable.add(candidate);
       continue;
     }
+    for (const name of Object.keys(probeFields)) {
+      // The field the probe asked for is the one that is read; the fields of
+      // the ticket are read from the issue itself; a field the caller named
+      // is named already.
+      if (name === candidate) continue;
+      if (TICKET_FIELDS.has(name)) continue;
+      if (criteriaFields.includes(name)) continue;
+      volunteered.add(name);
+    }
     if (!Object.hasOwn(probeFields, candidate)) {
       // The site answered for the field and did not carry it: the field is
       // not known to be there, and it is named.
@@ -262,7 +276,9 @@ export async function readJiraIssue(
     criteriaValues.set(candidate, probeFields[candidate]);
   }
 
-  const read = readIssueFields(base.value, asked, criteriaValues, criteriaFields);
+  const read = readIssueFields(base.value, asked, criteriaValues, criteriaFields, [
+    ...volunteered,
+  ]);
   if (read === null) {
     return { ok: false, failure: { code: 'unreadable', status: base.status } };
   }
@@ -350,6 +366,7 @@ interface IssueFieldsRead {
  * @param asked the criteria fields that were asked for
  * @param criteriaValues the values of the criteria fields, wherever they were read
  * @param named every field the caller named, asked for or not
+ * @param volunteered the fields the site volunteered to a probe
  * @returns the issue and the criteria fields that could not be read
  */
 function readIssueFields(
@@ -357,6 +374,7 @@ function readIssueFields(
   asked: readonly string[],
   criteriaValues: ReadonlyMap<string, unknown>,
   named: readonly string[],
+  volunteered: readonly string[] = [],
 ): IssueFieldsRead | null {
   const record = readRecord(body);
   const issueFields = readRecord(record?.['fields']);
@@ -416,6 +434,11 @@ function readIssueFields(
       fields['labels'] = labels;
     }
   }
+
+  // The fields the site volunteered to a probe are named: the probe asked
+  // for one field, and the fields that came with it are named like the
+  // fields the site volunteers to the batch.
+  for (const name of volunteered) unreadableFields.push(name);
 
   const unreadableCriteriaFields: string[] = [];
   for (const candidate of asked) {

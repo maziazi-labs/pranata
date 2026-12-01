@@ -360,8 +360,8 @@ export async function readPullRequestDiffstat(
       answer = await read(settled.route);
     }
     if (!answer.ok) {
-      // A page that could not be read makes the whole list a part of one,
-      // which is a list nobody may draw a conclusion from.
+      // A page that could not be read fails the diffstat: it is not a list
+      // anybody may draw a conclusion from.
       return { ok: false, failure: answer.failure };
     }
     status = answer.status;
@@ -502,8 +502,8 @@ export async function listRepositoryPaths(
     const next: string[][] = [];
     for (const entry of listed) {
       if (entry.failure !== null) {
-        // A directory that could not be read makes the whole listing a part of
-        // one, which is a listing nobody may draw a conclusion from.
+        // A directory that could not be read fails the listing: it is not a
+        // listing nobody may draw a conclusion from.
         return { ok: false, failure: entry.failure };
       }
       if (!entry.complete) complete = false;
@@ -524,7 +524,7 @@ export async function listRepositoryPaths(
         visited.add(path);
         next.push(directory);
       }
-      for (const directory of entry.unread) unreadDirectories.push(directory);
+      for (const directory of entry.unread) nameUnread(unreadDirectories, directory);
     }
 
     if (next.length > MAX_DIRECTORIES) {
@@ -532,7 +532,7 @@ export async function listRepositoryPaths(
       // the bounds, and the listing is a part of the tree. None of them was
       // read, and all of them are named.
       complete = false;
-      for (const directory of next) unreadDirectories.push(labelOf(directory));
+      for (const directory of next) nameUnread(unreadDirectories, labelOf(directory));
       frontier = [];
       break;
     }
@@ -543,7 +543,7 @@ export async function listRepositoryPaths(
     // The walk ran out of rounds: the directories of this round were never
     // read, and they are named.
     complete = false;
-    for (const directory of frontier) unreadDirectories.push(labelOf(directory));
+    for (const directory of frontier) nameUnread(unreadDirectories, labelOf(directory));
   }
 
   if (status === null) {
@@ -824,6 +824,13 @@ async function readDirectory(
  * description, not a pull request that cannot be read: the platform spells
  * it as `null`, and a whole check must not go unknown over an empty field.
  *
+ * A description in any other shape — one the platform carried, or did not
+ * carry at all — is a description this client could not read, and a pull
+ * request that cannot be read is refused: the title, the branches and the
+ * commit are refused the same way, and a caller that is handed an empty
+ * description would read a pull request without one where the truth is that
+ * it could not be read.
+ *
  * A pull request without a **branch** or without its **head commit** is a
  * pull request this client cannot read: the branches and the commit are
  * what the checks are made against, and a pull request that answers with
@@ -850,12 +857,20 @@ function readSummary(body: unknown, status: number): ApiResult<PullRequestSummar
     return { ok: false, failure: { code: 'unreadable', status } };
   }
 
+  // The description is a text, or it is null: the platform spells a pull
+  // request without one as null, and that is known. Anything else is a
+  // description this client could not read.
+  const description = record?.['description'];
+  if (description !== null && typeof description !== 'string') {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
+
   return {
     ok: true,
     value: {
       id,
       title,
-      description: readString(record?.['description']) ?? '',
+      description: description ?? '',
       sourceBranch,
       destinationBranch,
       headCommit,

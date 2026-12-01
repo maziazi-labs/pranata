@@ -734,6 +734,39 @@ describe('the Jira client', () => {
     expect(answer.value.issue.fields?.['acceptanceCriteria']).toBeUndefined();
   });
 
+  it('names a field the site volunteered to a probe', async () => {
+    // The probe asked for one field and the site answered with that field
+    // and with another one. The field the probe asked for is read, and the
+    // other is named — the same answer the batch gives for a field of the
+    // site that nobody asked for.
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { summary: 'A ticket', description: null, labels: [] },
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { customfield_10111: 'A criterion', status: 'Open' },
+      }),
+    );
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableFields).toEqual(['status']);
+    expect(answer.value.issue.fields?.['status']).toBeUndefined();
+    expect(answer.value.issue.fields?.['customfield_10111']).toBe('A criterion');
+  });
+
   it('does not read a field named `__proto__` as a field of the ticket', async () => {
     // `__proto__` is a name every object carries, and a name that the
     // platform sends is a name of its own: it is not a field of the ticket,

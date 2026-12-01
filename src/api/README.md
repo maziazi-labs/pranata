@@ -220,11 +220,13 @@ A **probe** asks for one field, and it reads one field: a field the site
 volunteers in the answer to a probe is not read. The field the probe asked
 for is named as one this client cannot read, and the volunteered value is
 left out — the client asked for one field, and a field it did not ask for is
-not a field it may rely on. A probe that could not be read — the site
-answered with an error, or the call never arrived — does not take the other
-fields with it: the field is named, and the read of the ticket goes on. Only
-a refusal is a refusal of the **field**: the site does not have it, and it
-is named as refused.
+not a field it may rely on. The volunteered fields are **named**, the same
+way the fields the site volunteers to the batch are named: one read of one
+issue answers in one way, whatever the shape of the answer was. A probe that
+could not be read — the site answered with an error, or the call never
+arrived — does not take the other fields with it: the field is named, and
+the read of the ticket goes on. Only a refusal is a refusal of the
+**field**: the site does not have it, and it is named as refused.
 
 The number of criteria fields one read of an issue asks for is **bounded**:
 the fields beyond the bound are not asked for, and they are named, because
@@ -325,7 +327,8 @@ walk never reached, a directory whose calls were spent, a directory whose
 name could not go into a path, a directory whose pages ran out, an entry
 whose type could not be read, a path that names a directory outside the
 one that was read and a directory the platform named **twice** are seven
-different things, and all seven are named. The root of the repository is
+different things, and all seven are named. A directory is named **once**:
+the same name twice says nothing new. The root of the repository is
 written as `.`: it is the only directory that has no name of its own.
 
 The platform normally names the entries of a directory by their name in it.
@@ -359,10 +362,14 @@ be of that shape.
 
 A pull request without a **description** is a pull request with no
 description: the platform spells it as `null`, and a whole check must not go
-unknown over an empty field. A pull request without a **branch** or without
-its **head commit** is a pull request this client cannot read: the branches
-and the commit are what the checks are made against, and the read is refused
-rather than answering with an empty branch.
+unknown over an empty field. A description in any other shape — one the
+platform carried, or did not carry at all — is a description this client
+could not read, and the read is refused: a caller that is handed an empty
+description would read a pull request without one where the truth is that it
+could not be read. A pull request without a **branch** or without its **head
+commit** is a pull request this client cannot read: the branches and the
+commit are what the checks are made against, and the read is refused rather
+than answering with an empty branch.
 
 A directory whose page could not be read **fails the listing**, like a page
 of the diffstat fails the diffstat: a tree nobody may draw a conclusion from
