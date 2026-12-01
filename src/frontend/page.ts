@@ -7,25 +7,28 @@
  * here, away from the page, so that it can be tested without a browser and
  * so that the two pages cannot drift apart.
  *
- * The stages are the four things that can happen to a page:
+ * The stages are the three things that can happen to a page:
  *
- * - **no-target** — the page could not tell which pull request it is about.
  * - **waiting** — the page is still asking the server.
  * - **failed** — the server could not answer, and the page says so.
  * - **showing** — the page shows what the server answered.
  *
- * A page that failed is not a page that knows nothing: it knows the pull
- * request and it could not read what the app remembers about it. The two
- * sentences are different, and the pages keep them apart.
+ * A page that failed is not a page that knows nothing: the server knew which
+ * pull request the page is about, and it could not read what the app
+ * remembers about it. The two sentences are different, and the pages keep
+ * them apart.
+ *
+ * A page does **not** decide which pull request it is about. It asks the
+ * server, and the server reads the context of the platform: a page that
+ * could not read its own context still asks, and the sentence about a pull
+ * request the panel could not tell comes back in the answer of the server.
  */
 
 import type { PanelAnswer } from '../core/checkPanel';
-import { REASON_MERGE_STATE_UNREADABLE, REASON_PANEL_NO_TARGET } from '../modules/check/reasons';
+import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 
 /** What a page is showing. */
 export type PageStage =
-  /** The page could not tell which pull request it is about. */
-  | 'no-target'
   /** The page is still asking the server. */
   | 'waiting'
   /** The server could not answer. */
@@ -35,8 +38,6 @@ export type PageStage =
 
 /** What the page knows so far. */
 export interface PageInput {
-  /** Whether the page knows which pull request it is about. */
-  hasTarget: boolean;
   /** The answer of the server, when it came. */
   answer: PanelAnswer | null;
   /** Whether the read of the server failed. */
@@ -50,9 +51,6 @@ export interface PageInput {
  * @returns the stage the page is in
  */
 export function stageOf(input: PageInput): PageStage {
-  if (!input.hasTarget) {
-    return 'no-target';
-  }
   if (input.answer !== null) {
     return 'showing';
   }
@@ -70,8 +68,6 @@ export function stageOf(input: PageInput): PageStage {
  */
 export function noticeOf(stage: PageStage): string | null {
   switch (stage) {
-    case 'no-target':
-      return REASON_PANEL_NO_TARGET;
     case 'failed':
       return REASON_MERGE_STATE_UNREADABLE;
     case 'waiting':

@@ -8,15 +8,17 @@
  * panel and it does not list the things to fix.
  *
  * Like the panel, it **reads**: the card that renders writes nothing, and
- * it asks the server the same question the panel asks.
+ * it asks the server the same question the panel asks. It asks even when it
+ * could not read its own context: the server reads the context of the
+ * platform itself, and the words of the page are a fallback for it.
  */
 
 import React from 'react';
 import ForgeReconciler, { Lozenge, Spinner, Stack, Text } from '@forge/react';
-import { invoke } from '@forge/bridge';
 
 import type { PanelAnswer } from '../core/checkPanel';
-import { answerOf } from './answer';
+import { askStatus } from './ask';
+import { cardContentOf } from './card';
 import { noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
 
@@ -25,40 +27,39 @@ import { readPanelPayload } from './target';
  */
 const App = () => {
   const [answer, setAnswer] = React.useState<PanelAnswer | null>(null);
-  const [hasTarget, setHasTarget] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
 
   React.useEffect(() => {
     let live = true;
-    readPanelPayload()
-      .then((target) => {
+    const load = async (): Promise<void> => {
+      try {
+        const payload = await readPanelPayload();
+        // The card asks either way: the server reads the context of the
+        // platform itself, and a card that could not read its own context
+        // still has something to ask.
+        const read = await askStatus(payload);
         if (!live) return;
-        setHasTarget(target !== null);
-        if (target === null) return;
-        return invoke<PanelAnswer>('getCheckStatus', target).then((response) => {
-          if (!live) return;
-          const read = answerOf(response);
-          setAnswer(read);
-          setFailed(read === null);
-        });
-      })
-      // Nothing here throws: a card that cannot read says what it could not
-      // read, and it does not blame the pull request for it.
-      .catch(() => {
+        setAnswer(read);
+        setFailed(read === null);
+      } catch {
+        // Nothing here throws: a card that cannot read says what it could not
+        // read, and it does not blame the pull request for it.
         if (live) setFailed(true);
-      });
+      }
+    };
+    void load();
     return () => {
       live = false;
     };
   }, []);
 
-  const view = answer?.view ?? null;
-  const stage = stageOf({ hasTarget, answer, failed });
+  const content = cardContentOf(answer);
+  const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);
 
   return (
     <Stack space="space.100">
-      {view === null ? (
+      {content === null ? (
         stage === 'waiting' ? (
           <Spinner size="small" />
         ) : (
@@ -66,8 +67,10 @@ const App = () => {
         )
       ) : (
         <>
-          <Lozenge appearance={appearanceOf(view.outcome)}>{view.badge}</Lozenge>
-          <Text>{view.headline}</Text>
+          <Lozenge appearance={appearanceOf(answer?.view.outcome ?? 'unknown')}>
+            {content.badge}
+          </Lozenge>
+          <Text>{content.headline}</Text>
         </>
       )}
     </Stack>
@@ -76,6 +79,9 @@ const App = () => {
 
 /**
  * The colour of the badge of an outcome.
+ *
+ * A hold is red, a clearance is green, and the two answers that are not a
+ * pass are the two colours that say so without pretending.
  *
  * @param outcome what the card concluded
  * @returns the appearance of the badge

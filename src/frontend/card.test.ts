@@ -1,0 +1,61 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { cardContentOf } from './card';
+import type { PanelAnswer } from '../core/checkPanel';
+
+/**
+ * What the card of a pull request shows.
+ *
+ * The rule is one sentence: **the badge and the headline, and nothing
+ * else**. The content is decided away from the page, so it is held here —
+ * and the page itself is held by reading it, because a card that grew a
+ * button or a list of the things to fix would break the rule while every
+ * other test stayed green.
+ */
+
+/** An answer of the server. */
+const ANSWER: PanelAnswer = {
+  view: {
+    outcome: 'fail',
+    badge: 'Holding',
+    headline: 'Holding — 1 thing to fix first',
+    failures: ['No test file changed.'],
+    checkedAt: 'Checked at commit abc1234.',
+    status: 'NEEDS_FIX',
+  },
+  degradations: [],
+};
+
+describe('what the card shows', () => {
+  it('is the badge and the headline', () => {
+    expect(cardContentOf(ANSWER)).toEqual({
+      badge: 'Holding',
+      headline: 'Holding — 1 thing to fix first',
+    });
+  });
+
+  it('is nothing when there is no answer', () => {
+    expect(cardContentOf(null)).toBeNull();
+  });
+
+  it('holds nothing else', () => {
+    // The card shows two words. The things to fix, the commit and the
+    // degradations belong to the panel.
+    const content = cardContentOf(ANSWER);
+
+    expect(Object.keys(content ?? {}).sort()).toEqual(['badge', 'headline']);
+  });
+});
+
+describe('the page of the card', () => {
+  it('holds no button and lists nothing', () => {
+    // The card is read in a list of pull requests: it has no button of its
+    // own, and it does not list the things to fix.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+
+    expect(source).not.toContain('Button');
+    expect(source).not.toContain('failures');
+    expect(source).not.toContain('Clipboard');
+  });
+});

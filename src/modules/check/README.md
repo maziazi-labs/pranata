@@ -27,8 +27,11 @@ repository rather than in a plan document.
 | `../../frontend/panel.tsx` | The page of the panel: it reads, it shows, and it holds the one button. |
 | `../../frontend/card.tsx` | The page of the sidebar card: the badge and the headline, and nothing else. |
 | `../../frontend/page.ts` | What a page shows, away from the browser: the stage and the sentence of it. |
-| `../../frontend/answer.ts` | The two shapes the answer of the server arrives in. |
+| `../../frontend/answer.ts` | The two shapes the answer of the server arrives in, and the guard on what the page reads. |
+| `../../frontend/ask.ts` | What the page asks the server, and with what. |
 | `../../frontend/target.ts` | What the page sends to the server: the pull request it read from its own context. |
+| `../../frontend/clipboard.ts` | The clipboard of the browser, and the sentence a copy of the things to fix says. |
+| `../../frontend/card.ts` | What the card shows: the badge and the headline, and nothing else. |
 
 ## The order of the pipeline
 
@@ -318,16 +321,35 @@ holding one, and two runs would ask the model at the same time — which spends
 two credits. The press is therefore told that the run is held, and the panel
 shows what the run that is in flight concludes. A claim that has gone **cold**
 is taken over, and that is what makes a press work while the cooldown of the
-last run still lasts.
+last run still lasts. A claim that could not be **read** is not taken either:
+the press may not take a claim it cannot see, and it is told that the store
+could not be reached.
 
 **The panel never guesses a pull request.** A context that names no pull
 request and a payload that names none leave the panel with nothing to ask
 about, and it says that it could not tell which pull request it is about.
 
+**The page asks the server always.** The server reads the context of the
+platform itself, and it is the server that knows which pull request the
+panel was opened for. A page that could not read its own context still
+asks, and the sentence about a pull request the panel could not tell comes
+back in the answer of the server. The page does not decide which pull
+request it is about: it shows what the server said.
+
 **The write path names the pull request from the server's own context.** The
 words of the page are a fallback for the **read** only: a write spends a
 credit and writes down what the check found, so it is made for a pull request
-the server itself knows.
+the server itself knows. The run writes under the same repository the panel
+reads: `resolveRepository` keeps the uuid it was given, so the two cannot
+drift apart.
+
+> **What is not measured about the press.** The press path runs the whole
+> pipeline — the reads of the platform and, when the cache does not have the
+> answer, a call to the model. `docs/00-PLATFORM-CONSTRAINTS.md` records the
+> budget of the **merge check**, which reads the store and nothing else; no
+> budget has been measured for a UI resolver, and none is claimed here. The
+> press is a person waiting, and the panel says that the check is running
+> while it runs.
 
 **The card is the short form.** It shows the badge and the headline and
 nothing else: it never lists the things to fix and it never holds a button.
@@ -543,7 +565,10 @@ over in a way it did not plan for is said out loud in the log as well.
 | `panel.test.ts` | The panel of the module: the read writes nothing and asks no model, the state the check wrote is what the panel shows, a store that never answers is given up on and is `unknown`, the scope of a press is taken only for a request that names the pressed button, the run goes out under that scope with the cooldown bypassed, and a run that fell over does not take the state the pull request had with it. |
 | `resolver.test.ts` | The two definitions of the platform: `getCheckStatus` reads and writes nothing, `runCheckNow` runs only for a request that names the panel's own button **and** a pull request the server's own context names, a request that names another action is refused, a request that names no pull request is refused, a run that falls over does not fall over the resolver, and an unknown function is refused. |
 | `../../frontend/page.test.ts` | What a page of the panel shows: the wait while it is still asking, the answer when the server answered, the failure when the server could not answer, and the sentence each of them says — a failure of the server is not blamed on the pull request. |
-| `../../frontend/answer.test.ts` | The two shapes the answer of the server arrives in — the answer on its own, and the answer in the envelope — and that a shape the page cannot show is nothing rather than a half-shown answer. |
+| `../../frontend/answer.test.ts` | The two shapes the answer of the server arrives in — the answer on its own, and the answer in the envelope — that a shape the page cannot show is nothing rather than a half-shown answer, and that every field the page reads is **checked** and not asserted: the things to fix, the outcome, the status, the commit and what the run could not tell. |
+| `../../frontend/ask.test.ts` | What the page asks the server: it asks **even when it read nothing**, because the server reads the context of the platform itself, and a press names the action of the panel whether the page read a pull request or not. |
+| `../../frontend/card.test.ts` | What the card shows: the badge and the headline, and nothing else — and the page of the card holds no button and lists nothing. |
+| `../../frontend/clipboard.test.ts` | The copy of the things to fix: it says that the text reached the clipboard, and it says that the clipboard was out of reach when there is none and when the write throws. |
 | `../../frontend/target.test.ts` | What the page sends to the server: what it read from its own context, and nothing when the context names no pull request or could not be read. |
 
 The clients are stood in for in these tests and used for real in their own;

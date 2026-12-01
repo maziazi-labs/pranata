@@ -13,6 +13,10 @@
  * - **Copy fix instructions** takes the things to fix to the clipboard, so
  *   that they can be pasted into the work. The text is on the screen either
  *   way, so a clipboard that is out of reach costs the person nothing.
+ *
+ * The page asks the server **always**, even when it could not read its own
+ * context: the server reads the context of the platform itself, and it is
+ * the server that knows which pull request the panel was opened for.
  */
 
 import React from 'react';
@@ -25,36 +29,19 @@ import ForgeReconciler, {
   Stack,
   Text,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
 
 import type { PanelAnswer, PanelView } from '../core/checkPanel';
 import type { PanelPayload } from '../core/panelContext';
-import { PANEL_ACTION_RUN_CHECK } from '../core/panelContext';
 import {
   PANEL_BUTTON_COPY_FIX,
   PANEL_BUTTON_RUN_CHECK,
-  REASON_PANEL_COPIED,
-  REASON_PANEL_COPY_FAILED,
   REASON_PANEL_RUN_FAILED,
   REASON_PANEL_RUNNING,
 } from '../modules/check/reasons';
-import { answerOf } from './answer';
+import { askRun, askStatus } from './ask';
+import { clipboardOf, copyText } from './clipboard';
 import { noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
-
-/**
- * The clipboard of the browser, when it has one.
- *
- * The page runs in the frame of the platform, and the clipboard is not
- * always there. The type is written down here rather than taken from the
- * browser's own: the app does not depend on a library of the browser.
- */
-function clipboardOf(): { writeText: (text: string) => Promise<void> } | null {
-  const holder = globalThis as unknown as {
-    navigator?: { clipboard?: { writeText: (text: string) => Promise<void> } };
-  };
-  return holder.navigator?.clipboard ?? null;
-}
 
 /**
  * The page of the panel.
@@ -68,23 +55,25 @@ const App = () => {
 
   React.useEffect(() => {
     let live = true;
-    readPanelPayload()
-      .then((target) => {
+    const load = async (): Promise<void> => {
+      try {
+        const target = await readPanelPayload();
         if (!live) return;
         setPayload(target);
-        if (target === null) return;
-        return invoke<PanelAnswer>('getCheckStatus', target).then((response) => {
-          if (!live) return;
-          const read = answerOf(response);
-          setAnswer(read);
-          setFailed(read === null);
-        });
-      })
-      // Nothing here throws: a page that cannot read its own state says so
-      // rather than showing an empty screen.
-      .catch(() => {
+        // The page asks either way: the server reads the context of the
+        // platform itself, and a page that could not read its own context
+        // still has something to ask.
+        const read = await askStatus(target);
+        if (!live) return;
+        setAnswer(read);
+        setFailed(read === null);
+      } catch {
+        // Nothing here throws: a page that cannot read its own state says so
+        // rather than showing an empty screen.
         if (live) setFailed(true);
-      });
+      }
+    };
+    void load();
     return () => {
       live = false;
     };
@@ -92,15 +81,10 @@ const App = () => {
 
   /** Asks the server to run the check again. */
   const runCheck = async (): Promise<void> => {
-    if (payload === null) return;
     setRunning(true);
     setNotice(null);
     try {
-      const response = await invoke<PanelAnswer>('runCheckNow', {
-        ...payload,
-        panelAction: PANEL_ACTION_RUN_CHECK,
-      });
-      const read = answerOf(response);
+      const read = await askRun(payload);
       if (read === null) {
         // The answer was not one the page can read: the run is not known to
         // have happened, and the page says so.
@@ -119,23 +103,11 @@ const App = () => {
 
   /** Takes the things to fix to the clipboard. */
   const copyInstructions = async (view: PanelView): Promise<void> => {
-    const clipboard = clipboardOf();
-    if (clipboard === null) {
-      setNotice(REASON_PANEL_COPY_FAILED);
-      return;
-    }
-    try {
-      await clipboard.writeText(view.failures.join('\n'));
-      setNotice(REASON_PANEL_COPIED);
-    } catch {
-      // The clipboard was out of reach. The text is on the screen, so the
-      // person can take it by hand.
-      setNotice(REASON_PANEL_COPY_FAILED);
-    }
+    setNotice(await copyText(view.failures.join('\n'), clipboardOf()));
   };
 
   const view = answer?.view ?? null;
-  const stage = stageOf({ hasTarget: payload !== null, answer, failed });
+  const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);
   const isIdle = !running;
 
@@ -176,7 +148,7 @@ const App = () => {
       )}
 
       <Inline space="space.100" shouldWrap>
-        <Button isDisabled={!isIdle || payload === null} onClick={() => void runCheck()}>
+        <Button isDisabled={!isIdle} onClick={() => void runCheck()}>
           {PANEL_BUTTON_RUN_CHECK}
         </Button>
         {view !== null && view.failures.length > 0 && (

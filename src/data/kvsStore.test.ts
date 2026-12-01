@@ -71,12 +71,17 @@ const fake = vi.hoisted(() => {
     vanishOnGet: false,
   };
   const setOptions = new Map<string, { ttl?: { value: number; unit: string }; keyPolicy?: string }>();
+  /** The keys the store cannot be reached for, one at a time. */
+  const unreadableKeys = new Set<string>();
 
   const kvs = {
     async get<T>(key: string): Promise<T | undefined> {
       counters.reads += 1;
       if (switches.failGet) {
         throw new Error('the store cannot be reached');
+      }
+      if (unreadableKeys.has(key)) {
+        throw new Error('the store cannot be reached for this key');
       }
       if (switches.vanishOnGet) {
         store.delete(key);
@@ -151,7 +156,7 @@ const fake = vi.hoisted(() => {
     },
   };
 
-  return { store, counters, switches, setOptions, kvs };
+  return { store, counters, switches, setOptions, unreadableKeys, kvs };
 });
 
 vi.mock('@forge/kvs', () => ({
@@ -197,6 +202,7 @@ function state(overrides: Partial<PrState> = {}): PrState {
 beforeEach(() => {
   fake.store.clear();
   fake.setOptions.clear();
+  fake.unreadableKeys.clear();
   fake.counters.reads = 0;
   fake.counters.writes = 0;
   fake.counters.deletes = 0;
@@ -677,6 +683,32 @@ describe('kvsStore — the burst debounce', () => {
     // The claim of the run in flight is the one that is still there.
     expect(await completeLlmRun(eventScope(EVENT), REPO, 7, inFlight.claimId ?? '')).toBe(true);
     expect(fake.store.has(prClaimKey(REPO, 7))).toBe(false);
+  });
+
+  it('does not let a press take a claim it could not read', async () => {
+    // A claim that cannot be read may be held by a run that is asking the
+    // model right now, and the press may not take a claim it cannot see:
+    // two runs asking the model at once spend two credits for one answer.
+    const inFlight = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+    });
+    fake.unreadableKeys.add(prClaimKey(REPO, 7));
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 2_000,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(false);
+    expect(press.reason).toBe('unavailable');
+    expect(press.claimId).toBeNull();
+
+    fake.unreadableKeys.clear();
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7, inFlight.claimId ?? '')).toBe(true);
   });
 
   it('keeps the cooldown of one pull request out of another', async () => {

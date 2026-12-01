@@ -1561,10 +1561,10 @@ async function tryClaim(
     await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
   } catch {
     const stored = await readClaim(key);
-    if (stored === null) {
+    if (stored.kind === 'unreadable') {
       return { outcome: 'unavailable' };
     }
-    const other = parseLlmRun(stored);
+    const other = stored.kind === 'found' ? parseLlmRun(stored.value) : null;
     if (other !== null && other.id === record.id) {
       // Our own claim is stored: the answer was lost on the way back.
       return { outcome: 'taken' };
@@ -1580,10 +1580,10 @@ async function tryClaim(
     return await takeOver(key, record, now, holdMs);
   }
   const stored = await readClaim(key);
-  if (stored === null) {
+  if (stored.kind === 'unreadable') {
     return { outcome: 'unavailable' };
   }
-  const mine = parseLlmRun(stored);
+  const mine = stored.kind === 'found' ? parseLlmRun(stored.value) : null;
   if (mine !== null && mine.id === record.id) {
     return { outcome: 'taken' };
   }
@@ -1628,8 +1628,14 @@ async function forceClaim(
   holdMs: number,
 ): Promise<ClaimOutcome> {
   const before = await readClaim(key);
-  if (before !== null) {
-    const other = parseLlmRun(before);
+  if (before.kind === 'unreadable') {
+    // The claim could not be read: this caller does not know whether a run
+    // is holding one, and it may not take a claim it could not see. Two runs
+    // asking the model at once spend two credits for one answer.
+    return { outcome: 'unavailable' };
+  }
+  if (before.kind === 'found') {
+    const other = parseLlmRun(before.value);
     if (other !== null && other.id !== record.id) {
       const age = Math.max(0, now - other.at);
       if (age < holdMs) {
@@ -1645,10 +1651,10 @@ async function forceClaim(
     return { outcome: 'unavailable' };
   }
   const stored = await readClaim(key);
-  if (stored === null) {
+  if (stored.kind !== 'found') {
     return { outcome: 'unavailable' };
   }
-  const mine = parseLlmRun(stored);
+  const mine = parseLlmRun(stored.value);
   if (mine !== null && mine.id === record.id) {
     return { outcome: 'taken' };
   }
@@ -1673,10 +1679,10 @@ async function takeOver(
     return { outcome: 'unavailable' };
   }
   const stored = await readClaim(key);
-  if (stored === null) {
+  if (stored.kind !== 'found') {
     return { outcome: 'unavailable' };
   }
-  const mine = parseLlmRun(stored);
+  const mine = parseLlmRun(stored.value);
   if (mine !== null && mine.id === record.id) {
     return { outcome: 'taken' };
   }
@@ -1690,12 +1696,32 @@ async function takeOver(
   };
 }
 
+/**
+ * What a read of the claim found.
+ *
+ * The three kinds are the three things such a read can be: the claim is
+ * there, there is no claim, or the store could not be reached. The last one
+ * is **not** the same as the second one: a caller that may not see a claim
+ * may not take one either.
+ */
+type ClaimRead =
+  /** The claim is there. */
+  | { kind: 'found'; value: unknown }
+  /** There is no claim: the key is not there. */
+  | { kind: 'absent' }
+  /** The store could not be reached. */
+  | { kind: 'unreadable' };
+
 /** Read the claim, when the store can answer. */
-async function readClaim(key: string): Promise<unknown> {
+async function readClaim(key: string): Promise<ClaimRead> {
   try {
-    return await kvs.get<unknown>(key);
+    const value = await kvs.get<unknown>(key);
+    if (value === undefined || value === null) {
+      return { kind: 'absent' };
+    }
+    return { kind: 'found', value };
   } catch {
-    return null;
+    return { kind: 'unreadable' };
   }
 }
 

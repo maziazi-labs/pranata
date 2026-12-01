@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { readPanelContextTarget, readPanelPayloadTarget } from './panelContext';
+import {
+  PANEL_ACTION_RUN_CHECK,
+  readPanelAction,
+  readPanelContextTarget,
+  readPanelPayloadTarget,
+} from './panelContext';
 
 /**
  * Reading the pull request a panel is about.
@@ -105,5 +110,21 @@ describe('the payload of a panel', () => {
     expect(readPanelPayloadTarget({ repositoryUuid: BRACED })).toBeNull();
     expect(readPanelPayloadTarget({ repositoryUuid: BRACED, prId: 0 })).toBeNull();
     expect(readPanelPayloadTarget(null)).toBeNull();
+  });
+});
+
+describe('the action a request names', () => {
+  it('is the name of the action that was pressed', () => {
+    expect(readPanelAction({ panelAction: PANEL_ACTION_RUN_CHECK })).toBe(PANEL_ACTION_RUN_CHECK);
+  });
+
+  it('is nothing when the request names no action', () => {
+    // A panel that renders is not a person asking, and the write path may
+    // not be reached by accident.
+    expect(readPanelAction({})).toBeNull();
+    expect(readPanelAction({ panelAction: '' })).toBeNull();
+    expect(readPanelAction({ panelAction: 42 })).toBeNull();
+    expect(readPanelAction(null)).toBeNull();
+    expect(readPanelAction('runCheck')).toBeNull();
   });
 });
