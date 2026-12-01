@@ -89,7 +89,9 @@ The prompt has to **fit** the budget of the call. The room for the diff is
 measured before the diff is packed, and what the packer adds on top of the
 diff — the note about what it left out — is part of the message and was not
 in that room. So the message is measured as it is sent, and the diff is packed
-again into what is left.
+again into what is left. A message that still does not fit after the packing
+is **not sent**: the check says that the context did not fit the budget, and
+it spends nothing.
 
 ## The gate
 
@@ -115,6 +117,29 @@ new here — they are the rules of the core (`src/core/checkVerdict.ts`):
 - **The status is written on a transition only.** The store skips a write
   that would say what it already says, so a check that found nothing new
   costs nothing. The result of the check says whether the store wrote.
+
+## What the audit is asked about
+
+The model is asked about a pull request that this app **knows**: the list of
+the changed files is the whole list, the diff is there to read, the ticket is
+read whole, and its comments and its links are read whole. A read that came
+back in part is not asked about: the answer would be cached under the digest
+of a context that is only half there, and the next run would read that
+answer back as if it were whole.
+
+Three things are therefore never asked about, and each of them says why:
+
+- **A list of the changed files that is a part of one.** The model would be
+  asked about a pull request that is not this one: the file it does not see
+  may be the one that answers the criterion.
+- **A diff that holds nothing.** The hash of an empty diff is not the key of
+  an answer, and there is nothing in it to answer about.
+- **A message that does not fit the budget of the call.** Nothing is sent,
+  and the check says that the context did not fit.
+
+The degradations a run carries are the degradations of the **whole verdict**:
+a deterministic check that could not answer says so as well, and not only
+the audit.
 
 ## What is written, and what is not
 
@@ -156,10 +181,10 @@ The burst of pushes holds the **model** back, and only the model: the
 deterministic checks run whatever the claim says, because they cost nothing
 and they are the ones that may hold a pull request.
 
-A claim is released by the run that **took** it. A run that answered from the
-cache took no claim, so it releases none: the claim of a run that is still
-asking the model belongs to that run, and releasing it would let a second run
-start while the first one is still going.
+A claim is released by the run that **took** it, and only that claim: the
+token of the claim says whose it is, and a run that releases a claim of
+another one would let a second run start while the first one is still going.
+A run that answered from the cache took no claim, so it releases none.
 
 The identity of a run is the hash of the **filtered** diff and the digest of
 the sliced context, never the commit SHA: a push that only touches a

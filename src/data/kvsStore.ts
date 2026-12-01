@@ -262,6 +262,15 @@ export interface LlmClaim {
   allowed: boolean;
   /** What made the decision. */
   reason: 'claimed' | 'bypassed' | 'held' | 'already-audited' | 'unavailable';
+  /**
+   * The token of the claim this run took, or `null` when it took none.
+   *
+   * The token tells this run's claim apart from another one, and it is what
+   * the run hands back when it releases the claim: a run that released a
+   * claim it does not hold would let a second run start while the first one
+   * is still asking the model.
+   */
+  claimId: string | null;
   /** When the model last ran, in epoch milliseconds, or `null` if never. */
   lastRunAt: number | null;
   /** The diff the last run answered for, or `null` when it is not known. */
@@ -752,6 +761,7 @@ export async function claimLlmRun(
     return {
       allowed: false,
       reason: 'unavailable',
+      claimId: null,
       lastRunAt: null,
       lastRunDiffHash: null,
       lastRunContextDigest: null,
@@ -763,6 +773,7 @@ export async function claimLlmRun(
   const lastRunState: LlmClaim['lastRunState'] =
     last.kind === 'found' ? 'readable' : last.kind === 'unreadable' ? 'unreadable' : 'none';
   const about = {
+    claimId: null,
     lastRunAt: record?.at ?? null,
     lastRunDiffHash: record?.diffHash ?? null,
     lastRunContextDigest: record?.contextDigest ?? null,
@@ -813,6 +824,7 @@ export async function claimLlmRun(
       allowed: false,
       reason: 'held',
       retryAfterMs: taken.retryAfterMs,
+      claimId: null,
       lastRunAt: taken.other.at,
       lastRunDiffHash: taken.other.diffHash,
       lastRunContextDigest: taken.other.contextDigest,
@@ -824,6 +836,7 @@ export async function claimLlmRun(
   return {
     allowed: true,
     reason: bypass ? 'bypassed' : 'claimed',
+    claimId: claim.id,
     lastRunAt: now,
     lastRunDiffHash: identity.diffHash,
     lastRunContextDigest: identity.contextDigest,
@@ -840,12 +853,22 @@ export async function claimLlmRun(
  * claim that is never released is taken over once it has gone cold, so the
  * worst case is one wait, not a lock.
  *
- * Returns whether there was a claim to release.
+ * The claim is released only when it is the one this run took. A claim that
+ * belongs to another run — a run that took it over, or one that started
+ * after this one — is left alone: releasing it would let a third run start
+ * while the run that holds it is still asking the model.
+ *
+ * @param scope the scope the write happens under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param claimId the token of the claim this run took
+ * @returns whether a claim was released
  */
 export async function completeLlmRun(
   scope: WriteScope,
   repoUuid: string,
   prId: number | string,
+  claimId: string,
 ): Promise<boolean> {
   requireWriteScope(scope);
   const key = prClaimKey(repoUuid, prId);
@@ -856,6 +879,12 @@ export async function completeLlmRun(
     return false;
   }
   if (stored === undefined || stored === null) {
+    return false;
+  }
+  // The claim that is stored is not this run's claim: it belongs to another
+  // run, and this run does not release it.
+  const held = parseLlmRun(stored);
+  if (held === null || held.id !== claimId) {
     return false;
   }
   try {

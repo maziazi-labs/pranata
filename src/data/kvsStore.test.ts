@@ -494,7 +494,7 @@ describe('kvsStore — the scopes that allow a write', () => {
       claimLlmRun(forgedEvent, { repoUuid: REPO, prId: 7 }),
     ).rejects.toBeInstanceOf(KvsStoreError);
     await expect(
-      completeLlmRun(forgedEvent, REPO, 7),
+      completeLlmRun(forgedEvent, REPO, 7, 'claim-token'),
     ).rejects.toBeInstanceOf(KvsStoreError);
     await expect(
       writeAuditCache(forgedEvent, 'diff', 'ctx', { verdict: 'hold' }),
@@ -963,19 +963,45 @@ describe('kvsStore — the burst debounce', () => {
   });
 
   it('releases the claim when the run is over', async () => {
-    await claimLlmRun(eventScope(EVENT), {
+    const claim = await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
       now: 1_000,
       cooldownMs: 0,
     });
 
-    expect(await completeLlmRun(eventScope(EVENT), REPO, 7)).toBe(true);
+    expect(claim.claimId).not.toBeNull();
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7, claim.claimId ?? '')).toBe(true);
+    expect(fake.store.has(prClaimKey(REPO, 7))).toBe(false);
+  });
+
+  it('does not release a claim that belongs to another run', async () => {
+    // The claim was taken over by another run while this one was asking the
+    // model: releasing it would let a third run start while the run that
+    // holds it is still going.
+    const claim = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      cooldownMs: 0,
+    });
+    const other = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 2_000,
+      cooldownMs: 0,
+      bypass: true,
+    });
+
+    expect(other.claimId).not.toBe(claim.claimId);
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7, claim.claimId ?? '')).toBe(false);
+    expect(fake.store.has(prClaimKey(REPO, 7))).toBe(true);
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7, other.claimId ?? '')).toBe(true);
     expect(fake.store.has(prClaimKey(REPO, 7))).toBe(false);
   });
 
   it('says there was no claim to release', async () => {
-    expect(await completeLlmRun(eventScope(EVENT), REPO, 7)).toBe(false);
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7, 'claim-token')).toBe(false);
   });
 });
 

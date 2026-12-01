@@ -54,7 +54,7 @@ import { sliceExternalContext, slicedContextText } from '../../core/contextSlice
 import { classifyChangedFile, evaluateTestEvidence } from '../../core/testEvidence';
 import { evaluateMixedIntent } from '../../core/mixedIntentHeuristic';
 import { toCheckResult, toHeuristicResult } from '../../core/checkResults';
-import { verdictBlocks, verdictFindings, verdictOutcome } from '../../core/checkVerdict';
+import { verdictBlocks, verdictDegradations, verdictFindings, verdictOutcome } from '../../core/checkVerdict';
 import { rankByRisk } from '../../core/riskRank';
 import type { BugHistoryEntry, RankedFile } from '../../core/riskRank';
 import { unwrapUuid } from '../../core/uuid';
@@ -79,7 +79,7 @@ import {
 import type { WriteScope } from '../../data/kvsStore';
 import { readBugHistory } from '../../data/ownershipRepo';
 import { toAuditResult } from './audit';
-import { REASON_NO_CHANGED_FILES } from '../../llm/reasons';
+import { REASON_NO_CHANGED_FILES, REASON_OUT_OF_BUDGET } from '../../llm/reasons';
 import {
   REASON_CHANGES_UNREADABLE,
   REASON_COMMENTS_UNREADABLE,
@@ -237,7 +237,10 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // model is not asked about an empty one, and the empty diff is not the
   // hash the cache is keyed by either.
   const filtered = diff.ok ? filterCleanDiff(diff.value) : null;
-  const filteredDiff = filtered === null || filtered.unsupported ? null : { diff: filtered.diff };
+  const filteredDiff =
+    filtered === null || filtered.unsupported || filtered.diff.trim() === ''
+      ? null
+      : { diff: filtered.diff };
 
   const audit = await runAudit({
     pr,
@@ -248,6 +251,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     issue,
     comments,
     links,
+    changesAreWhole,
     changedFiles: changedFiles.map((file) => file.path),
     diffstat: changedFiles,
     filteredDiff,
@@ -294,7 +298,10 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     );
   }
 
-  return { status, verdict, written, degradations: audit.degradations };
+  // The degradations are the ones of the whole verdict: a deterministic check
+  // that could not answer says so as well, and the audit's own degradation
+  // is in its heuristic.
+  return { status, verdict, written, degradations: verdictDegradations(verdict) };
 }
 
 /**
@@ -303,8 +310,6 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
 interface AuditRun {
   /** The audit as a contribution to the verdict. */
   result: HeuristicResult;
-  /** The reasons the audit could not give a full answer. */
-  degradations: Degradation[];
 }
 
 /** What the audit needs to know. */
@@ -325,6 +330,8 @@ interface AuditInput {
   comments: ApiResult<{ comments: JiraCommentPayload[]; complete: boolean }> | null;
   /** The links of the ticket, as they were read. */
   links: ApiResult<{ links: JiraRemoteLink[]; complete: boolean }> | null;
+  /** Whether the list of the changed files is the whole list. */
+  changesAreWhole: boolean;
   /** The paths the pull request changed. */
   changedFiles: readonly string[];
   /** The files the pull request changed, with their churn. */
@@ -354,6 +361,13 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   if (input.filteredDiff === null) {
     // The diff is what the model reads, and the hash of it is what the cache
     // is keyed by. Without it there is nothing to ask about.
+    return unknownAudit(REASON_CHANGES_UNREADABLE);
+  }
+  if (!input.changesAreWhole) {
+    // The list of the changed files is a part of the whole, so the model
+    // would be asked about a pull request that is not this one: the file it
+    // does not see may be the one that answers the criterion. The audit
+    // cannot conclude, and it says so instead of asking.
     return unknownAudit(REASON_CHANGES_UNREADABLE);
   }
   if (input.changedFiles.length === 0) {
@@ -462,12 +476,17 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   };
 
   // The diff is packed into the room that is left in the budget of the call.
-  const { prompt } = packAuditPrompt({
+  const { prompt, fits } = packAuditPrompt({
     promptInput,
     files: packerFiles(input.filteredDiff.diff),
     diffstat: input.diffstat,
     ranked,
   });
+  if (!fits) {
+    // A message that does not fit the budget of one call is not sent: the
+    // check says why, and it spends nothing.
+    return unknownAudit(REASON_OUT_OF_BUDGET);
+  }
 
   // The claim: the burst of pushes must not spend a credit on every push.
   const claim = await claimLlmRun(input.scope, {
@@ -494,11 +513,12 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     scope: input.scope,
   });
 
-  if (claim.allowed) {
-    // The claim is released only when this run took it. A run that answered
-    // from the cache took no claim, and releasing one it does not hold would
-    // let a second run start while the first one is still asking the model.
-    await completeLlmRun(input.scope, input.pr.repoUuid, input.pr.prId);
+  if (claim.allowed && claim.claimId !== null) {
+    // The claim is released only when this run took it, and the token of the
+    // claim says whose it is: a run that answered from the cache took no
+    // claim, and a run that releases a claim of another one would let a
+    // second run start while the first one is still asking the model.
+    await completeLlmRun(input.scope, input.pr.repoUuid, input.pr.prId, claim.claimId);
   }
 
   if (answer.kind !== 'answered') {
@@ -507,7 +527,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     return unknownAudit(answer.reason);
   }
 
-  return { result: toAuditResult(answer.value, issueKey), degradations: [] };
+  return { result: toAuditResult(answer.value, issueKey) };
 }
 
 /** How many times the diff is packed again when the message does not fit. */
@@ -589,7 +609,7 @@ function packAuditPrompt(input: {
   files: PackerFile[];
   diffstat: DiffstatFile[];
   ranked: RankedFile[];
-}): { prompt: BuiltPrompt; packed: PackedContext } {
+}): { prompt: BuiltPrompt; packed: PackedContext; fits: boolean } {
   const pack = (budget: number): { prompt: BuiltPrompt; packed: PackedContext } => {
     const packed = packContext({
       files: input.files,
@@ -608,13 +628,26 @@ function packAuditPrompt(input: {
   let budget = auditDiffRoom(input.promptInput);
   let result = pack(budget);
   for (let round = 0; round < MAX_PACK_ROUNDS; round += 1) {
+    if (fitsInBudget(result.prompt)) break;
     const over = estimateTokens(result.prompt.user) - auditUserMessageBudget();
-    if (over <= 0) break;
     budget = Math.max(0, budget - over - PACK_MARGIN_TOKENS);
     result = pack(budget);
   }
 
-  return result;
+  return { prompt: result.prompt, packed: result.packed, fits: fitsInBudget(result.prompt) };
+}
+
+/**
+ * Whether a message fits the budget of one call.
+ *
+ * The message is measured as it is sent: what the packer adds on top of the
+ * diff is part of the message and was not in the room.
+ *
+ * @param prompt the message that would be sent
+ * @returns whether the message fits
+ */
+function fitsInBudget(prompt: BuiltPrompt): boolean {
+  return estimateTokens(prompt.user) <= auditUserMessageBudget();
 }
 
 /**
@@ -631,7 +664,6 @@ function unknownAudit(reason: string): AuditRun {
       findings: [],
       degraded: { status: 'unknown', reason },
     },
-    degradations: [{ status: 'unknown', reason }],
   };
 }
 

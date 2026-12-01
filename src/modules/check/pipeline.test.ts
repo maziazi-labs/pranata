@@ -14,6 +14,7 @@ import {
   REASON_NO_TICKET,
   REASON_TICKET_UNREADABLE,
 } from './reasons';
+import { REASON_OUT_OF_BUDGET } from '../../llm/reasons';
 import { estimateTokens } from '../../core/contextPacker';
 import { auditUserMessageBudget } from '../../llm/prompts';
 
@@ -116,6 +117,7 @@ vi.mock('../../data/kvsStore', async () => {
       scope: WriteScope,
       repoUuid: string,
       prId: number | string,
+      claimId: string,
     ) => Promise<boolean>;
   };
 
@@ -126,6 +128,7 @@ vi.mock('../../data/kvsStore', async () => {
         return {
           allowed: false,
           reason: 'already-audited',
+          claimId: null,
           retryAfterMs: 0,
           lastRunAt: options.now ?? Date.now(),
           lastRunDiffHash: options.diffHash ?? null,
@@ -139,9 +142,10 @@ vi.mock('../../data/kvsStore', async () => {
       scope: WriteScope,
       repoUuid: string,
       prId: number | string,
+      claimId: string,
     ): Promise<boolean> {
       claims.released += 1;
-      return actual.completeLlmRun(scope, repoUuid, prId);
+      return actual.completeLlmRun(scope, repoUuid, prId, claimId);
     },
   };
 });
@@ -397,6 +401,95 @@ describe('the gate of the check', () => {
     expect(result.status).toBeNull();
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_TICKET_UNREADABLE,
+    );
+  });
+
+  it('does not ask the model when the list of the changed files is a part of one', async () => {
+    // The list of the changed files is a part of the whole, so the model
+    // would be asked about a pull request that is not this one.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: false,
+      },
+      status: 200,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CHANGES_UNREADABLE,
+    );
+  });
+
+  it('says what the deterministic check could not answer', async () => {
+    // The degradation of a check that could not answer is a degradation of
+    // the run as well, and not only of the audit.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: false,
+      },
+      status: 200,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const reasons = result.degradations.map((degradation) => degradation.reason);
+    expect(reasons.filter((reason) => reason === REASON_CHANGES_UNREADABLE).length).toBe(2);
+  });
+
+  it('does not ask the model about an empty diff, and keys no cache by it', async () => {
+    // The platform answered a diff that holds nothing: there is nothing to
+    // ask about, and the hash of an empty diff is not the key of an answer.
+    clients.diff = { ok: true, value: '', status: 200 };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CHANGES_UNREADABLE,
+    );
+    const cacheKeys = [...store.entries.keys()].filter((key) => key.includes('audit'));
+    expect(cacheKeys).toEqual([]);
+  });
+
+  it('says the context did not fit when the message is too large', async () => {
+    // The list of the changed files is in the message and cannot be packed
+    // away, so a pull request that changed very many files does not fit the
+    // budget of one call — and nothing is sent.
+    const files = Array.from({ length: 500 }, (_, index) => ({
+      path: `src/export/report-${index}.ts`,
+      status: 'modified' as const,
+      linesAdded: 1,
+      linesRemoved: 0,
+    }));
+    clients.diffstat = { ok: true, value: { files, complete: true }, status: 200 };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_OUT_OF_BUDGET,
     );
   });
 
