@@ -11,6 +11,20 @@
   npm test
   ```
 
+## Releases
+
+- The version of the app is the `version` of `package.json`, and
+  **release-please** is what moves it: every merge to `main` makes the
+  **Versioning** workflow open a *release PR* that bumps the version, and the
+  tag and the GitHub release are made when that release PR is merged.
+- The release PR is an ordinary pull request — it goes through the same
+  checks as any other, and **a person merges it**. The workflow never merges
+  anything itself.
+- The commits that reach `main` decide the bump: a `feat:` is a minor
+  version, a `fix:` or a `perf:` is a patch, and a `docs:` or a `chore:` is
+  no release at all.
+- The **Versioning** workflow can also be run by hand from the Actions tab.
+
 ## Engineering Guardrails
 
 - Do not introduce external network calls outside Atlassian/Bitbucket (`Runs on Atlassian`, no `permissions.external` in `manifest.yml`).
