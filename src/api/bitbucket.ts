@@ -172,9 +172,10 @@ export interface RepositoryListing {
    * The tree is the one listing that reads more than one thing at a time, so
    * it is also the one listing that has to say **which** of its directories
    * were left out. A directory the walk never reached, a directory whose
-   * calls were spent, a directory whose name could not go into a path and a
-   * directory whose pages ran out are four different things, and all four
-   * are named here.
+   * calls were spent, a directory whose name could not go into a path, a
+   * directory whose pages ran out, an entry whose type could not be read and
+   * a path that names a directory outside the one that was read are six
+   * different things, and all six are named here.
    */
   unreadDirectories: string[];
 }
@@ -547,6 +548,38 @@ function labelOf(segments: readonly string[]): string {
   return segments.length === 0 ? '.' : segments.join('/');
 }
 
+/**
+ * The segments of a path that the platform spelled from the root.
+ *
+ * A path is read only when every one of its parts can go into a path on its
+ * own: a part that walks up the path, or that is empty, is a path this
+ * client does not walk.
+ *
+ * @param name the path, as the platform spelled it
+ * @returns the segments of the path, or `null` when it cannot be walked
+ */
+function pathParts(name: string): string[] | null {
+  const parts = name.split('/');
+  const segments: string[] = [];
+  for (const part of parts) {
+    if (!isPathName(part)) return null;
+    segments.push(part);
+  }
+  return segments;
+}
+
+/**
+ * Whether a path of the repository lies in a directory of it.
+ *
+ * @param segments the segments of the path, from the root
+ * @param directory the segments of the directory that was read
+ * @returns whether the path is in the directory
+ */
+function liesIn(segments: readonly string[], directory: readonly string[]): boolean {
+  if (segments.length <= directory.length) return false;
+  return directory.every((part, index) => segments[index] === part);
+}
+
 /** What one directory of the repository holds. */
 interface DirectoryOutcome {
   /** The paths of the files in the directory, from the root of the repository. */
@@ -554,11 +587,13 @@ interface DirectoryOutcome {
   /** The directories in it, as the segments of their paths. */
   directories: string[][];
   /**
-   * The directories of this level that were not read.
+   * The directories and the entries of this level that were not read.
    *
    * A directory that was never reached, a directory whose calls were spent,
-   * a directory whose name could not go into a path and a directory whose
-   * pages ran out are four different things, and all four are named.
+   * a directory whose name could not go into a path, a directory whose pages
+   * ran out, an entry whose type could not be read and a path that names a
+   * directory outside the one that was read are six different things, and all
+   * six are named.
    */
   unread: string[];
   /** Whether every page of the directory was read. */
@@ -679,24 +714,57 @@ async function readDirectory(
         continue;
       }
       const type = readString(record?.['type']);
+      if (type !== 'commit_file' && type !== 'commit_directory') {
+        // The entry does not say what it is. Whether it is a file or a
+        // directory is not known, so it is left out and named: a subtree
+        // that is not walked is a subtree the caller may not call empty.
+        complete = false;
+        unread.push(name.includes('/') ? name : [...segments, name].join('/'));
+        continue;
+      }
       if (type === 'commit_directory') {
-        // A name that cannot go into a path is a directory this client does
-        // not read; the tree is not whole, and the caller has to know that.
-        if (!isPathName(name)) {
-          complete = false;
-          unread.push([...segments, name].join('/'));
+        if (!name.includes('/')) {
+          // A name that cannot go into a path is a directory this client does
+          // not read; the tree is not whole, and the caller has to know that.
+          if (!isPathName(name)) {
+            complete = false;
+            unread.push([...segments, name].join('/'));
+            continue;
+          }
+          directories.push([...segments, name]);
           continue;
         }
-        directories.push([...segments, name]);
-      } else if (name.includes('/')) {
+        // The platform named a path from the root where a name in this
+        // directory was expected. The walk goes on with the path, so that the
+        // subtree under it is not lost, and the listing stays a part of the
+        // tree: a shape this client does not know is not a shape it may call
+        // whole.
+        complete = false;
+        const parts = pathParts(name);
+        if (parts === null) {
+          // A path that cannot go into a path is a directory this client
+          // does not read; it is named.
+          unread.push(name);
+          continue;
+        }
+        if (!liesIn(parts, segments)) {
+          // The path names a directory outside the one that was read: it is
+          // not a child of it, it is not walked, and it is named.
+          unread.push(name);
+          continue;
+        }
+        directories.push(parts);
+        continue;
+      }
+      if (name.includes('/')) {
         // The platform named a path from the root where a name in this
         // directory was expected. The path is taken as it is given, and the
         // listing says that it is a part of the tree.
         complete = false;
         files.push(name);
-      } else {
-        files.push([...segments, name].join('/'));
+        continue;
       }
+      files.push([...segments, name].join('/'));
     }
 
     const page = readPage(envelope, entries.length);

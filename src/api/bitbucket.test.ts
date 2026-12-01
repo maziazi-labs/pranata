@@ -814,6 +814,68 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/index.ts']);
   });
 
+  it('walks into a directory the platform named as a path from the root', async () => {
+    // The platform spelled the directory as a path from the root: the walk
+    // goes on with it, so that the subtree under it is not lost, and the
+    // listing stays a part of the tree.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/api', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/api/client.ts']);
+    expect(answer.value.complete).toBe(false);
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/api?pagelen=100&page=1',
+    );
+  });
+
+  it('names a path that names a directory outside the one that was read', async () => {
+    // The platform spelled a path that is not in the directory that was
+    // read: it is not a child of it, it is not walked, and it is named.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'other/api', type: 'commit_directory' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toEqual(['other/api']);
+  });
+
+  it('leaves out an entry whose type it cannot read', async () => {
+    // The entry does not say whether it is a file or a directory: it is left
+    // out, it is named, and the listing is a part of the tree.
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'notes.md' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual([]);
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toEqual(['notes.md']);
+  });
+
   it('names the directories the listing did not read', async () => {
     // Twenty directories are more than one round may read: the level is not
     // read at all, and every one of them is named.
@@ -935,6 +997,43 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(true);
     expect(answer.value.files).toHaveLength(3);
+  });
+
+  it('says the commits are a part of the list when a page named no length', async () => {
+    // The commits endpoint shares the reader of the page with the diffstat:
+    // a page that holds as many entries as one page may hold is full, and a
+    // full page that names no next page is a page the platform may have cut
+    // short.
+    const values = Array.from({ length: 100 }, (_, index) => ({
+      hash: `hash${index}`,
+      message: { raw: `fix: the invoice ${index}` },
+    }));
+    queue('bitbucket', 200, JSON.stringify({ page: 1, values }));
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.commits).toHaveLength(100);
+  });
+
+  it('says the tree is a part of the tree when a page named no length', async () => {
+    // The source endpoint shares the reader of the page with the diffstat
+    // as well: the length that was asked for answers whether the page was
+    // full.
+    const values = Array.from({ length: 100 }, (_, index) => ({
+      path: `a${index}.ts`,
+      type: 'commit_file',
+    }));
+    queue('bitbucket', 200, JSON.stringify({ page: 1, values }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.paths).toHaveLength(100);
   });
 
   it('refuses a pull request that has no head commit', async () => {
@@ -1075,5 +1174,22 @@ describe('the spelling of the repository the caller carries', () => {
     expect(answer.ok).toBe(true);
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
+  });
+
+  it('falls back to the spellings it knows by name when the braces are not a pair', async () => {
+    // The braces of the uuid are checked like any other segment: a spelling
+    // that opens without closing, one that closes without opening and one
+    // that holds nothing are three spellings that cannot be written.
+    for (const root of ['{}', '{a}b', 'a}']) {
+      fake.calls.length = 0;
+      fake.queues.clear();
+      queue('bitbucket', 200, pullRequestBody());
+
+      const answer = await readPullRequest({ uuid: 'repo-uuid-1', root }, 7);
+
+      expect(answer.ok).toBe(true);
+      expect(fake.calls).toHaveLength(1);
+      expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
+    }
   });
 });

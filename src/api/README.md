@@ -39,11 +39,15 @@ this file is the contract a reviewer needs.
    not a diffstat, and a part of a tree is not a tree: the caller may not
    draw a conclusion from either. An **entry** that cannot be read is
    dropped, and the list says `complete: false` as well: a list that lost an
-   entry is not the whole list. A **page that came back full** and that the
-   platform named no next page for is a page the platform may have cut
-   short, and the list says `complete: false` for that reason too. A page
-   that came back full is full by the length the **platform** names, and by
-   the length that was **asked for** when the platform names none.
+   entry is not the whole list. An **entry of the tree whose type cannot be
+   read** is dropped and **named** as well: an entry that does not say
+   whether it is a file or a directory is a subtree that was not walked, and
+   a subtree that was not walked is not an empty subtree. A **page that came
+   back full** and that the platform named no next page for is a page the
+   platform may have cut short, and the list says `complete: false` for that
+   reason too. A page that came back full is full by the length the
+   **platform** names, and by the length that was **asked for** when the
+   platform names none.
 6. **The shape of the answer is this client's business.** The body is read
    with readers that return `null` for what they cannot read, and a value
    that is not the shape the caller needs is refused — the answer is not
@@ -52,10 +56,11 @@ this file is the contract a reviewer needs.
    the status it came with, and so does a read that failed: a 200 that could
    not be read is a different thing from a 404, and the logs have to say
    which one it was.
-8. **What could not be read is named.** A field the site refused, an entry
-   that was left out, a directory that was not walked: the answer says so,
-   so that the caller can tell a thing that is not there from a thing that
-   could not be read.
+8. **What could not be read is named.** A field the site refused, a field
+   the site answered for without carrying, a field this client did not ask
+   for, an entry that was left out, a directory that was not walked: the
+   answer says so, so that the caller can tell a thing that is not there
+   from a thing that could not be read.
 
 ## What a caller gets
 
@@ -174,6 +179,18 @@ field the site answered for with a body that carries **no fields at all** is
 named too: whether the field is there is not known, and a field that is not
 known to be there is not a ticket without criteria.
 
+A field the site answered for **without carrying it** is named as well — in
+the batch that asks for the issue and the criteria at once, and in the probe
+that asks for one field on its own. The client cannot tell a field that is
+empty from a field that was not sent, and a ticket that is reported as
+having **no** criteria is a wrong answer where `unknown` is the right one.
+
+The number of criteria fields one read of an issue asks for is **bounded**:
+the fields beyond the bound are not asked for, and they are named, because
+the criteria may live in one of them and this client did not look. The bound
+is what keeps the reads of one issue bounded: the request that was refused,
+the issue without the criteria and one read per field.
+
 The issue and the criteria are asked for **at once**: when the site refuses
 the request, the issue without the criteria and every criteria field are
 read in one batch, because none of them depends on another.
@@ -202,11 +219,13 @@ Two things about the links are said rather than guessed:
   site the **ticket** lives on. The shape of a page link is not enough: a
   link to another site that happens to carry the same shape — another team
   of Atlassian, say — names a page of *that* site, and the check would be
-  made against a page that has nothing to do with the ticket. The host of
-  the site is the one the platform names in the address of the issue itself,
+  made against a page that has nothing to do with the ticket. The host of the
+  site is the one the platform names in the address of the issue itself,
   and `readJiraIssue` carries it (`siteHost`). A site this client could not
   name names **no** page: a caller that cannot name the site may not say
-  that the ticket links to no page.
+  that the ticket links to no page. Whether a live issue always carries that
+  address was not measured; a site that does not name itself therefore has
+  no page in this client's answer, which is the safe side of the mistake.
 
 The comments of a ticket are read in pages, and the page that was asked for
 does not decide where the reading ends: the platform says where the next
@@ -222,7 +241,10 @@ page may hold is a page the platform may have cut short.
 A body that is a **plain list** of comments carries no address of a page
 after it: such a list is read, and a list that holds as many comments as one
 page may hold is a list the platform may have cut short — the read says that
-it is a part of one.
+it is a part of one. A plain list that holds **fewer** comments than one page
+may hold is read as whole: a platform that cut it short without saying so is
+indistinguishable from one that did not, and the read says nothing about it
+because it knows nothing.
 
 A comment whose **body** this client cannot read is a comment this client
 cannot read: it is left out, and the list says that it is a part of one. What
@@ -242,6 +264,7 @@ the page and the read goes where the platform says.
 | Levels of the tree | 3 |
 | Calls of one listing of the tree | 40 |
 | Comments of one issue | 20 pages of 100 |
+| Criteria fields one read of an issue asks for | 2 |
 | Reads of one issue when the site refuses the fields | 4 |
 | Characters of one path segment | 128 |
 | Characters of one name in the tree | 128 |
@@ -258,9 +281,18 @@ The tree is the one listing that reads more than one thing at a time, so it
 is also the one listing that has to say **which** of its directories were
 left out: the listing carries them in `unreadDirectories`. A directory the
 walk never reached, a directory whose calls were spent, a directory whose
-name could not go into a path and a directory whose pages ran out are four
-different things, and all four are named. The root of the repository is
-written as `.`: it is the only directory that has no name of its own.
+name could not go into a path, a directory whose pages ran out, an entry
+whose type could not be read and a path that names a directory outside the
+one that was read are six different things, and all six are named. The root
+of the repository is written as `.`: it is the only directory that has no
+name of its own.
+
+The platform normally names the entries of a directory by their name in it.
+When it names one by a **path from the root** instead, the walk goes on with
+the path, so that the subtree under it is not lost — and the listing stays a
+part of the tree, because a shape this client does not know is not a shape it
+may call whole. A path that names a directory **outside** the one that was
+read is not a child of it: it is not walked, and it is named.
 
 The envelope of a Bitbucket list names the length of the page (`pagelen`),
 the number of the page (`page`) and the address of the next page (`next`). It
@@ -306,7 +338,10 @@ path.
 
 The **acceptance-criteria retry** was not measured against a live site either:
 the 400 that a site without the field answers was taken from the platform's
-own answer to a request for a field it does not have.
+own answer to a request for a field it does not have. Neither was the
+answer to a request for a field the site **has**: whether such an answer
+carries the field under its own name was not measured, and a field that is
+not carried is therefore named as one this client cannot read.
 
 The **uuid paths of a repository** were not measured either: the recon read
 the repository by its slugs. The spellings are tried in turn, and the one

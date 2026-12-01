@@ -42,6 +42,20 @@ export const ACCEPTANCE_CRITERIA_FIELDS = ['customfield_10111', 'acceptanceCrite
 /** The fields every read of an issue asks for. */
 const ISSUE_FIELDS = ['summary', 'description', 'labels'] as const;
 
+/**
+ * How many criteria fields one read of an issue may ask for.
+ *
+ * A site that has none of them refuses the request, and every field is then
+ * asked for on its own: the reads of one issue are therefore **two** reads
+ * — the request that was refused and the issue without the criteria — plus
+ * **one** read per field. The number of fields is bounded here, so that the
+ * reads of one issue stay bounded as well: two reads and two fields are
+ * four, and a caller that names a long list of fields would otherwise make
+ * as many calls as it names, and the calls of a trigger are the time of the
+ * trigger.
+ */
+const MAX_CRITERIA_FIELDS = 2;
+
 /** A link from a ticket to something outside Jira. */
 export interface JiraRemoteLink {
   /** The address of the thing the link points at. */
@@ -67,8 +81,10 @@ export interface JiraIssueRead {
    * The acceptance-criteria fields the site has but this client cannot read.
    *
    * A field that is there and that cannot be read is a field whose criteria
-   * are not known. The caller says `unknown` when no field that carries
-   * criteria could be read.
+   * are not known. So is a field the site **answered for without carrying**
+   * it: whether the field is there is not known. So is a field this client
+   * did not ask for, because it asks for a bounded number of them. The
+   * caller says `unknown` when no field that carries criteria could be read.
    */
   unreadableCriteriaFields: string[];
   /**
@@ -98,6 +114,11 @@ export interface JiraIssueRead {
  * caller that is told nothing would report a ticket without criteria where
  * the truth is that they could not be read.
  *
+ * A field the site **answered for without carrying** is named as well: a
+ * field that is not known to be there is not a ticket without criteria. The
+ * number of fields that are asked for is bounded, and a field beyond the
+ * bound is named too — it was not read, and the criteria may live in it.
+ *
  * @param issueKey the key of the issue, such as `PROJ-114`
  * @param criteriaFields the fields the acceptance criteria may live in
  * @returns the issue and the refused fields, or the reason there is no answer
@@ -109,7 +130,13 @@ export async function readJiraIssue(
   const key = safeIssueKey(issueKey);
   if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
-  const wanted = [...ISSUE_FIELDS, ...criteriaFields];
+  // Only so many fields are asked for: a field beyond the bound is not read,
+  // and it is named, because the criteria may live in it and this client
+  // did not look.
+  const asked = criteriaFields.slice(0, MAX_CRITERIA_FIELDS);
+  const notAsked = criteriaFields.slice(MAX_CRITERIA_FIELDS);
+
+  const wanted = [...ISSUE_FIELDS, ...asked];
   const first = await readIssue(key, wanted);
   if (first.ok) {
     const bodyFields = readRecord(readRecord(first.value)?.['fields']);
@@ -117,29 +144,36 @@ export async function readJiraIssue(
       return { ok: false, failure: { code: 'unreadable', status: first.status } };
     }
     const criteriaValues = new Map<string, unknown>();
-    for (const candidate of criteriaFields) {
+    const unreadable = new Set<string>(notAsked);
+    for (const candidate of asked) {
       // Only a field of its own is a field: the name of a field that the
       // prototype of the body carries is not a field of the ticket.
       if (Object.hasOwn(bodyFields, candidate)) {
         criteriaValues.set(candidate, bodyFields[candidate]);
+        continue;
       }
+      // The site answered 200 and the answer does not carry the field that
+      // was asked for. Whether the field is there is not known, and a field
+      // that is not known to be there is not a ticket without criteria.
+      unreadable.add(candidate);
     }
-    const read = readIssueFields(first.value, criteriaFields, criteriaValues);
+    const read = readIssueFields(first.value, asked, criteriaValues);
     if (read === null) {
       return { ok: false, failure: { code: 'unreadable', status: first.status } };
     }
+    for (const name of read.unreadableCriteriaFields) unreadable.add(name);
     return {
       ok: true,
       value: {
         issue: read.issue,
         refusedCriteriaFields: [],
-        unreadableCriteriaFields: read.unreadableCriteriaFields,
+        unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
         siteHost: siteHostOf(first.value),
       },
       status: first.status,
     };
   }
-  if (first.failure.code !== 'refused' || criteriaFields.length === 0) {
+  if (first.failure.code !== 'refused' || asked.length === 0) {
     return { ok: false, failure: first.failure };
   }
 
@@ -150,14 +184,14 @@ export async function readJiraIssue(
   // trip.
   const [base, ...probes] = await Promise.all([
     readIssue(key, ISSUE_FIELDS),
-    ...criteriaFields.map((candidate) => readIssue(key, [candidate])),
+    ...asked.map((candidate) => readIssue(key, [candidate])),
   ]);
   if (!base.ok) return { ok: false, failure: base.failure };
 
   const refusedCriteriaFields: string[] = [];
-  const unreadableCriteriaFields: string[] = [];
+  const unreadable = new Set<string>(notAsked);
   const criteriaValues = new Map<string, unknown>();
-  for (const [index, candidate] of criteriaFields.entries()) {
+  for (const [index, candidate] of asked.entries()) {
     const probe = probes[index];
     if (probe === undefined || !probe.ok) {
       if (probe !== undefined && probe.failure.code !== 'refused') {
@@ -170,27 +204,44 @@ export async function readJiraIssue(
     if (probeFields === null) {
       // The site answered, but the answer carries no fields at all: whether
       // the field is there is not known, and the field is named.
-      unreadableCriteriaFields.push(candidate);
+      unreadable.add(candidate);
       continue;
     }
-    if (!Object.hasOwn(probeFields, candidate)) continue;
+    if (!Object.hasOwn(probeFields, candidate)) {
+      // The site answered for the field and did not carry it: the field is
+      // not known to be there, and it is named.
+      unreadable.add(candidate);
+      continue;
+    }
     criteriaValues.set(candidate, probeFields[candidate]);
   }
 
-  const read = readIssueFields(base.value, criteriaFields, criteriaValues);
+  const read = readIssueFields(base.value, asked, criteriaValues);
   if (read === null) {
     return { ok: false, failure: { code: 'unreadable', status: base.status } };
   }
+  for (const name of read.unreadableCriteriaFields) unreadable.add(name);
   return {
     ok: true,
     value: {
       issue: read.issue,
       refusedCriteriaFields,
-      unreadableCriteriaFields: [...unreadableCriteriaFields, ...read.unreadableCriteriaFields],
+      unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
       siteHost: siteHostOf(base.value),
     },
     status: base.status,
   };
+}
+
+/**
+ * The names that are to be reported, in the order the caller gave them.
+ *
+ * @param names the names that are to be reported
+ * @param fields the fields the caller named, in the order it named them
+ * @returns the names, in the order of the caller
+ */
+function orderedFields(names: ReadonlySet<string>, fields: readonly string[]): string[] {
+  return fields.filter((name) => names.has(name));
 }
 
 /**
