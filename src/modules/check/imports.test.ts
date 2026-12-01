@@ -87,6 +87,24 @@ interface FileLoads {
 }
 
 /**
+ * The globals that reach the network on their own.
+ *
+ * `fetch` is the one everybody knows; `WebSocket` is the other one the
+ * runtime of the app has, and a file that mentions either of them may open a
+ * connection without an import that the walk could see.
+ */
+const NETWORK_GLOBALS = new Set(['fetch', 'WebSocket']);
+
+/**
+ * The globals that run code the walk cannot read.
+ *
+ * `eval` and `new Function` take code as a **string**, so what they load is
+ * written in a string and not in the import the walk reads. A file that
+ * reaches for them loads a module whose name the walk cannot follow.
+ */
+const RUNS_CODE_GLOBALS = new Set(['eval', 'Function']);
+
+/**
  * What a file loads, read by the compiler's own parser.
  *
  * The parser is asked for every way a module can be loaded and for every
@@ -97,6 +115,11 @@ interface FileLoads {
  * held rather than called is refused too: the walk cannot know what it
  * would load.
  *
+ * The walk is strict about the shapes it cannot read rather than about the
+ * ones it can: a `require` on a namespace, a `require` in brackets and a
+ * `require` that is only held are all the same name to the walk, and it
+ * refuses the held one and reads the called one.
+ *
  * @param file the file to read
  * @returns the modules it loads and whether it calls the network
  */
@@ -104,7 +127,8 @@ function loadsOf(file: string): FileLoads {
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const names: string[] = [];
   const computed: string[] = [];
-  const requireCallees = new Set<ts.Node>();
+  /** The nodes that name a `require` that is **called**, and so is read. */
+  const calledRequire = new Set<ts.Node>();
   let fetches = false;
 
   /** The name of an argument, when it is one plain name. */
@@ -122,7 +146,8 @@ function loadsOf(file: string): FileLoads {
       ts.isParenthesizedExpression(current) ||
       ts.isAsExpression(current) ||
       ts.isTypeAssertionExpression(current) ||
-      ts.isNonNullExpression(current)
+      ts.isNonNullExpression(current) ||
+      ts.isSatisfiesExpression(current)
     ) {
       current = current.expression;
     }
@@ -134,8 +159,32 @@ function loadsOf(file: string): FileLoads {
     (ts.isIdentifier(expression) && expression.text === name) ||
     (ts.isPropertyAccessExpression(expression) && expression.name.text === name) ||
     (ts.isElementAccessExpression(expression) &&
-      ts.isStringLiteral(expression.argumentExpression) &&
-      expression.argumentExpression.text === name);
+      nameOf(expression.argumentExpression) === name);
+
+  /**
+   * Whether a name is the name of a property rather than the name of a
+   * thing the code holds.
+   *
+   * `obj.require` and `{ require: 1 }` name a property; the walk must not
+   * take them for a `require` that is only held.
+   */
+  const isPropertyName = (node: ts.Identifier): boolean => {
+    const parent = node.parent;
+    if (parent === undefined) return false;
+    if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
+    if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
+    if (ts.isPropertySignature(parent) && parent.name === node) return true;
+    if (ts.isMethodSignature(parent) && parent.name === node) return true;
+    if (ts.isPropertyDeclaration(parent) && parent.name === node) return true;
+    return false;
+  };
+
+  /** Whether a name is a name in a type, and so is not a thing at runtime. */
+  const isTypeName = (node: ts.Identifier): boolean => {
+    const parent = node.parent;
+    if (parent === undefined) return false;
+    return ts.isTypeReferenceNode(parent) || ts.isTypeQueryNode(parent);
+  };
 
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
@@ -173,24 +222,46 @@ function loadsOf(file: string): FileLoads {
         const name = nameOf(node.arguments[0]);
         if (name === null || name.length === 0) computed.push('a require');
         else names.push(name);
-        if (ts.isIdentifier(callee)) requireCallees.add(callee);
+        // A `require` that is called is read; the nodes that name it are
+        // marked, so that they are not mistaken for one that is held.
+        calledRequire.add(callee);
+        if (ts.isPropertyAccessExpression(callee)) calledRequire.add(callee.name);
       } else if (isNamed(callee, 'fetch')) {
         fetches = true;
       }
     }
+    if (ts.isNewExpression(node)) {
+      // `new Function(...)` runs code that is written in a string.
+      if (isNamed(calleeOf(node.expression), 'Function')) computed.push('an import');
+    }
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'require') {
+      // A `require` on a namespace is read when it is called, and refused
+      // when it is only held: the walk cannot know what it would load.
+      if (!calledRequire.has(node)) computed.push('a require');
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const named = nameOf(node.argumentExpression);
+      if (named === 'require' && !calledRequire.has(node)) computed.push('a require');
+      if (named !== null && NETWORK_GLOBALS.has(named)) fetches = true;
+      if (named !== null && RUNS_CODE_GLOBALS.has(named)) computed.push('an import');
+    }
     if (ts.isIdentifier(node)) {
-      if (node.text === 'fetch') {
-        // Any mention of `fetch` is a call the walk cannot rule out: one
-        // that is only held in a variable is still one that can be called.
+      if (NETWORK_GLOBALS.has(node.text)) {
+        // Any mention of a global of the network is a call the walk cannot
+        // rule out: one that is only held in a variable is still one that
+        // can be called.
         fetches = true;
+      }
+      if (RUNS_CODE_GLOBALS.has(node.text) && !isPropertyName(node) && !isTypeName(node)) {
+        // A global that runs code: what it loads is written in a string.
+        computed.push('an import');
       }
       if (node.text === 'require') {
         // A `require` that is called is read; a `require` that is only
         // held is a name the walk cannot follow.
-        const parent = node.parent;
-        const isPropertyName =
-          parent !== undefined && ts.isPropertyAccessExpression(parent) && parent.name === node;
-        if (!isPropertyName && !requireCallees.has(node)) computed.push('a require');
+        if (!isPropertyName(node) && !isTypeName(node) && !calledRequire.has(node)) {
+          computed.push('a require');
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -347,9 +418,9 @@ describe('what the merge gate may import', () => {
 
 describe('the walk itself', () => {
   /** A file written for one test, and taken away again after it. */
-  function withFile(content: string, body: (file: string) => void): void {
+  function withFile(content: string, body: (file: string) => void, name = 'sample.ts'): void {
     const directory = mkdtempSync(path.join(tmpdir(), 'pranata-imports-'));
-    const file = path.join(directory, 'sample.ts');
+    const file = path.join(directory, name);
     writeFileSync(file, content, 'utf8');
 
     try {
@@ -667,6 +738,120 @@ describe('the walk itself', () => {
   it('refuses an import that names no file', () => {
     withFile('import { thing } from "./no-such-file";\n', (file) => {
       expect(() => reachablePackages(file)).toThrow('resolves to no file');
+    });
+  });
+
+  it('follows a module loaded by a `require` in brackets', () => {
+    // The name of a `require` in brackets is the name of the `require`.
+    withFile('const client = module["require"]("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module loaded by a `require` in a template', () => {
+    withFile('const client = module[`require`]("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('refuses a `require` on a namespace that is only held', () => {
+    // The walk cannot know what a held `require` would load.
+    withFile('const load = module.require;\nconst client = load("@forge/sql");\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('refuses a `require` in brackets that is only held', () => {
+    withFile('const load = module["require"];\nconst client = load("@forge/sql");\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('sees a network call that is written in brackets and only held', () => {
+    withFile('const call = globalThis["fetch"];\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('sees a network call that is written in a template', () => {
+    withFile('const call = globalThis[`fetch`];\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('follows a module loaded by a `require` under a `satisfies`', () => {
+    withFile(
+      'const client = (module.require satisfies { require: unknown })("@forge/sql");\n',
+      (file) => {
+        expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('sees a network call that is written under a `satisfies`', () => {
+    withFile(
+      'const call = (globalThis["fetch"] satisfies typeof fetch)("https://example.com");\n',
+      (file) => {
+        expect(fetchesIn(file)).toBe(true);
+      },
+    );
+  });
+
+  it('follows a module that is imported for its side effects alone', () => {
+    withFile('import "@forge/sql";\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('follows a module loaded by a `require` under an assertion', () => {
+    withFile('const client = (require as typeof require)("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('sees a network call that is written under a non-null assertion', () => {
+    withFile('const answer = await fetch!("https://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('reads a file that is not TypeScript', () => {
+    // The kind of a file is read from its name, so a file of JavaScript and
+    // a file of JSX are read the way the compiler reads them.
+    withFile('const client = require("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    }, 'sample.js');
+    withFile('const element = <Thing />;\nimport { other } from "@forge/sql";\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    }, 'sample.tsx');
+  });
+
+  it('sees a network call that is made with the other global of the network', () => {
+    // The runtime the app runs on has a socket global of its own.
+    withFile('const socket = new WebSocket("wss://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
+  it('refuses a file that runs code the walk cannot read', () => {
+    // What `eval` and `new Function` load is written in a string, so the
+    // walk cannot follow it.
+    withFile('const answer = eval("import(\'@forge/llm\')");\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+    withFile('const made = new Function("return import(\'@forge/llm\')");\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+    withFile('const run = globalThis["eval"];\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('does not take a property for a thing the code holds', () => {
+    // A property that is named `require` is a property, and a name in a
+    // type is not a thing at runtime.
+    withFile('const holder = { require: 1 };\nlet maker: Function;\n', (file) => {
+      expect(() => reachablePackages(file)).not.toThrow();
     });
   });
 });

@@ -75,7 +75,7 @@ vi.mock('@forge/kvs', () => ({
 const storeModule = vi.hoisted(() => ({
   falls: false,
   /** What the fall over throws: an error, a string, or something else. */
-  fallsWith: 'error' as 'error' | 'string' | 'other',
+  fallsWith: 'error' as 'error' | 'string' | 'other' | 'symbol' | 'object',
 }));
 
 vi.mock('../../data/kvsStore', async (importOriginal) => {
@@ -89,6 +89,12 @@ vi.mock('../../data/kvsStore', async (importOriginal) => {
         }
         if (storeModule.fallsWith === 'other') {
           throw 42;
+        }
+        if (storeModule.fallsWith === 'symbol') {
+          throw Symbol('the store fell over in a symbol');
+        }
+        if (storeModule.fallsWith === 'object') {
+          throw Object.create(null);
         }
         throw new Error('the store fell over in a way nobody planned for');
       }
@@ -408,6 +414,21 @@ describe('the merge check', () => {
     expect(fake.counters.readKeys).toContain(`pr:${BARE_REPO_UUID}:7:state`);
   });
 
+  it('reads no state of a repository that arrived wrapped three times', async () => {
+    // The braces are taken off once at the boundary and once by the store,
+    // so a repository that arrived wrapped three times keeps one pair in
+    // its key: the key names no pull request, and the answer is that the
+    // check could not tell — never a hold.
+    const result = await mergeCheck({
+      repository: { uuid: `{{{${BARE_REPO_UUID}}}}` },
+      pullrequest: { id: 7 },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('has not checked this pull request yet');
+    expect(fake.counters.readKeys).toEqual([`pr:{${BARE_REPO_UUID}}:7:state`]);
+  });
+
   it('lets a merge through when the handler falls over in a way it did not plan for', async () => {
     // The read of the state catches the failures of the store itself, so the
     // handler's own catch is reached only when the module falls over. An
@@ -431,10 +452,13 @@ describe('the merge check', () => {
 
   it('lets a merge through when what was thrown is not an error', async () => {
     // The log says what was thrown, and it must say something even when
-    // what was thrown is a string or a number.
+    // what was thrown is a string, a number, a symbol or an object that is
+    // not one.
     const said: [typeof storeModule.fallsWith, string][] = [
       ['string', 'the store fell over in a string'],
       ['other', 'the failure was not a message'],
+      ['symbol', 'the failure was not a message'],
+      ['object', 'the failure was not a message'],
     ];
 
     for (const [fallsWith, expected] of said) {
