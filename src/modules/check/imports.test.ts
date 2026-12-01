@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -19,6 +20,12 @@ import { describe, expect, it } from 'vitest';
  * entry file is covered as well. What the packages themselves pull in is not
  * examined: `@forge/kvs` depends on `@forge/api`, so "reads the store only"
  * is a statement about the code of the app, not about its bundle.
+ *
+ * The source is read with the **compiler's own parser**, not with a pattern
+ * of the reviewer's own: a hand-written scanner cannot tell a comment from a
+ * string from a regular expression, and the two mistakes it makes are the
+ * two that matter — it hides an import that is really there, and it fails
+ * over a sentence that is not. The parser knows the difference.
  */
 
 const APP = fileURLToPath(new URL('../../..', import.meta.url));
@@ -64,108 +71,105 @@ function entryOfModule(moduleKey: string, manifest: string = MANIFEST): string {
 }
 
 /**
- * The source without its comments.
+ * What one file says about the modules it loads.
  *
- * A comment may hold anything — a sentence about an import, an example of a
- * call — and none of it is code. The scanner walks the source and keeps what
- * is code: a string, a template, a regular expression and a comment are each
- * read as a whole, so a `/` inside a pattern is not taken for the start of a
- * comment and a quote inside a pattern is not taken for the start of a
- * string.
- *
- * @param source the source to read
- * @returns the source with every comment replaced by spaces
+ * The names are the ones the file names outright. A module whose name is
+ * **computed** is not one of them — the walk cannot follow it — so it is
+ * reported apart, and the walk refuses rather than passes over it.
  */
-function codeOnly(source: string): string {
-  let out = '';
-  let index = 0;
-  // A `/` after one of these is the start of a regular expression; after
-  // anything else it is a division.
-  const BEFORE_EXPRESSION = /[(,=:[!&|?{};+\-*%^~<>]/;
-
-  while (index < source.length) {
-    const char = source[index] ?? '';
-    const next = source[index + 1] ?? '';
-
-    if (char === '/' && next === '/') {
-      const end = source.indexOf('\n', index);
-      const stop = end === -1 ? source.length : end;
-      out += ' '.repeat(stop - index);
-      index = stop;
-      continue;
-    }
-    if (char === '/' && next === '*') {
-      const end = source.indexOf('*/', index + 2);
-      const stop = end === -1 ? source.length : end + 2;
-      out += source.slice(index, stop).replace(/[^\n]/g, ' ');
-      index = stop;
-      continue;
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      let cursor = index + 1;
-      while (cursor < source.length) {
-        const current = source[cursor];
-        if (current === '\\') {
-          cursor += 2;
-          continue;
-        }
-        if (current === char) {
-          cursor += 1;
-          break;
-        }
-        cursor += 1;
-      }
-      out += source.slice(index, cursor);
-      index = cursor;
-      continue;
-    }
-    if (char === '/') {
-      const previous = out.replace(/\s+$/, '').slice(-1);
-      if (previous === '' || BEFORE_EXPRESSION.test(previous)) {
-        let cursor = index + 1;
-        let inClass = false;
-        while (cursor < source.length) {
-          const current = source[cursor];
-          if (current === '\\') {
-            cursor += 2;
-            continue;
-          }
-          if (current === '[') inClass = true;
-          else if (current === ']') inClass = false;
-          else if (current === '/' && !inClass) {
-            cursor += 1;
-            break;
-          }
-          cursor += 1;
-        }
-        out += source.slice(index, cursor);
-        index = cursor;
-        continue;
-      }
-    }
-
-    out += char;
-    index += 1;
-  }
-  return out;
+interface FileLoads {
+  /** The names of the modules the file loads outright. */
+  names: string[];
+  /** The modules the file loads under a name nobody can read. */
+  computed: string[];
+  /** Whether the file calls the network of its own. */
+  fetches: boolean;
 }
 
 /**
- * Whether an argument of a dynamic import is one plain name.
+ * What a file loads, read by the compiler's own parser.
  *
- * A name the walk can follow is a string and nothing else. A name that is
- * **computed** — a concatenation, a condition, a template that holds
- * something in it — is not a name the walk can read, whatever it starts
- * with: `import('' + '@forge/llm')` is as unreadable as
- * `import(specifier)`.
- *
- * @param argument what the call was given
- * @returns whether the argument is one plain, non-empty name
+ * @param file the file to read
+ * @returns the modules it loads and whether it calls the network
  */
-function isPlainName(argument: string): boolean {
-  if (argument.length === 0) return false;
-  if (argument.includes('${')) return false;
-  return /^'[^']*'$/.test(argument) || /^"[^"]*"$/.test(argument) || /^`[^`]*`$/.test(argument);
+function loadsOf(file: string): FileLoads {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const names: string[] = [];
+  const computed: string[] = [];
+  let fetches = false;
+
+  /** The name of an argument, when it is one plain name. */
+  const nameOf = (argument: ts.Expression | undefined): string | null => {
+    if (argument === undefined) return null;
+    if (ts.isStringLiteral(argument)) return argument.text;
+    if (ts.isNoSubstitutionTemplateLiteral(argument)) return argument.text;
+    return null;
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = node.moduleSpecifier;
+      if (specifier !== undefined && ts.isStringLiteral(specifier)) {
+        names.push(specifier.text);
+      }
+    }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const name = nameOf(node.moduleReference.expression);
+      if (name === null) computed.push('an import');
+      else names.push(name);
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const isImport = callee.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(callee) && callee.text === 'require';
+      if (isImport || isRequire) {
+        const name = nameOf(node.arguments[0]);
+        // A name of nothing is not a name: no module has that name.
+        if (name === null || name.length === 0) computed.push(isImport ? 'an import' : 'a require');
+        else names.push(name);
+      }
+      if ((ts.isIdentifier(callee) && callee.text === 'fetch') ||
+        (ts.isPropertyAccessExpression(callee) && callee.name.text === 'fetch')) {
+        fetches = true;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(source);
+  return { names, computed, fetches };
+}
+
+/**
+ * The file a relative import names.
+ *
+ * The candidates are the file itself, the TypeScript file of the same name,
+ * and the file of a directory. A name written with a `.js` extension names
+ * the TypeScript file of the same name, which is what the compiler does.
+ *
+ * @param from the file that holds the import
+ * @param specifier the name the import holds
+ * @returns the file, or `null` when the name resolves to no file
+ */
+function resolveRelative(from: string, specifier: string): string | null {
+  const target = path.resolve(path.dirname(from), specifier);
+  const candidates = [
+    target,
+    `${target}.ts`,
+    `${target}.tsx`,
+    path.join(target, 'index.ts'),
+    path.join(target, 'index.tsx'),
+  ];
+  if (target.endsWith('.js')) {
+    candidates.unshift(`${target.slice(0, -'.js'.length)}.ts`);
+  }
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
 /**
@@ -184,39 +188,20 @@ function reachablePackages(file: string): { forge: Set<string>; outside: Set<str
   const visited = new Set<string>();
   const forge = new Set<string>();
   const outside = new Set<string>();
-  // Static, bare, dynamic and CommonJS forms alike, with or without a space
-  // before the specifier (`from'@forge/sql'` is an import too), and with or
-  // without a space before the parenthesis (`import ('@forge/sql')`), in
-  // single quotes, double quotes or backticks. A name that follows a dot is
-  // a member of something else, not an import.
-  const IMPORT =
-    /(?:\bfrom\s*|(?<![.\w$])\bimport\s*|(?<![.\w$])\bimport\s*\(\s*|(?<![.\w$])\brequire\s*\(\s*)[`'"]([^`'"]+)[`'"]/g;
-  // The dynamic forms on their own, so that the argument can be looked at.
-  const DYNAMIC = /(?<![.\w$])\b(?:import|require)\s*\(\s*([^)]*)\)/g;
 
   const visit = (current: string): void => {
     if (visited.has(current)) return;
     visited.add(current);
-    const source = codeOnly(readFileSync(current, 'utf8'));
-    for (const match of source.matchAll(DYNAMIC)) {
-      const argument = (match[1] ?? '').trim();
-      if (isPlainName(argument)) continue;
+    const loads = loadsOf(current);
+    if (loads.computed.length > 0) {
       throw new Error(
         `${path.relative(APP, current)} loads a module whose name is computed, which the walk cannot follow`,
       );
     }
-    for (const match of source.matchAll(IMPORT)) {
-      const specifier = match[1];
-      if (specifier === undefined) continue;
-      // A specifier never holds a space. Prose in a comment does — "from
-      // 'a new diff needs an answer'" is a sentence, not an import.
-      if (/\s/.test(specifier)) continue;
+    for (const specifier of loads.names) {
       if (specifier.startsWith('.')) {
-        const target = path.resolve(path.dirname(current), specifier);
-        const resolved = [`${target}.ts`, `${target}.tsx`, path.join(target, 'index.ts')].find((candidate) =>
-          existsSync(candidate),
-        );
-        if (resolved === undefined) {
+        const resolved = resolveRelative(current, specifier);
+        if (resolved === null) {
           throw new Error(`${path.relative(APP, current)} imports ${specifier}, which resolves to no file`);
         }
         visit(resolved);
@@ -236,14 +221,14 @@ function reachablePackages(file: string): { forge: Set<string>; outside: Set<str
  * Whether a file makes a call to the network of its own.
  *
  * A `fetch(` is not an import, so the walk cannot see it: every file the
- * handler reaches is read and looked for one. A comment that mentions one is
- * not a call, so the comment is taken away first.
+ * handler reaches is read and looked for one. A sentence about a call is not
+ * a call, and the parser knows the difference.
  *
  * @param file the file to look at
  * @returns whether the file calls `fetch`
  */
 function fetchesIn(file: string): boolean {
-  return /\bfetch\s*\(/.test(codeOnly(readFileSync(file, 'utf8')));
+  return loadsOf(file).fetches;
 }
 
 /**
@@ -314,10 +299,7 @@ describe('the walk itself', () => {
   }
 
   /** Two files written for one test, the second imported by the first. */
-  function withFiles(
-    files: Record<string, string>,
-    body: (first: string, second: string) => void,
-  ): void {
+  function withFiles(files: Record<string, string>, body: (first: string, second: string) => void): void {
     const directory = mkdtempSync(path.join(tmpdir(), 'pranata-imports-'));
     const written = Object.entries(files).map(([name, content]) => {
       const file = path.join(directory, name);
@@ -344,6 +326,12 @@ describe('the walk itself', () => {
     });
   });
 
+  it('sees a call to the network written as an optional call', () => {
+    withFile('const answer = await fetch?.("https://example.com");\n', (file) => {
+      expect(fetchesIn(file)).toBe(true);
+    });
+  });
+
   it('does not see a call to the network in a comment', () => {
     // A comment that mentions a call is not a call, and the guard must not
     // fail over a sentence.
@@ -352,8 +340,26 @@ describe('the walk itself', () => {
     });
   });
 
+  it('does not see a call to the network in a block comment', () => {
+    withFile('/* the old code did: await fetch("https://example.com"); */\n', (file) => {
+      expect(fetchesIn(file)).toBe(false);
+    });
+  });
+
+  it('does not see a call to the network in a string', () => {
+    withFile('const sentence = "call fetch( to reach the network";\n', (file) => {
+      expect(fetchesIn(file)).toBe(false);
+    });
+  });
+
   it('does not see a module in a comment', () => {
     withFile('// the old code did: await import("@forge/sql");\n', (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set());
+    });
+  });
+
+  it('does not see a module in a string', () => {
+    withFile('const sentence = "import(x) is not an import";\n', (file) => {
       expect(reachablePackages(file).forge).toEqual(new Set());
     });
   });
@@ -392,6 +398,13 @@ describe('the walk itself', () => {
     });
   });
 
+  it('sees a module whose name is nothing at all, and refuses to follow it', () => {
+    // No module has that name.
+    withFile('const client = await import("");\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
   it('sees a module loaded with a space before the parenthesis', () => {
     withFile('const client = await import ("@forge/sql");\n', (file) => {
       expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
@@ -422,12 +435,51 @@ describe('the walk itself', () => {
     });
   });
 
+  it('sees a module that comes after a regular expression', () => {
+    // A regular expression may hold anything, and the walk must see what
+    // comes after it.
+    withFile(
+      ['const pattern = /^[-`"\\/]/;', 'import { thing } from "@forge/sql";', ''].join('\n'),
+      (file) => {
+        expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('sees a module that comes after a division', () => {
+    withFile(['const half = count++ / 2;', 'import { thing } from "@forge/sql";', ''].join('\n'), (file) => {
+      expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+    });
+  });
+
+  it('sees a module that comes after a template that holds a template', () => {
+    withFile(
+      ['const name = `a ${`b ${c}`} d`;', 'import { thing } from "@forge/sql";', ''].join('\n'),
+      (file) => {
+        expect(reachablePackages(file).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
   it('follows a file that imports another file', () => {
     // The walk is a walk: a package behind a second file is behind the
     // first one too.
     withFiles(
       {
         'first.ts': 'import { thing } from "./second";\n',
+        'second.ts': 'import { other } from "@forge/sql";\n',
+      },
+      (first) => {
+        expect(reachablePackages(first).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('follows a file named with a `.js` extension', () => {
+    // The compiler reads `./second.js` as the file `./second.ts`.
+    withFiles(
+      {
+        'first.ts': 'import { thing } from "./second.js";\n',
         'second.ts': 'import { other } from "@forge/sql";\n',
       },
       (first) => {

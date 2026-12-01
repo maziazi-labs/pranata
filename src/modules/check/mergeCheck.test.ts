@@ -247,6 +247,7 @@ describe('the merge check', () => {
 
     expect(result.success).toBe(true);
     expect(result.message).toContain('could not read what it remembers');
+    expect(result.message).toContain('Not blocking.');
   });
 
   it('lets a merge through when the store cannot be reached', async () => {
@@ -256,6 +257,7 @@ describe('the merge check', () => {
 
     expect(result.success).toBe(true);
     expect(result.message).toContain('could not read what it remembers');
+    expect(result.message).toContain('Not blocking.');
   });
 
   it('lets a merge through when the payload names no pull request', async () => {
@@ -273,6 +275,7 @@ describe('the merge check', () => {
 
       expect(result.success).toBe(true);
       expect(result.message).toContain('could not tell which pull request');
+      expect(result.message).toContain('Not blocking.');
     }
   });
 
@@ -514,6 +517,19 @@ describe('the payload of the merge check', () => {
     expect(targetOf(payload(' 7'))).toBeNull();
     expect(targetOf(payload('7\n'))).toBeNull();
     expect(targetOf(payload('07'))?.prId).toBe(7);
+  });
+
+  it('reads a number as large as a number can be', () => {
+    expect(targetOf(payload(Number.MAX_SAFE_INTEGER))?.prId).toBe(Number.MAX_SAFE_INTEGER);
+    expect(targetOf(payload('9007199254740991'))?.prId).toBe(9007199254740991);
+  });
+
+  it('reads no number that is not one', () => {
+    // A number written with a sign, in an exponent or with nothing at all
+    // in front of the digits is not a number this app can read.
+    for (const prId of ['0000', '+7', '1e2', [], [7]]) {
+      expect(targetOf(payload(prId)), `${JSON.stringify(prId)} is not a number`).toBeNull();
+    }
   });
 });
 
