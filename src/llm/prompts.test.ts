@@ -269,6 +269,7 @@ describe('the diff section', () => {
     });
 
     expect(built.user).toContain('### Diff');
+    expect(built.user).toContain('<changed-files>');
     expect(built.user).toContain('+const file = writeInvoice(invoice);');
   });
 

@@ -641,6 +641,17 @@ describe('the reasoning layer', () => {
     expect(fake.chatCalls).toHaveLength(1);
   });
 
+  it('asks again when the marker of a cut-off has no moment written on it', async () => {
+    fake.store.set(cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: { cutOff: true },
+    });
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
+  });
+
   it('says it could not check this one when the platform sent no answer at all', async () => {
     fake.response = undefined;
 
