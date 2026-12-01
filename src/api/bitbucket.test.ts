@@ -26,7 +26,8 @@ import type { RepositoryRef } from './bitbucket';
 const fake = vi.hoisted(() => {
   const calls: { method: string; url: string }[] = [];
   const queues = new Map<string, { status: number; body: string }[]>();
-  return { calls, queues };
+  const handlers = new Map<string, (url: string) => { status: number; body: string }>();
+  return { calls, queues, handlers };
 });
 
 vi.mock('@forge/api', () => {
@@ -75,6 +76,16 @@ vi.mock('@forge/api', () => {
 
   const respond = async (method: string, url: string) => {
     fake.calls.push({ method, url });
+    const handler = fake.handlers.get(method);
+    if (handler !== undefined) {
+      const answer = handler(url);
+      return {
+        ok: answer.status >= 200 && answer.status < 300,
+        status: answer.status,
+        text: async () => answer.body,
+        headers: { get: () => null },
+      };
+    }
     const queue = fake.queues.get(method);
     const next = queue?.shift();
     if (next === undefined) {
@@ -128,6 +139,7 @@ describe('the Bitbucket client', () => {
   beforeEach(() => {
     fake.calls.length = 0;
     fake.queues.clear();
+    fake.handlers.clear();
   });
 
   it('reads what the pull request is', async () => {
@@ -656,24 +668,84 @@ describe('the Bitbucket client', () => {
   });
 
   it('says the listing is a part of the tree when the calls run out', async () => {
-    // Every directory of the level answers with a directory of its own, so
-    // the walk keeps going until the calls of the listing are spent.
-    for (let call = 0; call < 60; call += 1) {
-      queue(
-        'bitbucket',
-        200,
-        JSON.stringify({
-          values: [{ path: `dir-${call}`, type: 'commit_directory' }],
-        }),
-      );
-    }
+    // The repository answers with sixteen directories, each of them with two
+    // pages and a directory of its own: the walk asks for 1 + 32 + 16 calls
+    // and the listing may make 40 of them.
+    const directories = Array.from({ length: 16 }, (_, index) => ({
+      path: `dir-${index}`,
+      type: 'commit_directory',
+    }));
+    fake.handlers.set('bitbucket', (url: string) => {
+      if (url.includes('/src/abc123?')) {
+        return { status: 200, body: JSON.stringify({ values: directories }) };
+      }
+      const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
+      const name = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      const page = /[?&]page=(\d+)/.exec(url);
+      const number = page === null ? 1 : Number(page[1]);
+      if (name.startsWith('dir-')) {
+        if (number === 1) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              values: [{ path: `${name}.ts`, type: 'commit_file' }],
+              next: 'https://api.bitbucket.org/next',
+            }),
+          };
+        }
+        return {
+          status: 200,
+          body: JSON.stringify({
+            values: [{ path: `sub-${name.slice('dir-'.length)}`, type: 'commit_directory' }],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ values: [{ path: `${name}.ts`, type: 'commit_file' }] }),
+      };
+    });
 
     const answer = await listRepositoryPaths(repository, 'abc123');
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(false);
-    expect(fake.calls.length).toBeLessThanOrEqual(40);
+    // The bound is the bound: the listing asks for 49 calls and makes 40.
+    expect(fake.calls).toHaveLength(40);
+  });
+
+  it('resolves the spelling of the repository once for the whole listing', async () => {
+    queue('bitbucket', 404, '{"message":"no such repository"}');
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src', type: 'commit_directory' }] }),
+    );
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'a.ts', type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/a.ts']);
+    // The spelling is resolved once: the directory below is asked for under
+    // the spelling that answered, and not under the one that did not.
+    expect(fake.calls).toHaveLength(3);
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123?pagelen=100&page=1',
+    );
+    expect(fake.calls[2]?.url).toBe(
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src?pagelen=100&page=1',
+    );
+  });
+
+  it('says the whole listing failed when a directory page is not a page', async () => {
+    queue('bitbucket', 200, JSON.stringify({ error: { message: 'not a page' } }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
 
   it('says the listing is a part of the tree when a name is a path from the root', async () => {

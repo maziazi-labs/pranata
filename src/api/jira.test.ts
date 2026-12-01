@@ -291,9 +291,78 @@ describe('the Jira client', () => {
     expect(fake.calls[1]?.url).toBe(
       '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels',
     );
-    expect(fake.calls[3]?.url).toBe(
-      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2CacceptanceCriteria',
+    // Each criteria field is asked for on its own, so that a field the site
+    // does not have does not take the other fields with it.
+    expect(fake.calls[2]?.url).toBe('/rest/api/3/issue/PROJ-114?fields=customfield_10111');
+    expect(fake.calls[3]?.url).toBe('/rest/api/3/issue/PROJ-114?fields=acceptanceCriteria');
+  });
+
+  it('asks for every criteria field, and takes the one that carries them', async () => {
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue(
+      'jira',
+      200,
+      JSON.stringify({ key: 'PROJ-114', fields: { summary: 'Export respects the timezone' } }),
     );
+    // The first field is there but empty, and the second one carries the
+    // criteria: a client that stopped at the first field would say that the
+    // ticket has none.
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { customfield_10111: null } }));
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: { acceptanceCriteria: ['The export uses the ticket timezone.'] },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.issue.fields?.['acceptanceCriteria']).toEqual([
+      'The export uses the ticket timezone.',
+    ]);
+    expect(answer.value.refusedCriteriaFields).toEqual([]);
+    expect(fake.calls).toHaveLength(4);
+  });
+
+  it('names every criteria field the site refused', async () => {
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira', 400, '{"errorMessages":["no"]}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.refusedCriteriaFields).toEqual([
+      'customfield_10111',
+      'acceptanceCriteria',
+    ]);
+    expect(answer.value.unreadableCriteriaFields).toEqual([]);
+  });
+
+  it('names a criteria field it cannot read', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        fields: {
+          customfield_10111: [{ text: 'The export uses the ticket timezone.' }],
+        },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.unreadableCriteriaFields).toEqual(['customfield_10111']);
+    expect(answer.value.issue.fields?.['customfield_10111']).toBeUndefined();
   });
 
   it('says the read was refused when the site refuses it twice', async () => {
@@ -479,6 +548,65 @@ describe('the Jira client', () => {
     );
   });
 
+  it('goes on when the platform says there is more, whatever the count says', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        total: 1,
+        isLast: false,
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    expect(answer.value.complete).toBe(true);
+  });
+
+  it('carries the query of the address the platform names', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '1', body: 'A comment' }],
+        isLast: false,
+        nextPage:
+          'https://site.atlassian.net/rest/api/3/issue/PROJ-114/comment?pageToken=xyz&pageSize=50',
+      }),
+    );
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        comments: [{ id: '2', body: 'Another comment' }],
+        isLast: true,
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(2);
+    // The platform named the page, and the way of asking for it is carried
+    // as it is — even the names this client does not know.
+    expect(fake.calls[1]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&pageToken=xyz&pageSize=50',
+    );
+  });
+
   it('says a comment that could not be read is missing', async () => {
     queue(
       'jira',
@@ -531,6 +659,22 @@ describe('the Jira client', () => {
     expect(answer.value[0]?.url).toContain('/pages/98765/');
     expect(answer.value[0]?.title).toBe('Export design');
     expect(fake.calls[0]?.url).toBe('/rest/api/3/issue/PROJ-114/remotelink');
+  });
+
+  it('says the links could not be read when the answer is not a list', async () => {
+    queue('jira', 200, JSON.stringify({ links: [] }));
+
+    const answer = await readJiraRemoteLinks('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('says the platform had a bad day when it answers 500', async () => {
+    queue('jira', 500, 'oops');
+
+    const answer = await readJiraRemoteLinks('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
   });
 
   it('finds the page among the links of an issue', async () => {

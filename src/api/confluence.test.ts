@@ -181,4 +181,18 @@ describe('the Confluence client', () => {
 
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
+
+  it('says the platform had a bad day when it answers 500', async () => {
+    queue('confluence', 500, 'oops');
+
+    const answer = await readConfluencePage('98765');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+  });
+
+  it('says the call never arrived when the platform throws', async () => {
+    const answer = await readConfluencePage('98765');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreachable', status: null } });
+  });
 });

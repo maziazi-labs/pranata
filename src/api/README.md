@@ -111,6 +111,12 @@ platform writes it with — and the one that answers is the one the read goes
 on with. The braces are written into the path **encoded**, because a path may
 not hold them raw.
 
+The spelling is resolved **once** for a listing of the tree: a site that
+knows the repository under its uuid alone answers every directory of the
+tree with a 404 under the other spellings, and a listing that asked again
+for every directory would spend half of its calls on answers it already
+knows.
+
 The diff is read as **text**: the platform answers that endpoint with
 `text/plain`, and `src/core/filterCleanDiff.ts` reads that format. A body
 that is not a diff is refused rather than read as an empty diff: an empty
@@ -136,11 +142,16 @@ a field of its own names that field, and `pickAcceptanceCriteriaField()`
 answers which one carries them. The field that carries them is asked for by
 name, and a field that is not asked for is not returned. A site that **has
 no such field** answers a 400, and the fields are then asked for **one at a
-time**, so that one field the site does not have does not take the other
-fields with it. The fields the site refused are named in the answer
+time** and in **one batch**: one field the site does not have must not take
+the other fields with it, and a field that is there but empty must not hide
+the field behind it that carries the criteria.
+
+The fields the site refused are named in the answer
 (`refusedCriteriaFields`): a refused field is not a ticket without criteria,
 it is a ticket whose criteria could not be read, and the caller says
-`unknown` rather than `skipped` when the list is not empty.
+`unknown` rather than `skipped` when the list is not empty. A field that is
+**there but that this client cannot read** — a checklist, say — is named as
+well (`unreadableCriteriaFields`), for the same reason.
 
 A Confluence page is attached to a ticket as a **remote link**, not as an
 issue link — an issue link is a relation between two tickets. The page the
@@ -150,9 +161,15 @@ of the page is read out of the address of the link.
 
 The comments of a ticket are read in pages, and the page that was asked for
 does not decide where the reading ends: the platform says where the next
-page begins — by an index or by a cursor — how many comments there are in
-all, and whether the page is the last one. A page that is short **and** that
-the platform says is not the last one does not end the reading.
+page begins — by an index or by a cursor, or by the address of the next page
+— how many comments there are in all, and whether the page is the last one. A
+page that is short **and** that the platform says is not the last one does
+not end the reading, and neither does the platform's own count end it while
+the platform says that there is more.
+
+The query of the address the platform names is carried **as it is**: the
+names this client does not know are carried too, because the platform named
+the page and the read goes where the platform says.
 
 ## What is bounded
 
@@ -175,6 +192,15 @@ the tree answers `complete: false`, and a comment that could not be read
 answers `complete: false` as well. The tree answers `complete: false` when
 its calls are spent too: the bounds of the tree multiply, and a walk that
 outruns the time of the function is a walk that never answers at all.
+
+The tree is the one listing that reads more than one thing at a time, so it
+is also the one listing that has to say **which** of its directories were
+read. A directory whose page could not be read **fails the listing**, like a
+page of the diffstat fails the diffstat: a tree nobody may draw a conclusion
+from is not a tree that is reported as a part of one. What is *not* a failure
+of the platform — the calls being spent, a name that could not be written
+into a path — leaves the listing a part of one, and the listing carries the
+status of the last answer that came.
 
 ## What was measured, and what was not
 

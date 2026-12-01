@@ -39,7 +39,7 @@ import {
   readText,
   safeSegment,
 } from './http';
-import type { ApiResult } from './http';
+import type { ApiFailure, ApiResult } from './http';
 
 /** How many files one page of a list holds. */
 const PAGE_SIZE = 100;
@@ -156,6 +156,21 @@ export interface RepositoryListing {
 interface CallBudget {
   /** The calls that were made. */
   used: number;
+}
+
+/**
+ * The spellings of the path of a repository, and the one that answered.
+ *
+ * The spelling is resolved **once** for a listing: a site that knows the
+ * repository under its uuid alone answers every directory of the tree with a
+ * 404 under the other spellings, and a listing that asked again for every
+ * directory would spend half of its calls on answers it already knows.
+ */
+interface RepositorySpellings {
+  /** The spellings, in the order they are tried. */
+  readonly roots: readonly Route[];
+  /** The spelling that answered, once one has. */
+  root: Route | undefined;
 }
 
 /**
@@ -377,56 +392,89 @@ export async function listRepositoryPaths(
   repository: RepositoryRef,
   ref: string,
 ): Promise<ApiResult<RepositoryListing>> {
-  const roots = repositoryRoots(repository);
+  const spellings: RepositorySpellings = { roots: repositoryRoots(repository), root: undefined };
   const segment = safeSegment(ref);
-  if (roots.length === 0 || segment === null) {
+  if (spellings.roots.length === 0 || segment === null) {
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
   const paths: string[] = [];
-  let directories: string[][] = [[]];
+  let level: string[][] = [[]];
   let complete = true;
+  let status: number | null = null;
   const budget: CallBudget = { used: 0 };
 
-  for (let round = 0; round < MAX_TREE_ROUNDS && directories.length > 0; round += 1) {
+  for (let round = 0; round < MAX_TREE_ROUNDS && level.length > 0; round += 1) {
     const listed = await Promise.all(
-      directories.map((directory) => readDirectory(roots, segment, directory, budget)),
+      level.map((directory) => readDirectory(spellings, segment, directory, budget)),
     );
-    const failed = listed.find((entry) => !entry.ok);
-    if (failed !== undefined && !failed.ok) return failed;
 
     const next: string[][] = [];
     for (const entry of listed) {
-      if (!entry.ok) continue;
-      if (!entry.value.complete) complete = false;
-      for (const file of entry.value.files) paths.push(file);
-      for (const directory of entry.value.directories) next.push(directory);
+      if (entry.failure !== null) {
+        // A directory that could not be read makes the whole listing a part of
+        // one, which is a listing nobody may draw a conclusion from.
+        return { ok: false, failure: entry.failure };
+      }
+      if (!entry.complete) complete = false;
+      if (entry.status !== null) status = entry.status;
+      for (const file of entry.files) paths.push(file);
+      for (const directory of entry.directories) next.push(directory);
     }
 
     if (next.length > MAX_DIRECTORIES) {
       // More directories than one round may read: the tree is bigger than
       // the bounds, and the listing is a part of the tree.
       complete = false;
-      directories = [];
+      level = [];
       break;
     }
-    directories = next;
+    level = next;
   }
 
-  if (directories.length > 0) complete = false;
+  if (level.length > 0) complete = false;
 
-  return { ok: true, value: { paths, complete }, status: 200 };
+  if (status === null) {
+    // Nothing was ever read: there is no listing to answer with.
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+  return { ok: true, value: { paths, complete }, status };
 }
 
 /** What one directory of the repository holds. */
-interface DirectoryListing {
+interface DirectoryOutcome {
   /** The paths of the files in the directory, from the root of the repository. */
   files: string[];
   /** The directories in it, as the segments of their paths. */
   directories: string[][];
   /** Whether every page of the directory was read. */
   complete: boolean;
+  /** The status of the last answer that was read, when there was one. */
+  status: number | null;
+  /**
+   * The reason the directory could not be read, when it could not be read.
+   *
+   * `null` is not the same as a directory that was read whole: the calls of
+   * the listing may have been spent, and a path that could not be written
+   * leaves the directory a part of one.
+   */
+  failure: ApiFailure | null;
 }
+
+/**
+ * What one call of the tree answered.
+ *
+ * The two marks that are not an answer are kept apart on purpose: the calls
+ * of the listing may be spent, and a name may not go into a path — neither is
+ * a failure of the platform, and neither is an answer either.
+ */
+type TreeRead =
+  /** The platform answered. */
+  | { kind: 'answer'; result: ApiResult<unknown> }
+  /** The calls of the listing are spent. */
+  | { kind: 'spent' }
+  /** The path could not be written. */
+  | { kind: 'refused' };
 
 /**
  * Reads one directory of the repository.
@@ -435,30 +483,26 @@ interface DirectoryListing {
  * entries in it is a folder whose rest was never listed, and a listing that
  * stopped at the first page would say the tree was whole.
  *
- * @param roots the spellings of the repository's path
+ * @param spellings the spellings of the repository's path, and the one that answered
  * @param ref the commit the listing is made at
  * @param segments the segments of the directory, empty for the root
  * @param budget the calls the listing may still make
- * @returns what the directory holds, or the reason there is no answer
+ * @returns what the directory holds, and the reason there is none
  */
 async function readDirectory(
-  roots: readonly Route[],
+  spellings: RepositorySpellings,
   ref: string,
   segments: readonly string[],
   budget: CallBudget,
-): Promise<ApiResult<DirectoryListing>> {
+): Promise<DirectoryOutcome> {
   const files: string[] = [];
   const directories: string[][] = [];
   let complete = true;
-  let status = 200;
-  let root: Route | undefined;
+  let status: number | null = null;
 
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const read = async (candidate: Route): Promise<ApiResult<unknown>> => {
-      if (budget.used >= MAX_TREE_CALLS) {
-        return { ok: false, failure: { code: 'unreadable', status: null } };
-      }
-      budget.used += 1;
+    const read = async (candidate: Route): Promise<TreeRead> => {
+      if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
       let path: Route;
       try {
@@ -466,34 +510,49 @@ async function readDirectory(
       } catch {
         // A name that cannot be written into a path is a directory this
         // client does not read: the tree is not whole.
-        return { ok: false, failure: { code: 'unreadable', status: null } };
+        return { kind: 'refused' };
       }
 
-      return readJson(
+      // The call is counted before the answer is waited for, so that
+      // directories that are read at the same time cannot spend more than
+      // the listing may spend.
+      budget.used += 1;
+
+      const result = await readJson(
         () => api.asApp().requestBitbucket(route`${path}?${pageOf(page)}`),
         isPagedList,
       );
+      return { kind: 'answer', result };
     };
 
-    let answer: ApiResult<unknown>;
-    if (root === undefined) {
-      const first = await firstAnswering(roots, read);
-      root = first.root;
-      answer = first.answer;
+    let outcome: TreeRead;
+    if (spellings.root === undefined) {
+      const first = await firstAnsweringTree(spellings.roots, read);
+      spellings.root = first.root;
+      outcome = first.outcome;
     } else {
-      answer = await read(root);
+      outcome = await read(spellings.root);
     }
-    if (!answer.ok) {
-      if (answer.failure.code === 'unreadable') {
-        // The call was not made, or the answer could not be read: the
-        // directory is a part of one.
-        return { ok: true, value: { files, directories, complete: false }, status };
-      }
-      return { ok: false, failure: answer.failure };
-    }
-    status = answer.status;
 
-    const envelope = readRecord(answer.value);
+    if (outcome.kind === 'spent' || outcome.kind === 'refused') {
+      // The calls are spent, or the path could not be written: the directory
+      // is a part of one, and the listing says that it is.
+      return { files, directories, complete: false, status, failure: null };
+    }
+    if (!outcome.result.ok) {
+      // The platform answered and the answer cannot be read: the listing
+      // fails like the other lists of this client.
+      return {
+        files,
+        directories,
+        complete: false,
+        status,
+        failure: outcome.result.failure,
+      };
+    }
+    status = outcome.result.status;
+
+    const envelope = readRecord(outcome.result.value);
     for (const entry of readArray(envelope?.['values']) ?? []) {
       const record = readRecord(entry);
       const name = readString(record?.['path']);
@@ -522,11 +581,11 @@ async function readDirectory(
     }
 
     if (!hasNextPage(envelope)) {
-      return { ok: true, value: { files, directories, complete }, status };
+      return { files, directories, complete, status, failure: null };
     }
   }
 
-  return { ok: true, value: { files, directories, complete: false }, status };
+  return { files, directories, complete: false, status, failure: null };
 }
 
 /**
@@ -720,6 +779,35 @@ async function firstAnswering<T>(
   }
 
   return { root, answer };
+}
+
+/**
+ * Reads through the spellings of the repository's path, for the tree.
+ *
+ * The tree answers the same way the other reads do, but the marks that are
+ * not an answer — the calls being spent, a path that could not be written —
+ * stop the trying: another spelling would answer the same way.
+ *
+ * @param roots the paths of the repository, in the order they are tried
+ * @param read the read to make, with the path to use
+ * @returns the root that was tried last, and what it answered
+ */
+async function firstAnsweringTree(
+  roots: readonly Route[],
+  read: (root: Route) => Promise<TreeRead>,
+): Promise<{ root: Route; outcome: TreeRead }> {
+  const first = roots[0] as Route;
+  let root = first;
+  let outcome = await read(root);
+
+  for (let index = 1; index < roots.length; index += 1) {
+    if (outcome.kind !== 'answer') break;
+    if (outcome.result.ok || outcome.result.failure.code !== 'not_found') break;
+    root = roots[index] as Route;
+    outcome = await read(root);
+  }
+
+  return { root, outcome };
 }
 
 /**
