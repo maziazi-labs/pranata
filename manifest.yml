@@ -10,6 +10,15 @@ modules:
     - key: pranata-resolver
       handler: index.handler
 
+  # The durable store of the Trace index: the merged pull requests, their
+  # files, the decisions and the bug history. One module per app, and the
+  # engine is MySQL (the platform's TiDB). Adding this module to an app that
+  # is already installed forces a major version upgrade, so it is declared
+  # once and never moved.
+  sql:
+    - key: pranata-sql
+      engine: mysql
+
 permissions:
   scopes:
     - read:pullrequest:bitbucket

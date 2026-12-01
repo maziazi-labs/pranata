@@ -18,6 +18,28 @@ export const PULL_REQUEST_STATUSES = [
 export type PullRequestStatus = (typeof PULL_REQUEST_STATUSES)[number];
 
 /**
+ * The decisions the app records.
+ *
+ * One row of `delivery_event` per decision. The list is written down once
+ * and the type is taken from it, so a decision that is added here cannot be
+ * a decision the dashboard does not know how to read.
+ */
+export const DELIVERY_EVENT_TYPES = [
+  'CHECK_PASS',
+  'CHECK_HOLD',
+  'SENT_TO_LEAD',
+  'APPROVED',
+  'APPROVED_AND_SPLIT',
+  'SENT_BACK',
+  'WATCH_WARNED',
+  'REBASED',
+  'BUG_ATTRIBUTED',
+] as const;
+
+/** One decision the app records. */
+export type DeliveryEventType = (typeof DELIVERY_EVENT_TYPES)[number];
+
+/**
  * The outcome of a deterministic check.
  *
  * `pass` and `fail` are answers; `unknown` is "could not tell"; `skipped` is

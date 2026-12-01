@@ -1,4 +1,6 @@
-# The KVS contract
+# The data contracts
+
+## The KVS contract
 
 `src/data/kvsStore.ts` is the only place in `src/` that talks to `@forge/kvs`.
 This file is the contract it keeps, in the repository rather than in a plan
@@ -9,7 +11,7 @@ The design rules and the reasons behind them are in the module header; this
 file is the reference: the keys, the shapes, the scopes and what a caller
 sees when the store cannot answer.
 
-## The keys
+### The keys
 
 | Key | Value | Lifetime |
 |---|---|---|
@@ -37,7 +39,7 @@ envelope decides the age of the value whatever the platform does with the
 key's expiry, and a value that lost its envelope is reported as `invalid`
 rather than as a miss: a miss is a bill.
 
-## The scopes
+### The scopes
 
 A write needs a scope, and only two things hold one:
 
@@ -55,7 +57,7 @@ scope that was written by hand is refused at runtime — the compiler cannot
 tell an event handler from a resolver. A panel that renders holds neither
 scope and may only read.
 
-## The model run
+### The model run
 
 The run is claimed, not scheduled:
 
@@ -73,7 +75,7 @@ same context were answered **and** that answer is still in the cache. A run
 that failed leaves no answer, so the next run is allowed once the cooldown
 has passed.
 
-## What a caller sees
+### What a caller sees
 
 | Situation | What the caller gets |
 |---|---|
@@ -91,7 +93,7 @@ Nothing here is a silent pass: a value that cannot be read is never reported
 as a value that is empty, and a store that cannot be reached never looks
 like a pull request that holds nothing to block.
 
-## What is bounded
+### What is bounded
 
 | What | How much |
 |---|---|
@@ -105,7 +107,7 @@ like a pull request that holds nothing to block.
 What does not fit is reported: `droppedFindings`, `droppedLines`,
 `truncatedValues`, `droppedPaths`, `rejectedPaths` and `truncatedPaths`.
 
-## The cleanup
+### The cleanup
 
 When a pull request is fulfilled or rejected, every key under
 `pr:{repoUuid}:{prId}:` goes — including a key this module did not write —
@@ -117,3 +119,183 @@ the whole truth.
 An install without the query API can only see the keys this module writes,
 so `listingComplete` is `false` there and a key another part of the app
 wrote under the same prefix may have survived unseen.
+
+---
+
+## The SQL contract
+
+`src/data/sqlSchema.ts` and `src/data/ownershipRepo.ts` are the only two
+places in `src/` that talk to `@forge/sql`. This part of the file is the
+contract they keep, in the repository rather than in a plan document, so a
+reviewer can check a caller against it without leaving the pull request.
+
+The design rules and the reasons behind them are in the module headers;
+this part is the reference: the tables, the statements, the bounds and what
+a caller sees when the store cannot answer.
+
+### The tables
+
+| Table | One row is | Written by | Read by |
+|---|---|---|---|
+| `pr_ownership` | one merged pull request | the Trace module | the Trace card, the dashboard |
+| `pr_ownership_file` | one changed file of one pull request | the Trace module | the bug attribution lookup |
+| `delivery_event` | one decision the app took | every module that decides something | the dashboard |
+| `file_bug_history` | one file that has been blamed | the Trace module | the Check risk ranking |
+
+`pr_ownership` is the index: `pr_key`, `author_id`, `reviewer_id`,
+`jira_keys`, `merged_at`, `summary`. `pr_ownership_file` is the lookup
+path: `pr_key`, `file_path`, `module_prefix`. `delivery_event` is the
+metrics source: `id`, `pr_key`, `event_type`, `actor_id`, `occurred_at`,
+`detail`. `file_bug_history` is the closed loop with the Check module:
+`file_path`, `bug_count`, `last_bug_at`, `last_pr_key`.
+
+The path of a file is stored the way every module spells it — normalised,
+the way `normalizePath` in `src/core/pathOrder.ts` spells it — so one file
+is one row and one lookup finds it. The module of a file is the first two
+**directories** of its path: `src/core/invoice.ts` belongs to `src/core`,
+`tests/invoice.test.ts` belongs to `tests`, and a file at the root belongs
+to no module.
+
+The delivery log has a key of its own over the pull request, the decision,
+the instant and the actor, and the insert updates the row that is already
+there. A trigger that is retried writes one decision, not two — **but only
+if the retry writes the same instant**: `occurredAt` has to be the instant
+of the decision, not the moment the row was written, or the retry is a
+second decision. The instant is held with the thousandth of a second
+(`DATETIME(3)`), so two decisions taken in the same second are two
+decisions and not one row with the reason of the first lost.
+
+There are **no foreign keys** — the engine does not support them — so a
+delete removes the rows of `pr_ownership_file` first and the row of
+`pr_ownership` after. The reverse order would leave files behind that
+point at nothing.
+
+Every table is created by a **named migration**. The names are stable, and
+the platform's runner remembers the names it has applied, so applying the
+schema again is a no-op rather than an error. `applySchema()` returns the
+names it applied; `ensureSchema()` applies it once per module instance — a
+warm container outlives an invocation — and remembers that it did. A schema
+that fails to apply is **not** remembered: the failure is tried again on the
+next call rather than poisoning the container.
+
+The indexes are declared **inside** the `CREATE TABLE`. A separate
+`CREATE INDEX` is not idempotent: if the index is created and the runner's
+own bookkeeping then fails, the next run tries to create the index a second
+time and the schema can never be applied again.
+
+### The statements
+
+Every string the repository runs is **one statement**. The platform does
+not accept two statements in one query, and a query that grows a second
+statement is a query that fails.
+
+| Statement | Shape |
+|---|---|
+| `saveOwnership` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a pull request that is recorded twice is updated rather than refused |
+| `deleteOwnershipFiles` | one `DELETE` of the files of the pull request, run before the new ones go in, so a pull request that changed fewer files the second time does not keep the files it no longer has |
+| `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE` so a file that is already there is updated rather than refused |
+| `deleteOwnership` | one `DELETE` of the pull request, after its files |
+| `recordDeliveryEvent` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a trigger that is retried writes one decision |
+| `insertFileBugHistory` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date **and** the pull request, so the two always belong to the same bug |
+| `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
+| `topBugAttribution` | one `SELECT` with a `JOIN`, `LIMIT 10` and a condition for each list that is not empty — a bug report names files *and* modules, and a report that names only one of them is an ordinary report. A list that is empty is left out of the statement: an `IN ()` with nothing in it is not a statement the engine can run |
+| `readDeliveryEvents` | one `SELECT` with `LIMIT ? OFFSET ?`, asked for one row more than the page holds, so that the page can say whether the log holds rows past it |
+| `countDeliveryEvents` | one `SELECT COUNT(*)` |
+| `countDeliveryEventsByType` | one `SELECT … GROUP BY event_type` |
+
+Every read that can grow is limited and paged: a `SELECT` has to finish
+inside five seconds, and one that asks for the whole table does not.
+
+The two counts are the exception, and they are counted as one: the
+dashboard's numbers are totals, and a total is a scan of the log. The log
+holds one row per decision a person took, so it grows with the decisions
+the app makes and not with the traffic it sees. A `COUNT(*)` that answers
+without a row is refused rather than read as zero: zero decisions is a
+number the dashboard would draw.
+
+### What is bounded
+
+| What | How much |
+|---|---|
+| Bytes of one ownership row | 1024 |
+| Characters of one column | the width of that column, checked before the write |
+| Characters of the detail of one decision | 1024 |
+| Changed files of one pull request | 500 |
+| Files in one `INSERT` | 100 |
+| Files named by one attribution lookup | 100 |
+| Modules named by one attribution lookup | 100 |
+| Rows of one page of the delivery log | 100 |
+| How far the delivery log may be paged | 10 000 |
+
+What does not fit is **refused** with `SqlDataError('too-large')`, never
+truncated: a truncated row is a row that lies. A value is checked against
+the width of the column it goes into — the widths live in `COLUMN_LIMITS`
+in `src/data/sqlSchema.ts`, and the DDL is written from them, so the width
+of a column and the bound that protects it cannot drift apart. What the
+engine would refuse is refused here first, with a reason, instead of
+failing in the engine as something that looks like an outage.
+
+### What a caller sees
+
+| What happened | What the caller gets |
+|---|---|
+| The write or the read worked | the rows, or nothing at all for an empty table |
+| The store could not be reached | `SqlDataError` with the code `unavailable` |
+| A row does not make sense | `SqlDataError` with the code `invalid` |
+| A value does not fit | `SqlDataError` with the code `too-large` |
+| A value the module will not accept | `SqlDataError` with the code `refused` |
+
+A failure is never an empty list. An empty list is what the dashboard
+would draw as "nothing has happened yet", and a store that cannot answer
+must not look like a store that found nothing.
+
+A value that cannot be **read** is refused too: a date that does not parse,
+a column that is not the string it should be, is an `invalid` row, not a
+row that is repaired into an empty string. The message of an `unavailable`
+names what the statement was about and keeps the text of the engine in the
+`cause`, for the log and not for the reader.
+
+A decision this version of the app does not know — one a later release
+added — is **skipped and counted**, not refused: the log outlives the
+deployments that wrote it, and one decision of a kind this version cannot
+name must not cost the dashboard the whole page. `readDeliveryEvents()`
+answers `{ rows, unknownTypeCount, hasMore }` and `countDeliveryEventsByType()`
+answers `{ counts, unknownTypeCount }` for exactly that reason.
+
+A page of the delivery log can come back **shorter than it asked for**,
+because the rows of a decision this version cannot name are skipped. A short
+page is therefore not the end of the log, and the page says so: `hasMore` is
+true when the log holds rows past the page. The dashboard reads it rather
+than guessing.
+
+### The dashboard reads, it does not store
+
+Every number on the dashboard is an aggregate over `delivery_event`
+computed **at read time** — `countDeliveryEvents()` and
+`countDeliveryEventsByType()`. No metric is written as a number, because a
+stored metric is a metric nobody can audit. The decisions themselves are
+the vocabulary in `src/core/types.ts`: `DELIVERY_EVENT_TYPES`.
+
+### The statements, against a real engine
+
+The unit tests check the statements by reading them. `src/data/sqlEngine.test.ts`
+runs them: it applies the schema to a real MySQL and executes every
+statement with real values, so a statement that does not parse is caught
+before the first install. The engine is not part of the ordinary test run —
+there is no database in CI — so the file is skipped unless
+`PRANATA_SQL_URL` points at one:
+
+```
+docker run -d --name pranata-mysql -p 3307:3306 \
+  -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=pranata mysql:8
+PRANATA_SQL_URL=mysql://root@127.0.0.1:3307/pranata npm test
+```
+
+The platform's engine is TiDB, which speaks the MySQL protocol and
+understands the same statements; MySQL 8 is the closest thing to it that
+runs on a laptop.
+
+**The test empties the tables it uses.** It drops the four tables of the
+schema at the start and deletes their rows at the end, so that it can be run
+again and always answer the same. Point it at a database that holds
+something you want to keep, and the test will take it away.

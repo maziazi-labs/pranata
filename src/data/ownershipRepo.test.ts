@@ -1,0 +1,1191 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { BugHistoryEntry } from '../core/riskRank';
+import type { OwnershipRecord } from './ownershipRepo';
+
+/**
+ * A stand-in for `@forge/sql`.
+ *
+ * The engine is not re-implemented here: the test records the statements
+ * and the values bound to them, and answers with rows the test prepared.
+ * That is enough to check the things that can actually go wrong — a
+ * statement that carries two statements, a read that has no limit, a value
+ * that does not fit, and a store that cannot answer.
+ *
+ * The stand-in is strict on purpose:
+ *
+ * - a `SELECT` it has no answer for is an error, not an empty list, so a
+ *   statement that is not the one the test meant is caught;
+ * - the number of `?` in a statement has to be the number of values bound
+ *   to it, so an off-by-one is caught here and not on the first install.
+ */
+const fake = vi.hoisted(() => {
+  interface RecordedCall {
+    query: string;
+    params: unknown[];
+  }
+
+  const calls: RecordedCall[] = [];
+  const answers = new Map<string, unknown[]>();
+  const applied = new Set<string>();
+  const enqueued = new Map<string, string>();
+  const switches = { fail: false, failSchema: false };
+
+  /** The rows a statement is answered with, by a word of its text. */
+  function answerFor(query: string): unknown[] {
+    for (const [word, rows] of answers) {
+      if (query.includes(word)) {
+        return rows;
+      }
+    }
+    throw new Error(`the stand-in has no answer for: ${query}`);
+  }
+
+  function statement(query: string, params: unknown[]) {
+    return {
+      query,
+      bindParams(...bound: unknown[]) {
+        return statement(query, bound);
+      },
+      async execute() {
+        calls.push({ query, params });
+        if (switches.fail) {
+          throw new Error('the store cannot be reached');
+        }
+        const placeholders = query.split('?').length - 1;
+        if (placeholders !== params.length) {
+          throw new Error(
+            `the statement has ${placeholders} placeholders and ${params.length} values`,
+          );
+        }
+        if (query.trimStart().startsWith('SELECT')) {
+          return { rows: answerFor(query) };
+        }
+        return { rows: [] };
+      },
+    };
+  }
+
+  const sql = {
+    prepare(query: string) {
+      return statement(query, []);
+    },
+    async executeDDL(query: string) {
+      calls.push({ query, params: [] });
+      return { rows: [] };
+    },
+  };
+
+  const migrationRunner = {
+    enqueue(name: string, statementText: string) {
+      enqueued.set(name, statementText);
+      return migrationRunner;
+    },
+    async run(): Promise<string[]> {
+      if (switches.failSchema) {
+        throw new Error('the schema cannot be applied');
+      }
+      const appliedNow: string[] = [];
+      for (const [name, statementText] of enqueued) {
+        if (applied.has(name)) {
+          continue;
+        }
+        applied.add(name);
+        calls.push({ query: statementText, params: [] });
+        appliedNow.push(name);
+      }
+      return appliedNow;
+    },
+  };
+
+  return { calls, answers, applied, enqueued, switches, sql, migrationRunner };
+});
+
+vi.mock('@forge/sql', () => ({
+  sql: fake.sql,
+  default: fake.sql,
+  migrationRunner: fake.migrationRunner,
+}));
+
+const PR_KEY = 'repo-uuid:42';
+const MERGED_AT = new Date('2026-12-01T10:00:00.000Z');
+
+/** A merged pull request, as the Trace index holds it. */
+function ownership(overrides: Partial<OwnershipRecord> = {}) {
+  return {
+    prKey: PR_KEY,
+    authorId: 'author-1',
+    reviewerId: 'reviewer-1',
+    jiraKeys: ['PROJ-114'],
+    mergedAt: MERGED_AT,
+    summary: 'Adds the timezone handling to the invoice export.',
+    files: ['src/core/invoice.ts', 'tests/invoice.test.ts'],
+    ...overrides,
+  };
+}
+
+/** The calls the module made, in order. */
+function calls() {
+  return fake.calls;
+}
+
+/** The rows the stand-in answers a read with. */
+function answer(fragment: string, rows: unknown[]) {
+  fake.answers.set(fragment, rows);
+}
+
+beforeEach(() => {
+  // Every test gets a fresh module, so that the module's memory of having
+  // applied the schema does not leak from one test into the next.
+  vi.resetModules();
+  fake.calls.length = 0;
+  fake.answers.clear();
+  fake.applied.clear();
+  fake.enqueued.clear();
+  fake.switches.fail = false;
+  fake.switches.failSchema = false;
+});
+
+describe('the statements of the repository', () => {
+  it('holds one statement per query', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+    await repo.recordDeliveryEvent({
+      prKey: PR_KEY,
+      eventType: 'CHECK_PASS',
+      actorId: 'author-1',
+      occurredAt: MERGED_AT,
+      detail: '{}',
+    });
+
+    for (const call of calls()) {
+      const parts = call.query
+        .split(';')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      expect(parts).toHaveLength(1);
+    }
+  });
+
+  it('never declares a foreign key', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+
+    for (const call of calls()) {
+      expect(call.query.toUpperCase()).not.toContain('FOREIGN KEY');
+      expect(call.query.toUpperCase()).not.toContain('REFERENCES');
+    }
+  });
+
+  it('applies the schema before the first statement of the invocation', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+
+    const firstWrite = calls().findIndex((call) => call.query.includes('INSERT INTO pr_ownership'));
+    const schema = calls().findIndex((call) => call.query.includes('CREATE TABLE'));
+    expect(schema).toBeGreaterThanOrEqual(0);
+    expect(schema).toBeLessThan(firstWrite);
+  });
+});
+
+describe('saveOwnership', () => {
+  it('writes the pull request and one row per changed file', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+
+    const ownershipRow = calls().find((call) => call.query.includes('INSERT INTO pr_ownership'));
+    expect(ownershipRow?.params).toEqual([
+      PR_KEY,
+      'author-1',
+      'reviewer-1',
+      'PROJ-114',
+      '2026-12-01 10:00:00',
+      'Adds the timezone handling to the invoice export.',
+    ]);
+
+    const fileRows = calls().find((call) => call.query.includes('INSERT INTO pr_ownership_file'));
+    expect(fileRows?.params).toEqual([
+      PR_KEY,
+      'src/core/invoice.ts',
+      'src/core',
+      PR_KEY,
+      'tests/invoice.test.ts',
+      'tests',
+    ]);
+  });
+
+  it('writes a reviewer that was never there as nothing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership({ reviewerId: null }));
+
+    const ownershipRow = calls().find((call) => call.query.includes('INSERT INTO pr_ownership'));
+    expect(ownershipRow?.params[2]).toBeNull();
+  });
+
+  it('updates a pull request that is already there instead of failing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+
+    const ownershipRow = calls().find((call) => call.query.includes('INSERT INTO pr_ownership'));
+    expect(ownershipRow?.query).toContain('ON DUPLICATE KEY UPDATE');
+  });
+
+  it('updates a file that is already there instead of failing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+
+    // The file table has a primary key of the pull request and the file,
+    // so a plain insert would fail the second time the same pull request
+    // is recorded.
+    const fileRow = calls().find((call) => call.query.includes('INSERT INTO pr_ownership_file'));
+    expect(fileRow?.query).toContain('ON DUPLICATE KEY UPDATE');
+  });
+
+  it('removes the files of the pull request before it writes the new ones', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership());
+
+    // A pull request that changed fewer files the second time must not
+    // keep the files it no longer has.
+    const deleteCall = calls().findIndex(
+      (call) => call.query.includes('DELETE FROM pr_ownership_file'),
+    );
+    const insertCall = calls().findIndex((call) =>
+      call.query.includes('INSERT INTO pr_ownership_file'),
+    );
+    expect(deleteCall).toBeGreaterThanOrEqual(0);
+    expect(deleteCall).toBeLessThan(insertCall);
+  });
+
+  it('writes the path of a file the way every module spells it', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.saveOwnership(ownership({ files: ['./src/core/invoice.ts'] }));
+
+    const fileRows = calls().find((call) => call.query.includes('INSERT INTO pr_ownership_file'));
+    expect(fileRows?.params[1]).toBe('src/core/invoice.ts');
+  });
+
+  it('refuses a row that would be larger than a kilobyte', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.saveOwnership(ownership({ summary: 'x'.repeat(1200) })),
+    ).rejects.toMatchObject({ code: 'too-large' });
+    expect(calls().some((call) => call.query.includes('INSERT INTO pr_ownership'))).toBe(false);
+  });
+
+  it('refuses a summary that does not fit its column, even when the row is small enough', async () => {
+    const repo = await import('./ownershipRepo');
+
+    // The column holds 512 characters. The row as a whole is still under a
+    // kilobyte, so only the width of the column can catch this one.
+    await expect(
+      repo.saveOwnership(ownership({ summary: 'x'.repeat(600) })),
+    ).rejects.toMatchObject({ code: 'too-large' });
+    expect(calls().some((call) => call.query.includes('INSERT INTO pr_ownership'))).toBe(false);
+  });
+
+  it('refuses a changed file whose path does not fit its column', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.saveOwnership(ownership({ files: [`src/${'x'.repeat(600)}.ts`] })),
+    ).rejects.toMatchObject({ code: 'too-large' });
+  });
+
+  it('refuses a pull request that changed more files than the row can carry', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const files = Array.from({ length: 501 }, (_unused, index) => `src/file-${index}.ts`);
+    await expect(repo.saveOwnership(ownership({ files }))).rejects.toMatchObject({
+      code: 'too-large',
+    });
+  });
+
+  it('splits a long list of files into statements of a bounded size', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const files = Array.from({ length: 250 }, (_unused, index) => `src/file-${index}.ts`);
+    await repo.saveOwnership(ownership({ files }));
+
+    const fileStatements = calls().filter((call) =>
+      call.query.includes('INSERT INTO pr_ownership_file'),
+    );
+    expect(fileStatements).toHaveLength(3);
+    expect(fileStatements[0]?.params).toHaveLength(300);
+    expect(fileStatements[2]?.params).toHaveLength(150);
+  });
+});
+
+describe('deleteOwnership', () => {
+  it('removes the files before the pull request', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.deleteOwnership(PR_KEY);
+
+    const deletes = calls().filter((call) => call.query.startsWith('DELETE FROM'));
+    expect(deletes).toHaveLength(2);
+    expect(deletes[0]?.query).toContain('pr_ownership_file');
+    expect(deletes[1]?.query).toContain('pr_ownership');
+    expect(deletes[0]?.params).toEqual([PR_KEY]);
+  });
+});
+
+describe('recordDeliveryEvent', () => {
+  it('writes one row', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.recordDeliveryEvent({
+      prKey: PR_KEY,
+      eventType: 'SENT_TO_LEAD',
+      actorId: 'author-1',
+      occurredAt: MERGED_AT,
+      detail: '{"reason":"two checks could not run"}',
+    });
+
+    const row = calls().find((call) => call.query.includes('INSERT INTO delivery_event'));
+    expect(row?.params).toEqual([
+      PR_KEY,
+      'SENT_TO_LEAD',
+      'author-1',
+      '2026-12-01 10:00:00.000',
+      '{"reason":"two checks could not run"}',
+    ]);
+  });
+
+  it('writes the instant with the thousandth of a second', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.recordDeliveryEvent({
+      prKey: PR_KEY,
+      eventType: 'SENT_TO_LEAD',
+      actorId: 'author-1',
+      occurredAt: new Date('2026-12-01T10:00:00.123Z'),
+      detail: '{}',
+    });
+
+    // Two decisions taken in the same second are two decisions, so the
+    // instant that is written has to tell them apart.
+    const row = calls().find((call) => call.query.includes('INSERT INTO delivery_event'));
+    expect(row?.params).toContain('2026-12-01 10:00:00.123');
+  });
+
+  it('writes the same decision twice as one decision', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.recordDeliveryEvent({
+      prKey: PR_KEY,
+      eventType: 'SENT_TO_LEAD',
+      actorId: 'author-1',
+      occurredAt: MERGED_AT,
+      detail: '{}',
+    });
+
+    // A trigger that is retried must not count the same decision twice.
+    const row = calls().find((call) => call.query.includes('INSERT INTO delivery_event'));
+    expect(row?.query).toContain('ON DUPLICATE KEY UPDATE');
+  });
+
+  it('refuses a decision the app never records', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.recordDeliveryEvent({
+        prKey: PR_KEY,
+        eventType: 'SHIPPED' as never,
+        actorId: 'author-1',
+        occurredAt: MERGED_AT,
+        detail: '{}',
+      }),
+    ).rejects.toMatchObject({ code: 'refused' });
+  });
+
+  it('refuses a detail that does not fit', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.recordDeliveryEvent({
+        prKey: PR_KEY,
+        eventType: 'CHECK_PASS',
+        actorId: 'author-1',
+        occurredAt: MERGED_AT,
+        detail: 'x'.repeat(2000),
+      }),
+    ).rejects.toMatchObject({ code: 'too-large' });
+  });
+
+  it('refuses a detail that is not a JSON object', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.recordDeliveryEvent({
+        prKey: PR_KEY,
+        eventType: 'CHECK_PASS',
+        actorId: 'author-1',
+        occurredAt: MERGED_AT,
+        detail: 'two checks could not run',
+      }),
+    ).rejects.toMatchObject({ code: 'refused' });
+    expect(calls().some((call) => call.query.includes('INSERT INTO delivery_event'))).toBe(false);
+  });
+
+  it('refuses an instant that is not an instant', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.recordDeliveryEvent({
+        prKey: PR_KEY,
+        eventType: 'CHECK_PASS',
+        actorId: 'author-1',
+        occurredAt: new Date('not a day'),
+        detail: '{}',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+  });
+});
+
+describe('upsertFileBugHistory', () => {
+  it('adds to the count of the file and keeps the newest bug', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.upsertFileBugHistory([
+      {
+        filePath: 'src/core/invoice.ts',
+        bugCountDelta: 1,
+        lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+        lastPrKey: PR_KEY,
+      },
+    ]);
+
+    const row = calls().find((call) => call.query.includes('INSERT INTO file_bug_history'));
+    expect(row?.query).toContain('ON DUPLICATE KEY UPDATE');
+    expect(row?.query).toContain('bug_count = bug_count + VALUES(bug_count)');
+    expect(row?.query).toContain('GREATEST(');
+    expect(row?.params).toEqual([
+      'src/core/invoice.ts',
+      1,
+      '2026-11-30 08:00:00',
+      PR_KEY,
+    ]);
+  });
+
+  it('keeps the pull request of the newest bug with the date of the newest bug', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.upsertFileBugHistory([
+      {
+        filePath: 'src/core/invoice.ts',
+        bugCountDelta: 1,
+        lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+        lastPrKey: PR_KEY,
+      },
+    ]);
+
+    // A row that carries yesterday's date and last week's pull request
+    // says the wrong thing about both, so the key follows the date.
+    const row = calls().find((call) => call.query.includes('INSERT INTO file_bug_history'));
+    expect(row?.query).toContain(
+      'last_pr_key = IF(VALUES(last_bug_at) >= COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_pr_key), last_pr_key)',
+    );
+  });
+
+  it('writes the path of the file the way every module spells it', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.upsertFileBugHistory([
+      {
+        filePath: './src/core/invoice.ts',
+        bugCountDelta: 1,
+        lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+        lastPrKey: PR_KEY,
+      },
+    ]);
+
+    // One file is one row: the same file under two spellings would be two
+    // rows, and the ranking would add their counts.
+    const row = calls().find((call) => call.query.includes('INSERT INTO file_bug_history'));
+    expect(row?.params[0]).toBe('src/core/invoice.ts');
+  });
+
+  it('writes one statement for many files', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const entries = Array.from({ length: 150 }, (_unused, index) => ({
+      filePath: `src/file-${index}.ts`,
+      bugCountDelta: 1,
+      lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+      lastPrKey: PR_KEY,
+    }));
+    await repo.upsertFileBugHistory(entries);
+
+    const statements = calls().filter((call) => call.query.includes('INSERT INTO file_bug_history'));
+    expect(statements).toHaveLength(2);
+    expect(statements[0]?.params).toHaveLength(400);
+    expect(statements[1]?.params).toHaveLength(200);
+  });
+
+  it('refuses a number of bugs that is not a whole number', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.upsertFileBugHistory([
+        {
+          filePath: 'src/core/invoice.ts',
+          bugCountDelta: 1.5,
+          lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+          lastPrKey: PR_KEY,
+        },
+      ]),
+    ).rejects.toMatchObject({ code: 'refused' });
+  });
+
+  it('writes nothing when there is nothing to write', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await repo.upsertFileBugHistory([]);
+
+    expect(calls().some((call) => call.query.includes('file_bug_history'))).toBe(false);
+  });
+});
+
+describe('readBugHistory', () => {
+  it('reads the history of the files it is given', async () => {
+    answer('FROM file_bug_history', [
+      {
+        file_path: 'src/core/invoice.ts',
+        bug_count: 3,
+        last_bug_at: '2026-11-30 08:00:00',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const history = await repo.readBugHistory(['src/core/invoice.ts']);
+
+    expect(history).toEqual<BugHistoryEntry[]>([
+      {
+        path: 'src/core/invoice.ts',
+        bugCount: 3,
+        lastBugAt: '2026-11-30T08:00:00.000Z',
+      },
+    ]);
+    const statement = calls().find((call) => call.query.includes('FROM file_bug_history'));
+    expect(statement?.query).toContain('WHERE file_path IN (?)');
+    expect(statement?.params).toEqual(['src/core/invoice.ts']);
+  });
+
+  it('reads the path the way every module spells it', async () => {
+    answer('FROM file_bug_history', []);
+    const repo = await import('./ownershipRepo');
+
+    await repo.readBugHistory(['./src/core/invoice.ts']);
+
+    const statement = calls().find((call) => call.query.includes('FROM file_bug_history'));
+    expect(statement?.params).toEqual(['src/core/invoice.ts']);
+  });
+
+  it('reads a count that came as a string', async () => {
+    // A `BIGINT` may come back as a number or as a string, depending on
+    // the driver. The count is a count either way.
+    answer('FROM file_bug_history', [
+      {
+        file_path: 'src/core/invoice.ts',
+        bug_count: '3',
+        last_bug_at: null,
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const history = await repo.readBugHistory(['src/core/invoice.ts']);
+
+    expect(history[0]?.bugCount).toBe(3);
+    expect(history[0]?.lastBugAt).toBeNull();
+  });
+
+  it('is empty when nothing has been blamed', async () => {
+    answer('FROM file_bug_history', []);
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.readBugHistory(['src/core/invoice.ts'])).toEqual([]);
+  });
+
+  it('asks for nothing when it is given nothing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.readBugHistory([])).toEqual([]);
+    expect(calls()).toHaveLength(0);
+  });
+
+  it('refuses a row that does not make sense', async () => {
+    answer('FROM file_bug_history', [{ file_path: 'src/a.ts', bug_count: 'three' }]);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('refuses a row whose date cannot be read, rather than repairing it', async () => {
+    answer('FROM file_bug_history', [
+      {
+        file_path: 'src/a.ts',
+        bug_count: 3,
+        last_bug_at: 'the day before yesterday',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('reads the paths in statements of a bounded size', async () => {
+    answer('FROM file_bug_history', []);
+    const repo = await import('./ownershipRepo');
+
+    const paths = Array.from({ length: 250 }, (_unused, index) => `src/file-${index}.ts`);
+    await repo.readBugHistory(paths);
+
+    const statements = calls().filter((call) => call.query.includes('FROM file_bug_history'));
+    expect(statements).toHaveLength(3);
+    expect(statements[0]?.params).toHaveLength(100);
+    expect(statements[2]?.params).toHaveLength(50);
+  });
+});
+
+describe('topBugAttribution', () => {
+  it('stops at ten rows and reads the pull requests that touched the files', async () => {
+    answer('JOIN pr_ownership', [
+      {
+        pr_key: PR_KEY,
+        author_id: 'author-1',
+        reviewer_id: null,
+        jira_keys: 'PROJ-114,PROJ-120',
+        merged_at: '2026-11-30 08:00:00',
+        summary: 'Adds the timezone handling.',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const candidates = await repo.topBugAttribution({
+      paths: ['src/core/invoice.ts'],
+      modulePrefixes: ['src/core'],
+    });
+
+    const statement = calls().find((call) => call.query.includes('JOIN pr_ownership'));
+    expect(statement?.query).toContain('LIMIT 10');
+    expect(statement?.query).toContain('f.file_path IN (?) OR f.module_prefix IN (?)');
+    expect(statement?.params).toEqual(['src/core/invoice.ts', 'src/core']);
+    expect(candidates).toEqual([
+      {
+        prKey: PR_KEY,
+        authorId: 'author-1',
+        reviewerId: null,
+        jiraKeys: ['PROJ-114', 'PROJ-120'],
+        mergedAt: '2026-11-30T08:00:00.000Z',
+        summary: 'Adds the timezone handling.',
+      },
+    ]);
+  });
+
+  it('is empty when the file has never been touched', async () => {
+    answer('JOIN pr_ownership', []);
+    const repo = await import('./ownershipRepo');
+
+    expect(
+      await repo.topBugAttribution({ paths: ['src/core/invoice.ts'], modulePrefixes: [] }),
+    ).toEqual([]);
+  });
+
+  it('leaves the list that is empty out of the statement', async () => {
+    answer('JOIN pr_ownership', []);
+    const repo = await import('./ownershipRepo');
+
+    // A bug report that names only files is an ordinary report. An
+    // `IN ()` with nothing in it is not a statement the engine can run,
+    // and the lookup would read as "the store is down".
+    await repo.topBugAttribution({ paths: ['src/core/invoice.ts'], modulePrefixes: [] });
+
+    const statement = calls().find((call) => call.query.includes('JOIN pr_ownership'));
+    expect(statement?.query).toContain('f.file_path IN (?)');
+    expect(statement?.query).not.toContain('IN ()');
+    expect(statement?.query).not.toContain('module_prefix');
+    expect(statement?.params).toEqual(['src/core/invoice.ts']);
+  });
+
+  it('looks for the modules alone when the report names no file', async () => {
+    answer('JOIN pr_ownership', []);
+    const repo = await import('./ownershipRepo');
+
+    await repo.topBugAttribution({ paths: [], modulePrefixes: ['src/core'] });
+
+    const statement = calls().find((call) => call.query.includes('JOIN pr_ownership'));
+    expect(statement?.query).toContain('f.module_prefix IN (?)');
+    expect(statement?.query).not.toContain('IN ()');
+    expect(statement?.params).toEqual(['src/core']);
+  });
+
+  it('refuses a lookup that names more files than it may', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const paths = Array.from({ length: 101 }, (_unused, index) => `src/file-${index}.ts`);
+    await expect(
+      repo.topBugAttribution({ paths, modulePrefixes: [] }),
+    ).rejects.toMatchObject({ code: 'too-large' });
+    expect(calls()).toHaveLength(0);
+  });
+
+  it('refuses a lookup that names more modules than it may', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const modulePrefixes = Array.from(
+      { length: 101 },
+      (_unused, index) => `src/module-${index}`,
+    );
+    await expect(
+      repo.topBugAttribution({ paths: [], modulePrefixes }),
+    ).rejects.toMatchObject({ code: 'too-large' });
+    expect(calls()).toHaveLength(0);
+  });
+
+  it('asks for nothing when it is given nothing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(
+      await repo.topBugAttribution({ paths: [], modulePrefixes: [] }),
+    ).toEqual([]);
+    expect(calls()).toHaveLength(0);
+  });
+
+  it('refuses a row whose date cannot be read, rather than repairing it', async () => {
+    answer('JOIN pr_ownership', [
+      {
+        pr_key: PR_KEY,
+        author_id: 'author-1',
+        reviewer_id: null,
+        jira_keys: 'PROJ-114',
+        merged_at: 'the day before yesterday',
+        summary: 'Adds the timezone handling.',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.topBugAttribution({ paths: ['src/core/invoice.ts'], modulePrefixes: [] }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+  });
+});
+
+describe('the dashboard reads', () => {
+  it('reads one page of the delivery log', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: 7,
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 40 });
+
+    const statement = calls().find((call) => call.query.includes('ORDER BY occurred_at DESC'));
+    expect(statement?.query).toContain('LIMIT ? OFFSET ?');
+    // One row more than the page holds, so that the page can say whether
+    // the log holds rows past it.
+    expect(statement?.params).toEqual([21, 40]);
+    expect(page.rows).toEqual([
+      {
+        id: 7,
+        prKey: PR_KEY,
+        eventType: 'CHECK_HOLD',
+        actorId: 'author-1',
+        occurredAt: '2026-12-01T10:00:00.000Z',
+        detail: '{}',
+      },
+    ]);
+    expect(page.unknownTypeCount).toBe(0);
+    expect(page.hasMore).toBe(false);
+  });
+
+  it('says whether the log holds rows past the page', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: 7,
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00.000',
+        detail: '{}',
+      },
+      {
+        id: 8,
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 09:00:00.000',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    // The page holds one row, and the row after it is the sign that the
+    // log holds more.
+    const page = await repo.readDeliveryEvents({ limit: 1, offset: 0 });
+
+    expect(page.rows).toHaveLength(1);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it('reads a row number that came as a string', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: '7',
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 0 });
+
+    expect(page.rows[0]?.id).toBe(7);
+  });
+
+  it('reads a row number that came as a number with a zero fraction', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: '7.0',
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 0 });
+
+    expect(page.rows[0]?.id).toBe(7);
+  });
+
+  it('refuses a row number that a JavaScript number cannot hold exactly', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: '9007199254740993',
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readDeliveryEvents({ limit: 20, offset: 0 })).rejects.toMatchObject({
+      code: 'invalid',
+    });
+  });
+
+  it('skips a decision this version does not know, and counts it', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: 7,
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+      {
+        id: 8,
+        pr_key: PR_KEY,
+        event_type: 'SHIPPED',
+        actor_id: 'author-1',
+        occurred_at: '2026-12-01 10:00:00',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const page = await repo.readDeliveryEvents({ limit: 20, offset: 0 });
+
+    // The log outlives the deployments that wrote it. One decision of a
+    // kind this version cannot name must not cost the dashboard the page.
+    expect(page.rows).toHaveLength(1);
+    expect(page.unknownTypeCount).toBe(1);
+  });
+
+  it('keeps the page within its bounds', async () => {
+    answer('ORDER BY occurred_at DESC', []);
+    const repo = await import('./ownershipRepo');
+
+    await repo.readDeliveryEvents({ limit: 5000, offset: -3 });
+
+    const statement = calls().find((call) => call.query.includes('ORDER BY occurred_at DESC'));
+    // The page is capped at a hundred rows, and one row more is asked for
+    // so that the page can say whether the log holds rows past it.
+    expect(statement?.params).toEqual([101, 0]);
+  });
+
+  it('refuses a page that is not a number', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(
+      repo.readDeliveryEvents({ limit: Number.NaN, offset: 0 }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('refuses a delivery row whose date cannot be read, rather than repairing it', async () => {
+    answer('ORDER BY occurred_at DESC', [
+      {
+        id: 7,
+        pr_key: PR_KEY,
+        event_type: 'CHECK_HOLD',
+        actor_id: 'author-1',
+        occurred_at: 'whenever it was',
+        detail: '{}',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readDeliveryEvents({ limit: 20, offset: 0 })).rejects.toMatchObject({
+      code: 'invalid',
+    });
+  });
+
+  it('counts the decisions and the decisions of every kind at read time', async () => {
+    // The two fragments tell the two statements apart, whatever order they
+    // are registered in: the aggregate over the kinds is not the plain
+    // count.
+    answer('GROUP BY event_type', [{ event_type: 'CHECK_PASS', total: 9 }]);
+    answer('SELECT COUNT(*) AS total', [{ total: 12 }]);
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.countDeliveryEvents()).toBe(12);
+    expect(await repo.countDeliveryEventsByType()).toEqual({
+      counts: [{ eventType: 'CHECK_PASS', count: 9 }],
+      unknownTypeCount: 0,
+    });
+  });
+
+  it('counts nothing when nothing has been decided', async () => {
+    answer('GROUP BY event_type', []);
+    answer('SELECT COUNT(*) AS total', [{ total: 0 }]);
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.countDeliveryEvents()).toBe(0);
+    expect(await repo.countDeliveryEventsByType()).toEqual({
+      counts: [],
+      unknownTypeCount: 0,
+    });
+  });
+
+  it('counts a decision this version does not know apart', async () => {
+    answer('GROUP BY event_type', [
+      { event_type: 'CHECK_PASS', total: 9 },
+      { event_type: 'SHIPPED', total: 2 },
+    ]);
+    answer('SELECT COUNT(*) AS total', [{ total: 11 }]);
+    const repo = await import('./ownershipRepo');
+
+    const counts = await repo.countDeliveryEventsByType();
+
+    expect(counts.counts).toEqual([{ eventType: 'CHECK_PASS', count: 9 }]);
+    expect(counts.unknownTypeCount).toBe(2);
+  });
+
+  it('refuses a count it could not read, rather than counting zero', async () => {
+    // A `COUNT(*)` answers with exactly one row. An answer without a row
+    // is a malformed answer, not a log that holds nothing.
+    answer('SELECT COUNT(*) AS total', []);
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.countDeliveryEvents()).rejects.toMatchObject({ code: 'invalid' });
+  });
+});
+
+describe('when the store cannot answer', () => {
+  it('says so instead of coming back with nothing', async () => {
+    fake.switches.fail = true;
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    await expect(repo.countDeliveryEvents()).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('says so when a write fails, instead of coming back as a write that happened', async () => {
+    fake.switches.fail = true;
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.saveOwnership(ownership())).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    await expect(
+      repo.recordDeliveryEvent({
+        prKey: PR_KEY,
+        eventType: 'CHECK_PASS',
+        actorId: 'author-1',
+        occurredAt: MERGED_AT,
+        detail: '{}',
+      }),
+    ).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('says so when the schema cannot be applied', async () => {
+    fake.switches.failSchema = true;
+    const repo = await import('./ownershipRepo');
+
+    // The DDL path answers with the same error as every other path, so a
+    // caller that branches on the code recognises it.
+    await expect(repo.saveOwnership(ownership())).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+  });
+
+  it('tries the schema again after it failed', async () => {
+    fake.switches.failSchema = true;
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.saveOwnership(ownership())).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+
+    fake.switches.failSchema = false;
+    await expect(repo.saveOwnership(ownership())).resolves.toBeUndefined();
+  });
+
+  it('names what it could not answer for, without repeating what the engine said', async () => {
+    fake.switches.fail = true;
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({
+      message: expect.stringContaining('bug history'),
+    });
+    await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({
+      message: expect.not.stringContaining('the store cannot be reached'),
+    });
+  });
+});
+
+describe('the instants', () => {
+  it('writes an instant in UTC and reads it back in UTC', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const written = repo.toSqlDateTime(new Date('2026-12-01T10:00:00.000Z'));
+
+    expect(written).toBe('2026-12-01 10:00:00');
+    expect(repo.fromSqlDateTime(written)).toBe('2026-12-01T10:00:00.000Z');
+  });
+
+  it('reads nothing as nothing', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.fromSqlDateTime(null)).toBeNull();
+    expect(repo.fromSqlDateTime('')).toBeNull();
+    expect(repo.fromSqlDateTime('the day before yesterday')).toBeNull();
+  });
+
+  it('refuses an instant that is not an instant', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(() => repo.toSqlDateTime(new Date('not a day'))).toThrowError(
+      expect.objectContaining({ code: 'invalid' }),
+    );
+    expect(() => repo.toSqlDateTimeMillis(new Date('not a day'))).toThrowError(
+      expect.objectContaining({ code: 'invalid' }),
+    );
+  });
+
+  it('writes an instant with the thousandth of a second', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.toSqlDateTimeMillis(new Date('2026-12-01T10:00:00.123Z'))).toBe(
+      '2026-12-01 10:00:00.123',
+    );
+    expect(repo.fromSqlDateTime('2026-12-01 10:00:00.123')).toBe('2026-12-01T10:00:00.123Z');
+  });
+});
+
+describe('the statements the repository builds', () => {
+  it('normalises the path of a changed file, so one file is one row', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const statement = repo.ownershipFilesStatement(PR_KEY, ['./src/core/invoice.ts']);
+
+    expect(statement.params).toEqual([PR_KEY, 'src/core/invoice.ts', 'src/core']);
+  });
+
+  it('refuses a list with nothing in it, because the engine cannot run it', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(() => repo.ownershipFilesStatement(PR_KEY, [])).toThrowError(
+      expect.objectContaining({ code: 'refused' }),
+    );
+    expect(() => repo.bugHistoryStatement([])).toThrowError(
+      expect.objectContaining({ code: 'refused' }),
+    );
+    expect(() => repo.bugHistoryReadStatement([])).toThrowError(
+      expect.objectContaining({ code: 'refused' }),
+    );
+    expect(() => repo.attributionStatement([], [])).toThrowError(
+      expect.objectContaining({ code: 'refused' }),
+    );
+  });
+
+  it('decides the pull request of a bug before it overwrites the date', async () => {
+    const repo = await import('./ownershipRepo');
+
+    const statement = repo.bugHistoryStatement([
+      {
+        filePath: 'src/a.ts',
+        bugCountDelta: 1,
+        lastBugAt: new Date('2026-11-30T08:00:00.000Z'),
+        lastPrKey: PR_KEY,
+      },
+    ]);
+
+    // The assignments of an upsert are made in order, and each one sees
+    // what the ones before it have written. The pull request is compared
+    // against the date that is stored, so it has to be decided first.
+    const pullRequestAt = statement.query.indexOf('last_pr_key =');
+    const dateAt = statement.query.indexOf('last_bug_at =');
+    expect(pullRequestAt).toBeGreaterThanOrEqual(0);
+    expect(dateAt).toBeGreaterThan(pullRequestAt);
+  });
+});
+
+describe('the module of a file', () => {
+  it('is the first two directories of the path', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.modulePrefixOf('src/core/invoice.ts')).toBe('src/core');
+    expect(repo.modulePrefixOf('src/core/deep/invoice.ts')).toBe('src/core');
+  });
+
+  it('is the directory when the path has two segments', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.modulePrefixOf('tests/invoice.test.ts')).toBe('tests');
+  });
+
+  it('is nothing when the file is at the root', async () => {
+    const repo = await import('./ownershipRepo');
+
+    expect(repo.modulePrefixOf('README.md')).toBe('');
+  });
+});
