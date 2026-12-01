@@ -1,0 +1,13 @@
+name: PR Title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  title:
+    uses: maziazi-labs/ci-templates/.github/workflows/pr-title.yml@v1
