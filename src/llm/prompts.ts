@@ -153,6 +153,25 @@ export function auditDiffBudget(otherSections: string, diffFrame: string): numbe
 }
 
 /**
+ * How many tokens the diff may take, for the sections that were given.
+ *
+ * The sections around the diff are built here, so the room for the diff is
+ * measured here as well: the caller does not have to know how the sections
+ * are laid out, and the diff never overruns the budget of the call.
+ *
+ * The diff is measured by building the message once with an empty diff and
+ * counting what is left: the frame of the diff section is in the message
+ * either way, so what is left is exactly the room the diff text may take.
+ *
+ * @param input the ticket, the written decisions and the diff
+ * @returns the tokens the diff text may use
+ */
+export function auditDiffRoom(input: AuditPromptInput): number {
+  const probe = buildAuditPrompt({ ...input, packedDiff: '' });
+  return Math.max(0, auditUserMessageBudget() - estimateTokens(probe.user));
+}
+
+/**
  * The frame of the diff section: everything around the diff itself.
  *
  * The frame is the heading, the list of changed files, the markers the diff
