@@ -1,0 +1,48 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "index": 0,
+            "function": {
+              "name": "submit_pr_audit",
+              "arguments": {
+                "coveredCriteria": [
+                  {
+                    "criterion": "The export writes one file per invoice.",
+                    "evidence": "report.ts loops over the invoice list and writes one file per invoice.",
+                    "files": ["src/export/report.ts"]
+                  }
+                ],
+                "uncoveredCriteria": [
+                  {
+                    "criterion": "The export respects the user's timezone.",
+                    "reason": "No timezone is read anywhere in the diff; the timestamps are still written in UTC."
+                  },
+                  {
+                    "criterion": "Currency conversion stays in the service layer.",
+                    "reason": "The diff does not touch the service layer at all."
+                  }
+                ],
+                "mixedIntent": {
+                  "mixed": false,
+                  "reason": "The diff only changes how the report is written.",
+                  "files": []
+                },
+                "contradictions": [],
+                "summary": "The export writes one file per invoice."
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
