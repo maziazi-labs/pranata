@@ -1,0 +1,800 @@
+/**
+ * The Jira side of the boundary.
+ *
+ * Every read here runs **as the app** (`api.asApp()`): the checks run on the
+ * pull request event, and a trigger has no user to run as. Teamwork Graph
+ * cannot be used here for the same reason — it only ever runs as the user.
+ *
+ * The acceptance criteria are read from whichever field the ticket keeps them
+ * in. Jira Cloud's own field is `customfield_10111`; a team that keeps them
+ * in a field of its own names that field, and the caller says which fields
+ * to ask for. A site that does not have one of them refuses the request, and
+ * the fields are then asked for one at a time: a field the site does not have
+ * must not take the other fields with it.
+ *
+ * The fields of a ticket are written in the **Atlassian Document Format**,
+ * and the text of them is flattened here, at the boundary — see
+ * `src/api/adf.ts`. Everything above the boundary reads text.
+ */
+
+import api, { route } from '@forge/api';
+
+import type { JiraCommentPayload, JiraIssueFields, JiraIssuePayload } from '../core/contextSlice';
+import { isRecord, readArray, readJson, readNumber, readRecord, readString } from './http';
+import type { ApiResult } from './http';
+import { readTextField } from './adf';
+
+/** How many comments one page holds. */
+const COMMENT_PAGE_SIZE = 100;
+
+/** How many pages of comments are read before the read is called incomplete. */
+const MAX_COMMENT_PAGES = 20;
+
+/**
+ * The fields the acceptance criteria may live in.
+ *
+ * The first is Jira Cloud's own field; the second is the name this app's
+ * fixtures use. A field that is not asked for is not returned, so a site that
+ * keeps the criteria somewhere else needs its own id here.
+ */
+export const ACCEPTANCE_CRITERIA_FIELDS = ['customfield_10111', 'acceptanceCriteria'] as const;
+
+/** The fields every read of an issue asks for. */
+const ISSUE_FIELDS = ['summary', 'description', 'labels'] as const;
+
+/**
+ * How many criteria fields one read of an issue may ask for.
+ *
+ * A site that has none of them refuses the request, and every field is then
+ * asked for on its own: the reads of one issue are therefore **two** reads
+ * — the request that was refused and the issue without the criteria — plus
+ * **one** read per field. The number of fields is bounded here, so that the
+ * reads of one issue stay bounded as well: two reads and two fields are
+ * four, and a caller that names a long list of fields would otherwise make
+ * as many calls as it names, and the calls of a trigger are the time of the
+ * trigger.
+ */
+const MAX_CRITERIA_FIELDS = 2;
+
+/** A link from a ticket to something outside Jira. */
+export interface JiraRemoteLink {
+  /** The address of the thing the link points at. */
+  url: string;
+  /** Its title, when the platform gave one. */
+  title?: string;
+}
+
+/** An issue that was read, and what the site refused to answer. */
+export interface JiraIssueRead {
+  /** The issue, as the platform spells it. */
+  issue: JiraIssuePayload;
+  /**
+   * The acceptance-criteria fields the site does not have.
+   *
+   * A refused field is not a ticket without criteria: it is a ticket whose
+   * criteria this client could not read. The caller says `unknown` when **no**
+   * field that carries criteria could be read — when another field carries
+   * them, the criteria are known and the refused field is nothing.
+   */
+  refusedCriteriaFields: string[];
+  /**
+   * The acceptance-criteria fields the site has but this client cannot read.
+   *
+   * A field that is there and that cannot be read is a field whose criteria
+   * are not known. So is a field the site **answered for without carrying**
+   * it: whether the field is there is not known. So is a field this client
+   * did not ask for, because it asks for a bounded number of them. The
+   * caller says `unknown` when no field that carries criteria could be read.
+   */
+  unreadableCriteriaFields: string[];
+  /**
+   * The host of the site the ticket lives on.
+   *
+   * The platform answers an issue with the address of the issue itself, and
+   * that address names the site. The host is what says whether a remote
+   * link is a page of **this** site or of another one — see
+   * `findConfluencePageIdInRemoteLinks`.
+   *
+   * `null` is not the same as a site without links: it is a site this client
+   * could not name, and a caller that cannot name the site cannot say that
+   * the ticket links to no page.
+   */
+  siteHost: string | null;
+}
+
+/**
+ * Reads one issue.
+ *
+ * A site that does not have one of the acceptance-criteria fields refuses the
+ * request that asks for it. The issue is then read without the criteria, and
+ * each criteria field is asked for on its own — in one batch — so that one
+ * field the site does not have does not take the other fields with it, and so
+ * that a field the site does have is not lost behind the first field it
+ * accepts. The fields the site refused are named in the answer, because a
+ * caller that is told nothing would report a ticket without criteria where
+ * the truth is that they could not be read.
+ *
+ * A field the site **answered for without carrying** is named as well: a
+ * field that is not known to be there is not a ticket without criteria. The
+ * number of fields that are asked for is bounded, and a field beyond the
+ * bound is named too — it was not read, and the criteria may live in it.
+ *
+ * @param issueKey the key of the issue, such as `PROJ-114`
+ * @param criteriaFields the fields the acceptance criteria may live in
+ * @returns the issue and the refused fields, or the reason there is no answer
+ */
+export async function readJiraIssue(
+  issueKey: string,
+  criteriaFields: readonly string[] = ACCEPTANCE_CRITERIA_FIELDS,
+): Promise<ApiResult<JiraIssueRead>> {
+  const key = safeIssueKey(issueKey);
+  if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+
+  // Only so many fields are asked for: a field beyond the bound is not read,
+  // and it is named, because the criteria may live in it and this client
+  // did not look.
+  const asked = criteriaFields.slice(0, MAX_CRITERIA_FIELDS);
+  const notAsked = criteriaFields.slice(MAX_CRITERIA_FIELDS);
+
+  const wanted = [...ISSUE_FIELDS, ...asked];
+  const first = await readIssue(key, wanted);
+  if (first.ok) {
+    const bodyFields = readRecord(readRecord(first.value)?.['fields']);
+    if (bodyFields === null) {
+      return { ok: false, failure: { code: 'unreadable', status: first.status } };
+    }
+    const criteriaValues = new Map<string, unknown>();
+    const unreadable = new Set<string>(notAsked);
+    for (const candidate of asked) {
+      // Only a field of its own is a field: the name of a field that the
+      // prototype of the body carries is not a field of the ticket.
+      if (Object.hasOwn(bodyFields, candidate)) {
+        criteriaValues.set(candidate, bodyFields[candidate]);
+        continue;
+      }
+      // The site answered 200 and the answer does not carry the field that
+      // was asked for. Whether the field is there is not known, and a field
+      // that is not known to be there is not a ticket without criteria.
+      unreadable.add(candidate);
+    }
+    const read = readIssueFields(first.value, asked, criteriaValues);
+    if (read === null) {
+      return { ok: false, failure: { code: 'unreadable', status: first.status } };
+    }
+    for (const name of read.unreadableCriteriaFields) unreadable.add(name);
+    return {
+      ok: true,
+      value: {
+        issue: read.issue,
+        refusedCriteriaFields: [],
+        unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
+        siteHost: siteHostOf(first.value),
+      },
+      status: first.status,
+    };
+  }
+  if (first.failure.code !== 'refused' || asked.length === 0) {
+    return { ok: false, failure: first.failure };
+  }
+
+  // The site refused the request. The issue is read without the criteria,
+  // and each criteria field is asked for on its own — all of them at once,
+  // because none of them depends on another: a field the site does not have
+  // must not take the other fields with it, and one round trip is one round
+  // trip.
+  const [base, ...probes] = await Promise.all([
+    readIssue(key, ISSUE_FIELDS),
+    ...asked.map((candidate) => readIssue(key, [candidate])),
+  ]);
+  if (!base.ok) return { ok: false, failure: base.failure };
+
+  const refusedCriteriaFields: string[] = [];
+  const unreadable = new Set<string>(notAsked);
+  const criteriaValues = new Map<string, unknown>();
+  for (const [index, candidate] of asked.entries()) {
+    const probe = probes[index];
+    if (probe === undefined || !probe.ok) {
+      if (probe !== undefined && probe.failure.code !== 'refused') {
+        return { ok: false, failure: probe.failure };
+      }
+      refusedCriteriaFields.push(candidate);
+      continue;
+    }
+    const probeFields = readRecord(readRecord(probe.value)?.['fields']);
+    if (probeFields === null) {
+      // The site answered, but the answer carries no fields at all: whether
+      // the field is there is not known, and the field is named.
+      unreadable.add(candidate);
+      continue;
+    }
+    if (!Object.hasOwn(probeFields, candidate)) {
+      // The site answered for the field and did not carry it: the field is
+      // not known to be there, and it is named.
+      unreadable.add(candidate);
+      continue;
+    }
+    criteriaValues.set(candidate, probeFields[candidate]);
+  }
+
+  const read = readIssueFields(base.value, asked, criteriaValues);
+  if (read === null) {
+    return { ok: false, failure: { code: 'unreadable', status: base.status } };
+  }
+  for (const name of read.unreadableCriteriaFields) unreadable.add(name);
+  return {
+    ok: true,
+    value: {
+      issue: read.issue,
+      refusedCriteriaFields,
+      unreadableCriteriaFields: orderedFields(unreadable, criteriaFields),
+      siteHost: siteHostOf(base.value),
+    },
+    status: base.status,
+  };
+}
+
+/**
+ * The names that are to be reported, in the order the caller gave them.
+ *
+ * @param names the names that are to be reported
+ * @param fields the fields the caller named, in the order it named them
+ * @returns the names, in the order of the caller
+ */
+function orderedFields(names: ReadonlySet<string>, fields: readonly string[]): string[] {
+  return fields.filter((name) => names.has(name));
+}
+
+/**
+ * The host of the site the issue lives on.
+ *
+ * The platform answers an issue with the address of the issue itself, and
+ * that address names the site the ticket is on.
+ *
+ * @param body the body of the answer
+ * @returns the host, or `null` when the body does not name one
+ */
+function siteHostOf(body: unknown): string | null {
+  const record = readRecord(body);
+  const self = readString(record?.['self']);
+  if (self === null) return null;
+
+  const address = readAddress(self);
+  return address === null ? null : address.hostname;
+}
+
+/**
+ * Reads the issue with the fields that were asked for.
+ *
+ * @param key the key of the issue
+ * @param fields the fields to ask for
+ * @returns the body of the answer, or the reason there is none
+ */
+async function readIssue(
+  key: string,
+  fields: readonly string[],
+): Promise<ApiResult<unknown>> {
+  const query = new URLSearchParams({ fields: fields.join(',') });
+  return readJson(
+    () => api.asApp().requestJira(route`/rest/api/3/issue/${key}?${query}`),
+    isRecord,
+  );
+}
+
+/** The fields of an issue, and the criteria fields that could not be read. */
+interface IssueFieldsRead {
+  /** The issue, as the platform spells it. */
+  issue: JiraIssuePayload;
+  /** The criteria fields that were there but could not be read. */
+  unreadableCriteriaFields: string[];
+}
+
+/**
+ * Reads the fields of an issue.
+ *
+ * The fields of a ticket are a bag of whatever the site keeps on it, and the
+ * slice in `src/core/contextSlice.ts` reads the ones it knows. The fields
+ * that carry text are read as text here, and the rest is carried as it is.
+ *
+ * @param body the body of the answer
+ * @param criteriaFields the fields the acceptance criteria may live in
+ * @param criteriaValues the values of the criteria fields, wherever they were read
+ * @returns the issue and the criteria fields that could not be read
+ */
+function readIssueFields(
+  body: unknown,
+  criteriaFields: readonly string[],
+  criteriaValues: ReadonlyMap<string, unknown>,
+): IssueFieldsRead | null {
+  const record = readRecord(body);
+  const issueFields = readRecord(record?.['fields']);
+  if (issueFields === null) return null;
+
+  // The fields are carried in an object of **no** prototype: a name that
+  // every object carries — `toString`, `constructor` — is a name of the
+  // prototype and not a field of the ticket, and a caller that reads one
+  // must not be handed the function of the prototype.
+  const fields = Object.create(null) as JiraIssueFields;
+
+  const summary = readString(issueFields['summary']);
+  if (summary !== null) fields.summary = summary;
+
+  const description = readTextField(issueFields['description']);
+  if (description !== null) fields.description = description;
+
+  const unreadableCriteriaFields: string[] = [];
+  for (const candidate of criteriaFields) {
+    const value = criteriaValues.get(candidate);
+    if (value === undefined || value === null) continue;
+
+    const criteria = readCriteriaValue(value);
+    if (criteria === null) {
+      // The field is there and this client cannot read it: the criteria are
+      // not known, and the field is named.
+      unreadableCriteriaFields.push(candidate);
+      continue;
+    }
+    fields[candidate] = criteria;
+  }
+
+  for (const [name, value] of Object.entries(issueFields)) {
+    // The fields that were read are not read again: a field that is not a
+    // text — a summary that is `null`, say — must not be carried against
+    // the type it is declared with.
+    if (name === 'summary' || name === 'description') continue;
+    if (criteriaFields.includes(name)) continue;
+    if (Object.hasOwn(fields, name)) continue;
+    fields[name] = value;
+  }
+
+  const payload: JiraIssuePayload = { fields };
+  const issueKey = readString(record?.['key']);
+  if (issueKey !== null) payload.key = issueKey;
+  const numericId = readString(record?.['id']);
+  if (numericId !== null) payload.id = numericId;
+
+  return { issue: payload, unreadableCriteriaFields };
+}
+
+/**
+ * Reads the value of a field the acceptance criteria may live in.
+ *
+ * A list of criteria is carried as a list: the slice in the core reads a
+ * list of criteria, and a document is flattened into text. A field that is
+ * empty is empty — it is not a field this client cannot read — and a field
+ * that is neither a text, a document nor a list of texts is one this client
+ * cannot read.
+ *
+ * @param value the value of the field
+ * @returns the value as the core reads it, or `null` when it cannot be read
+ */
+function readCriteriaValue(value: unknown): string | string[] | null {
+  const list = readArray(value);
+  if (list !== null) {
+    const texts: string[] = [];
+    for (const entry of list) {
+      if (typeof entry !== 'string') return null;
+      texts.push(entry);
+    }
+    return texts;
+  }
+
+  return readTextField(value);
+}
+
+/**
+ * Reads the comments of one issue.
+ *
+ * The comments are read in pages. The platform answers with a page of
+ * entries under `comments`; a body that is a plain list of comments is read
+ * as well, because the shape of the answer is not something this client may
+ * assume. A plain list holds no address of a page after it, so a list of as
+ * many comments as one page may hold is a list the platform may have cut
+ * short — and the read says so.
+ *
+ * @param issueKey the key of the issue, such as `PROJ-114`
+ * @returns the comments, and whether every page of them was read
+ */
+export async function readJiraComments(
+  issueKey: string,
+): Promise<ApiResult<{ comments: JiraCommentPayload[]; complete: boolean }>> {
+  const key = safeIssueKey(issueKey);
+  if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+
+  const comments: JiraCommentPayload[] = [];
+  let complete = true;
+  let seen = 0;
+  let status = 200;
+  let query = commentQuery(0);
+
+  for (let round = 0; round < MAX_COMMENT_PAGES; round += 1) {
+    const body = await readJson(
+      () => api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment?${query}`),
+      isCommentPage,
+    );
+    if (!body.ok) return body;
+    status = body.status;
+
+    const envelope = readRecord(body.value);
+    const values = readCommentValues(body.value);
+    if (envelope === null && values.length >= COMMENT_PAGE_SIZE) {
+      // A plain list of as many comments as one page may hold is a list the
+      // platform may have cut short: a list that says where it goes on is
+      // read, and this one does not.
+      complete = false;
+    }
+    seen += values.length;
+    for (const value of values) {
+      const comment = readComment(value);
+      if (comment === null) {
+        // A comment that cannot be read is a comment that is not known to be
+        // there: the list is a part of one.
+        complete = false;
+        continue;
+      }
+      comments.push(comment);
+    }
+
+    const next = nextPageOf(envelope, seen, values.length);
+    if (next === null) {
+      return { ok: true, value: { comments, complete }, status: body.status };
+    }
+    query = next;
+  }
+
+  return { ok: true, value: { comments, complete: false }, status };
+}
+
+/**
+ * Reads the links of an issue that point outside Jira.
+ *
+ * A Confluence page is attached to a ticket as a **remote link**, not as an
+ * issue link: an issue link is a relation between two tickets. This is the
+ * read that finds the page a ticket is checked against.
+ *
+ * A link this client cannot read is a link that is not known to be there:
+ * the answer says that the list is a part of one, and a caller that got a
+ * part of one may not say that the ticket links to no page — the page may
+ * be in the link that was not read.
+ *
+ * @param issueKey the key of the issue, such as `PROJ-114`
+ * @returns the links and whether all of them were read, or the reason there is no answer
+ */
+export async function readJiraRemoteLinks(
+  issueKey: string,
+): Promise<ApiResult<{ links: JiraRemoteLink[]; complete: boolean }>> {
+  const key = safeIssueKey(issueKey);
+  if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+
+  const body = await readJson(
+    () => api.asApp().requestJira(route`/rest/api/3/issue/${key}/remotelink`),
+    isList,
+  );
+  if (!body.ok) return body;
+
+  const links: JiraRemoteLink[] = [];
+  let complete = true;
+  for (const entry of readArray(body.value) ?? []) {
+    const object = readRecord(readRecord(entry)?.['object']);
+    const url = readString(object?.['url']);
+    if (url === null) {
+      // A link that could not be read is a link that is not known to be
+      // there: the list is a part of one.
+      complete = false;
+      continue;
+    }
+    const title = readString(object?.['title']);
+    links.push({ url, ...(title === null ? {} : { title }) });
+  }
+
+  return { ok: true, value: { links, complete }, status: body.status };
+}
+
+
+/**
+ * Picks the field the acceptance criteria of an issue live in.
+ *
+ * @param issue the issue that was read
+ * @param candidates the fields to look at
+ * @returns the field that carries criteria, or `null` when none of them does
+ */
+export function pickAcceptanceCriteriaField(
+  issue: JiraIssuePayload,
+  candidates: readonly string[] = ACCEPTANCE_CRITERIA_FIELDS,
+): string | null {
+  const fields = issue.fields;
+  if (fields === null || fields === undefined) return null;
+
+  for (const candidate of candidates) {
+    if (!Object.hasOwn(fields, candidate)) continue;
+    const value = fields[candidate];
+    if (Array.isArray(value)) {
+      if (value.some((entry) => typeof entry === 'string' && entry.trim().length > 0)) {
+        return candidate;
+      }
+    } else if (typeof value === 'string' && value.trim().length > 0) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Finds the Confluence page among the remote links of a ticket.
+ *
+ * The link has to name a page of **this** site: a link to another site that
+ * happens to carry the same shape is not a page of this one, and the check
+ * would be made against a page of another team.
+ *
+ * @param links the links the ticket carries
+ * @param siteHost the host of the site the ticket lives on, from `readJiraIssue`
+ * @returns the id of the page, or `null` when no link names one
+ */
+export function findConfluencePageIdInRemoteLinks(
+  links: readonly JiraRemoteLink[],
+  siteHost: string | null,
+): string | null {
+  for (const link of links) {
+    const id = pageIdOf(link.url, siteHost);
+    if (id !== null) return id;
+  }
+  return null;
+}
+
+/**
+ * The page id a Confluence link names.
+ *
+ * The link has to name a page of the site the ticket lives on: the shape of
+ * a page link is not enough, and the host of the link is what says whose
+ * page it is. A site this client could not name names no page — the caller
+ * that cannot name the site may not say that the ticket links to no page.
+ *
+ * @param url the link the issue carries
+ * @param siteHost the host of the site the ticket lives on
+ * @returns the id of the page, or `null` when the link names no page of it
+ */
+function pageIdOf(url: string, siteHost: string | null): string | null {
+  if (siteHost === null) return null;
+
+  const address = readAddress(url);
+  if (address === null) return null;
+
+  // A page of this site, under its wiki.
+  if (address.hostname !== siteHost) return null;
+  if (!address.pathname.includes('/wiki/')) return null;
+
+  const match =
+    /\/pages\/(\d+)/.exec(address.pathname) ??
+    /\/content\/(\d+)/.exec(address.pathname) ??
+    /[?&]pageId=(\d+)/.exec(address.search);
+  if (match === null) return null;
+  const id = match[1];
+  return id === undefined ? null : id;
+}
+
+/**
+ * The address a link carries.
+ *
+ * @param url the link the issue carries
+ * @returns the address, or `null` when it is not one
+ */
+function readAddress(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where the next page of comments begins.
+ *
+ * The platform says how many comments there are in all, and where the next
+ * page begins. A page that says no more comments are left is the last page; a
+ * page that holds fewer entries than were asked for is the last page as
+ * well — unless the platform said that there is more, in which case the read
+ * goes on. Neither is guessed from the size of the page that was asked for.
+ *
+ * The platform's word comes first: a page that says there is more is never
+ * the last page, however few entries it holds and whatever the count says.
+ *
+ * The count and the page length come next, and they both keep the reading
+ * going: a platform that says there are more comments than were read is not
+ * finished, and a page that holds as many comments as one page may hold is a
+ * page the platform may have cut short.
+ *
+ * @param envelope the page of the answer
+ * @param seen how many entries have been read so far
+ * @param count how many entries the page held
+ * @returns the query of the next page, or `null` when the reading ends
+ */
+function nextPageOf(
+  envelope: Record<string, unknown> | null,
+  seen: number,
+  count: number,
+): URLSearchParams | null {
+  if (envelope === null) return null;
+
+  const isLast = envelope['isLast'];
+  if (isLast === true) return null;
+
+  const next = readNextPage(envelope['nextPage']);
+  if (next !== null) return next;
+
+  if (isLast === false) {
+    // The platform says that there is more and did not say where: the read
+    // goes on by the number of entries it has read.
+    return commentQuery(seen);
+  }
+
+  const total = readNumber(envelope['total']);
+  if (total !== null) {
+    // The platform says how many comments there are in all: the reading goes
+    // on until all of them were read.
+    if (seen >= total) return null;
+    return commentQuery(seen);
+  }
+
+  const maxResults = readNumber(envelope['maxResults']);
+  if (maxResults !== null) {
+    // The platform says how many comments one page may hold: a page that
+    // holds as many is a page the platform may have cut short.
+    if (count < maxResults) return null;
+    return commentQuery(seen);
+  }
+
+  if (count < COMMENT_PAGE_SIZE) return null;
+  return commentQuery(seen);
+}
+
+/**
+ * The query of one page of comments.
+ *
+ * @param startAt where the page begins
+ * @returns the query, ready to be put into a path
+ */
+function commentQuery(startAt: number): URLSearchParams {
+  return new URLSearchParams({ maxResults: String(COMMENT_PAGE_SIZE), startAt: String(startAt) });
+}
+
+/**
+ * Where the platform says the next page begins.
+ *
+ * The next page is named either as an object with a `startAt` or a `cursor`,
+ * or as the address of the next page, which carries the way of asking for it
+ * in its query. The query of the address is carried as it is: the platform
+ * named the page, and a name this client does not know is still the name the
+ * platform gave.
+ *
+ * @param value what the platform said
+ * @returns the query of the next page, or `null` when nothing was said
+ */
+function readNextPage(value: unknown): URLSearchParams | null {
+  const record = readRecord(value);
+  if (record !== null) {
+    const startAt = readNumber(record['startAt']);
+    if (startAt !== null) return commentQuery(startAt);
+    const cursor = readString(record['cursor']);
+    if (cursor !== null) {
+      return new URLSearchParams({ maxResults: String(COMMENT_PAGE_SIZE), cursor });
+    }
+    return null;
+  }
+
+  const address = readString(value);
+  if (address === null) return null;
+
+  return queryOfAddress(address);
+}
+
+/**
+ * The query of an address.
+ *
+ * The path of the address is not carried: the address is asked for on this
+ * endpoint, and only the way of asking for it is carried over.
+ *
+ * @param address the address of the next page
+ * @returns the query of the address, or `null` when it carries none
+ */
+function queryOfAddress(address: string): URLSearchParams | null {
+  const index = address.indexOf('?');
+  if (index === -1) return null;
+
+  const named = new URLSearchParams(address.slice(index + 1));
+  const names = [...named.keys()];
+  if (names.length === 0) return null;
+
+  const query = new URLSearchParams();
+  if (!names.includes('maxResults')) query.set('maxResults', String(COMMENT_PAGE_SIZE));
+  for (const [name, value] of named) query.append(name, value);
+  return query;
+}
+
+/**
+ * The comments of one page of the answer.
+ *
+ * @param body the body of the answer
+ * @returns the entries of the page
+ */
+function readCommentValues(body: unknown): unknown[] {
+  const values = readArray(readRecord(body)?.['comments']);
+  if (values !== null) return values;
+  const alternative = readArray(readRecord(body)?.['values']);
+  if (alternative !== null) return alternative;
+  return readArray(body) ?? [];
+}
+
+/**
+ * Reads one comment.
+ *
+ * A comment whose body this client cannot read is a comment this client
+ * cannot read: it is left out and the list says that it is a part of one.
+ * A comment without a body is such a comment — what a reader would act on is
+ * the text of the comment, and a comment without one says nothing.
+ *
+ * @param value the entry of the answer
+ * @returns the comment, or `null` when the entry cannot be read
+ */
+function readComment(value: unknown): JiraCommentPayload | null {
+  const record = readRecord(value);
+  if (record === null) return null;
+
+  const body = readTextField(record['body']);
+  if (body === null) return null;
+
+  const comment: JiraCommentPayload = { body };
+  const id = readString(record['id']);
+  if (id !== null) comment.id = id;
+  const created = readString(record['created']);
+  if (created !== null) comment.created = created;
+  const updated = readString(record['updated']);
+  if (updated !== null) comment.updated = updated;
+
+  const author = readRecord(record['author']);
+  if (author !== null) {
+    const displayName = readString(author['displayName']);
+    const accountId = readString(author['accountId']);
+    comment.author = {
+      ...(displayName === null ? {} : { displayName }),
+      ...(accountId === null ? {} : { accountId }),
+    };
+  }
+  const authorAccountId = readString(record['authorAccountId']);
+  if (authorAccountId !== null) comment.authorAccountId = authorAccountId;
+
+  return comment;
+}
+
+/**
+ * Whether a body is a page of comments.
+ *
+ * @param value the body of the answer
+ * @returns whether the body carries a list of comments
+ */
+function isCommentPage(value: unknown): boolean {
+  if (readArray(value) !== null) return true;
+  const envelope = readRecord(value);
+  if (envelope === null) return false;
+  return readArray(envelope['comments']) !== null || readArray(envelope['values']) !== null;
+}
+
+/**
+ * Whether a body is a list.
+ *
+ * @param value the body of the answer
+ * @returns whether the body carries a list
+ */
+function isList(value: unknown): boolean {
+  return readArray(value) !== null;
+}
+
+/**
+ * Whether a text is an issue key.
+ *
+ * @param issueKey the key to check
+ * @returns the key, or `null` when it is not one
+ */
+function safeIssueKey(issueKey: string): string | null {
+  if (!/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(issueKey)) return null;
+  return issueKey;
+}
