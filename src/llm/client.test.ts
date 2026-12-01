@@ -7,6 +7,7 @@ import {
   CACHE_TTL_MS,
   cutOffMarkerKey,
   eventScope,
+  pressScope,
 } from '../data/kvsStore';
 import type { WriteScope } from '../data/kvsStore';
 import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
@@ -564,6 +565,23 @@ describe('the reasoning layer', () => {
     const manual = await auditDiff({ ...request(), scope: manualScope() });
 
     expect(manual.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
+  });
+
+  it('asks again when the panel is pressed, even with a fresh marker of a cut-off there', async () => {
+    // The marker saves a call for the events. A press is a person asking,
+    // and the person is not held back by the marker.
+    fake.response = readFixture('chat-response-truncated.json');
+    await auditDiff(request());
+
+    fake.chatCalls.length = 0;
+    fake.response = readFixture('chat-response.json');
+    const pressed = await auditDiff({
+      ...request(),
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    });
+
+    expect(pressed.kind).toBe('answered');
     expect(fake.chatCalls).toHaveLength(1);
   });
 

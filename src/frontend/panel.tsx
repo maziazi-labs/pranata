@@ -29,23 +29,18 @@ import { invoke } from '@forge/bridge';
 
 import type { PanelAnswer, PanelView } from '../core/checkPanel';
 import type { PanelPayload } from '../core/panelContext';
+import { PANEL_ACTION_RUN_CHECK } from '../core/panelContext';
 import {
+  PANEL_BUTTON_COPY_FIX,
+  PANEL_BUTTON_RUN_CHECK,
   REASON_PANEL_COPIED,
   REASON_PANEL_COPY_FAILED,
-  REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
   REASON_PANEL_RUNNING,
 } from '../modules/check/reasons';
-import { readPanelPayload } from './target';
 import { answerOf } from './answer';
-
-/**
- * The name of the action the button presses.
- *
- * It is what tells the server that a person asked, and the server refuses a
- * request that does not name one.
- */
-const RUN_CHECK = 'runCheck';
+import { noticeOf, stageOf } from './page';
+import { readPanelPayload } from './target';
 
 /**
  * The clipboard of the browser, when it has one.
@@ -67,6 +62,7 @@ function clipboardOf(): { writeText: (text: string) => Promise<void> } | null {
 const App = () => {
   const [answer, setAnswer] = React.useState<PanelAnswer | null>(null);
   const [payload, setPayload] = React.useState<PanelPayload | null>(null);
+  const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
 
@@ -78,12 +74,17 @@ const App = () => {
         setPayload(target);
         if (target === null) return;
         return invoke<PanelAnswer>('getCheckStatus', target).then((response) => {
-          if (live) setAnswer(answerOf(response));
+          if (!live) return;
+          const read = answerOf(response);
+          setAnswer(read);
+          setFailed(read === null);
         });
       })
       // Nothing here throws: a page that cannot read its own state says so
       // rather than showing an empty screen.
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setFailed(true);
+      });
     return () => {
       live = false;
     };
@@ -97,13 +98,15 @@ const App = () => {
     try {
       const response = await invoke<PanelAnswer>('runCheckNow', {
         ...payload,
-        panelAction: RUN_CHECK,
+        panelAction: PANEL_ACTION_RUN_CHECK,
       });
       const read = answerOf(response);
-      if (read !== null) {
-        setAnswer(read);
-      } else {
+      if (read === null) {
+        // The answer was not one the page can read: the run is not known to
+        // have happened, and the page says so.
         setNotice(REASON_PANEL_RUN_FAILED);
+      } else {
+        setAnswer(read);
       }
     } catch {
       // The run did not happen. The state the pull request had is still the
@@ -132,15 +135,17 @@ const App = () => {
   };
 
   const view = answer?.view ?? null;
+  const stage = stageOf({ hasTarget: payload !== null, answer, failed });
+  const stageNotice = noticeOf(stage);
   const isIdle = !running;
 
   return (
     <Stack space="space.200">
       {view === null ? (
-        payload === null ? (
-          <Text>{REASON_PANEL_NO_TARGET}</Text>
-        ) : (
+        stage === 'waiting' ? (
           <Spinner size="small" />
+        ) : (
+          <Text>{stageNotice}</Text>
         )
       ) : (
         <>
@@ -172,11 +177,11 @@ const App = () => {
 
       <Inline space="space.100" shouldWrap>
         <Button isDisabled={!isIdle || payload === null} onClick={() => void runCheck()}>
-          Run check
+          {PANEL_BUTTON_RUN_CHECK}
         </Button>
         {view !== null && view.failures.length > 0 && (
           <Button isDisabled={!isIdle} onClick={() => void copyInstructions(view)}>
-            Copy fix instructions
+            {PANEL_BUTTON_COPY_FIX}
           </Button>
         )}
       </Inline>

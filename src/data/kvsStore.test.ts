@@ -26,6 +26,7 @@ import {
   prFilesKey,
   prLastLlmRunAtKey,
   prStateKey,
+  pressScope,
   readAuditCache,
   readCutOffMarker,
   readGuideCache,
@@ -639,15 +640,43 @@ describe('kvsStore — the burst debounce', () => {
   it('lets a manual run past the cooldown', async () => {
     await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
 
+    // The claim of the run before has gone cold: the person asking may take
+    // it over, and the cooldown does not stand in the way.
     const claim = await claimLlmRun(actionScope(ACTION), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      bypass: true,
+    });
+
+    expect(claim.allowed).toBe(true);
+    expect(claim.reason).toBe('bypassed');
+  });
+
+  it('does not let a press steal the claim of a run that is in flight', async () => {
+    // A press that arrives while a run is asking the model is told that the
+    // run is held: taking the claim would leave the run that holds it asking
+    // without one, and two runs would ask the model at the same time.
+    const inFlight = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+    });
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
       repoUuid: REPO,
       prId: 7,
       now: 2_000,
       bypass: true,
     });
 
-    expect(claim.allowed).toBe(true);
-    expect(claim.reason).toBe('bypassed');
+    expect(press.allowed).toBe(false);
+    expect(press.reason).toBe('held');
+    expect(press.claimId).toBeNull();
+    expect(press.retryAfterMs).toBeGreaterThan(0);
+    // The claim of the run in flight is the one that is still there.
+    expect(await completeLlmRun(eventScope(EVENT), REPO, 7, inFlight.claimId ?? '')).toBe(true);
+    expect(fake.store.has(prClaimKey(REPO, 7))).toBe(false);
   });
 
   it('keeps the cooldown of one pull request out of another', async () => {
@@ -1093,7 +1122,7 @@ describe('kvsStore — the burst debounce', () => {
     const other = await claimLlmRun(eventScope(EVENT), {
       repoUuid: REPO,
       prId: 7,
-      now: 2_000,
+      now: 1_000 + MIN_CLAIM_HOLD_MS,
       cooldownMs: 0,
       bypass: true,
     });

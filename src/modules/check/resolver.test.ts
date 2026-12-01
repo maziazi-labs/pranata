@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handler } from './resolver';
-import { PANEL_BADGE_UNKNOWN } from './reasons';
+import {
+  PANEL_BADGE_CLEARED,
+  PANEL_BADGE_HOLDING,
+  PANEL_BADGE_UNKNOWN,
+  REASON_PANEL_NO_TARGET,
+  REASON_PANEL_RUN_FAILED,
+} from './reasons';
+import { PANEL_ACTION_RUN_CHECK } from '../../core/panelContext';
 import type * as PanelModule from './panel';
 
 /**
@@ -57,6 +64,7 @@ vi.mock('./pipeline', () => ({
 const panelModule = vi.hoisted(() => ({
   reads: [] as unknown[],
   runs: [] as unknown[],
+  failRun: false,
 }));
 
 vi.mock('./panel', async (importOriginal) => {
@@ -68,7 +76,7 @@ vi.mock('./panel', async (importOriginal) => {
       return {
         view: {
           outcome: 'pass' as const,
-          badge: 'Cleared',
+          badge: PANEL_BADGE_CLEARED,
           headline: 'Cleared for review',
           failures: [],
           checkedAt: null,
@@ -79,16 +87,33 @@ vi.mock('./panel', async (importOriginal) => {
     },
     runCheckNow: async (target: unknown, scope: unknown) => {
       panelModule.runs.push({ target, scope });
+      if (panelModule.failRun) {
+        throw new Error('the run fell over');
+      }
       return {
         view: {
           outcome: 'fail' as const,
-          badge: 'Holding',
+          badge: PANEL_BADGE_HOLDING,
           headline: 'Holding — 1 thing to fix first',
           failures: ['No test file changed.'],
           checkedAt: null,
           status: 'NEEDS_FIX' as const,
         },
         degradations: [],
+      };
+    },
+    failedRunAnswer: async (target: unknown) => {
+      panelModule.reads.push(target);
+      return {
+        view: {
+          outcome: 'pass' as const,
+          badge: PANEL_BADGE_CLEARED,
+          headline: 'Cleared for review',
+          failures: [],
+          checkedAt: null,
+          status: 'READY_FOR_LEAD' as const,
+        },
+        degradations: [{ status: 'unknown' as const, reason: REASON_PANEL_RUN_FAILED }],
       };
     },
   };
@@ -113,16 +138,30 @@ function context(prId: number = 7): Record<string, unknown> {
   };
 }
 
+/** The answer of the resolver. */
+async function answerOf(
+  functionKey: string,
+  payload: unknown,
+  context: Record<string, unknown> = {},
+): Promise<{
+  view: { outcome: string; badge: string; headline: string };
+  degradations: { reason: string }[];
+}> {
+  return (await handler(request(functionKey, payload, context))) as {
+    view: { outcome: string; badge: string; headline: string };
+    degradations: { reason: string }[];
+  };
+}
+
 beforeEach(() => {
   panelModule.reads.length = 0;
   panelModule.runs.length = 0;
+  panelModule.failRun = false;
 });
 
-describe('the resolver of the panel', () => {
+describe('reading the state of a pull request', () => {
   it('reads the state of the pull request the platform names', async () => {
-    const answer = (await handler(
-      request('getCheckStatus', {}, context()),
-    )) as { view: { outcome: string } };
+    const answer = await answerOf('getCheckStatus', {}, context());
 
     expect(panelModule.reads).toHaveLength(1);
     expect(panelModule.reads[0]).toEqual({
@@ -132,20 +171,37 @@ describe('the resolver of the panel', () => {
     expect(answer.view.outcome).toBe('pass');
   });
 
+  it('falls back to the words of the page', async () => {
+    // The read may fall back to the page: reading costs nothing.
+    const answer = await answerOf('getCheckStatus', {
+      repositoryUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}',
+      prId: 3,
+    });
+
+    expect(panelModule.reads[0]).toEqual({
+      repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
+      prId: 3,
+    });
+    expect(answer.view.outcome).toBe('pass');
+  });
+
   it('says that it could not tell when nothing names a pull request', async () => {
-    const answer = (await handler(
-      request('getCheckStatus', {}, {}),
-    )) as { view: { outcome: string; badge: string } };
+    const answer = await answerOf('getCheckStatus', {}, {});
 
     expect(panelModule.reads).toHaveLength(0);
     expect(answer.view.outcome).toBe('unknown');
     expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
   });
+});
 
+describe('running the check from the panel', () => {
   it('runs the check when the request names the button that was pressed', async () => {
-    const answer = (await handler(
-      request('runCheckNow', { panelAction: 'runCheck' }, context()),
-    )) as { view: { outcome: string } };
+    const answer = await answerOf(
+      'runCheckNow',
+      { panelAction: PANEL_ACTION_RUN_CHECK },
+      context(),
+    );
 
     expect(panelModule.runs).toHaveLength(1);
     expect(answer.view.outcome).toBe('fail');
@@ -153,16 +209,54 @@ describe('the resolver of the panel', () => {
 
   it('refuses a request that names no button that was pressed', async () => {
     // A panel that renders is not a person asking: the run may not happen,
-    // and nothing is written.
-    const answer = (await handler(
-      request('runCheckNow', {}, context()),
-    )) as { view: { outcome: string } };
+    // and the state the pull request had is still the state it has.
+    const answer = await answerOf('runCheckNow', {}, context());
 
     expect(panelModule.runs).toHaveLength(0);
-    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
+  });
+
+  it('refuses a request that names another action', async () => {
+    const answer = await answerOf('runCheckNow', { panelAction: 'somethingElse' }, context());
+
+    expect(panelModule.runs).toHaveLength(0);
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
+  });
+
+  it('refuses a request whose pull request the server does not know', async () => {
+    // The write path names the pull request from the server's own context:
+    // the words of the page may name another pull request, and a write is
+    // not made for a pull request the server does not know.
+    const answer = await answerOf(
+      'runCheckNow',
+      {
+        panelAction: PANEL_ACTION_RUN_CHECK,
+        repositoryUuid: '{99999999-9999-4999-8999-999999999999}',
+        prId: 3,
+      },
+      {},
+    );
+
+    expect(panelModule.runs).toHaveLength(0);
+    expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
   });
 
   it('refuses an unknown function', async () => {
     await expect(handler(request('somethingElse', {}, context()))).rejects.toThrow();
+  });
+
+  it('does not fall over when the run does', async () => {
+    // A run that fell over does not take the state the pull request had with
+    // it: the state is read again, and the failure is said beside it.
+    panelModule.failRun = true;
+
+    const answer = await answerOf(
+      'runCheckNow',
+      { panelAction: PANEL_ACTION_RUN_CHECK },
+      context(),
+    );
+
+    expect(panelModule.runs).toHaveLength(1);
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
   });
 });

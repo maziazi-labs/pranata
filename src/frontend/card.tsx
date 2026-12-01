@@ -16,36 +16,36 @@ import ForgeReconciler, { Lozenge, Spinner, Stack, Text } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
 import type { PanelAnswer } from '../core/checkPanel';
-import { REASON_PANEL_NO_TARGET } from '../modules/check/reasons';
-import { readPanelPayload } from './target';
 import { answerOf } from './answer';
+import { noticeOf, stageOf } from './page';
+import { readPanelPayload } from './target';
 
 /**
  * The card of a pull request.
  */
 const App = () => {
   const [answer, setAnswer] = React.useState<PanelAnswer | null>(null);
-  const [known, setKnown] = React.useState(false);
+  const [hasTarget, setHasTarget] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
 
   React.useEffect(() => {
     let live = true;
     readPanelPayload()
       .then((target) => {
         if (!live) return;
-        if (target === null) {
-          setKnown(true);
-          return;
-        }
+        setHasTarget(target !== null);
+        if (target === null) return;
         return invoke<PanelAnswer>('getCheckStatus', target).then((response) => {
           if (!live) return;
-          setAnswer(answerOf(response));
-          setKnown(true);
+          const read = answerOf(response);
+          setAnswer(read);
+          setFailed(read === null);
         });
       })
-      // Nothing here throws: a card that cannot read says nothing rather
-      // than showing an error to the developer.
+      // Nothing here throws: a card that cannot read says what it could not
+      // read, and it does not blame the pull request for it.
       .catch(() => {
-        if (live) setKnown(true);
+        if (live) setFailed(true);
       });
     return () => {
       live = false;
@@ -53,14 +53,16 @@ const App = () => {
   }, []);
 
   const view = answer?.view ?? null;
+  const stage = stageOf({ hasTarget, answer, failed });
+  const stageNotice = noticeOf(stage);
 
   return (
     <Stack space="space.100">
       {view === null ? (
-        known ? (
-          <Text>{REASON_PANEL_NO_TARGET}</Text>
-        ) : (
+        stage === 'waiting' ? (
           <Spinner size="small" />
+        ) : (
+          <Text>{stageNotice}</Text>
         )
       ) : (
         <>

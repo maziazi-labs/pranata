@@ -35,6 +35,7 @@ import {
   REASON_MERGE_SENT_BACK,
   REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_CLEARED,
+  REASON_PANEL_RUN_FAILED,
   checkedAtSentence,
   panelHoldingHeadline,
 } from './reasons';
@@ -110,6 +111,25 @@ export async function runCheckNow(
   // shows what the store holds now, not what it held before.
   const read = await readStateWithDeadline(target.repoUuid, target.prId);
   return { view: toPanelView(read), degradations: result.degradations };
+}
+
+/**
+ * What the panel shows when a run could not be answered.
+ *
+ * The state the pull request had is still the state it has: a run that fell
+ * over does not take it away. The state is read again and shown, and the
+ * failure is said beside it — so a person sees the standing of the pull
+ * request **and** the fact that the run they asked for did not happen.
+ *
+ * @param target the pull request the panel is about
+ * @returns what the panel shows, and what the run could not tell
+ */
+export async function failedRunAnswer(target: PanelTarget): Promise<PanelAnswer> {
+  const read = await readStateWithDeadline(target.repoUuid, target.prId);
+  return {
+    view: toPanelView(read),
+    degradations: [{ status: 'unknown', reason: REASON_PANEL_RUN_FAILED }],
+  };
 }
 
 /**

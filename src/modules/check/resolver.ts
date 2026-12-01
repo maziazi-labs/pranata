@@ -8,23 +8,37 @@
  *   card goes through this definition and through nothing else.
  * - `runCheckNow` **writes**, because a person pressed a button. It runs
  *   the check again, it ignores the cooldown of the burst of pushes, and it
- *   writes the state when the check decided something. The request has to
- *   name the action that was pressed, and a request that names none is
- *   refused: a panel that renders is not a person asking.
+ *   writes the state when the check decided something.
+ *
+ * The two paths are told apart by the request, and the write path is the
+ * careful one:
+ *
+ * - **The pull request comes from the server's own context.** The words of
+ *   the page are a fallback for the **read**: a page that cannot read its
+ *   context may still ask about a pull request. A write is different — it
+ *   spends a credit and it writes down what the check found — so it is only
+ *   made for a pull request the server itself knows.
+ * - **The action that was pressed has to be the panel's own.** A request
+ *   that names another action is refused: the page names the action it
+ *   pressed, and a name the app does not know is not a press of its button.
  *
  * Neither definition throws. A panel that cannot answer says so in a
- * sentence rather than showing an error to the developer.
+ * sentence rather than showing an error to the developer, and a run that
+ * falls over does not take the state the pull request had with it: the state
+ * is read again, and the failure is said beside it.
  */
 
 import Resolver from '@forge/resolver';
 
 import type { PanelAnswer } from '../../core/checkPanel';
-import type { PanelPayload } from '../../core/panelContext';
-import { panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow } from './panel';
 import {
-  PANEL_BADGE_UNKNOWN,
-  REASON_MERGE_STATE_UNREADABLE,
-} from './reasons';
+  PANEL_ACTION_RUN_CHECK,
+  readPanelAction,
+  readPanelContextTarget,
+} from '../../core/panelContext';
+import type { PanelPayload } from '../../core/panelContext';
+import { failedRunAnswer, panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow } from './panel';
+import { PANEL_BADGE_UNKNOWN, REASON_PANEL_NO_TARGET } from './reasons';
 
 const resolver = new Resolver();
 
@@ -38,7 +52,7 @@ const resolver = new Resolver();
 resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, context }) => {
   const target = panelTargetOf(payload, context);
   if (target === null) {
-    return unknownAnswer();
+    return noTargetAnswer();
   }
   return readPanelAnswer(target);
 });
@@ -47,22 +61,32 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, c
  * Runs the check of a pull request, because a person pressed the button.
  *
  * The scope comes from the request: a request that names no pressed action
- * is refused before anything is run, and the panel says that it could not
- * tell which pull request it is about.
+ * is refused before anything is run, and the panel says that the run could
+ * not be answered.
  */
 resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
-  const target = panelTargetOf(request.payload, request.context);
+  // The write path names the pull request from the server's own context.
+  // The words of the page may name another pull request, and a write is
+  // not made for a pull request the server does not know.
+  const target = readPanelContextTarget(request.context);
   if (target === null) {
-    return unknownAnswer();
+    return noTargetAnswer();
+  }
+  if (readPanelAction(request.payload) !== PANEL_ACTION_RUN_CHECK) {
+    // The request names no action of the panel: nothing was pressed, and
+    // the run is not made. The state the pull request has is still the
+    // state it has.
+    return failedRunAnswer(target);
   }
   try {
     const scope = pressScopeOf(request);
     return await runCheckNow(target, scope);
   } catch (error) {
     // The press was refused, or the run fell over in a way it did not plan
-    // for. Nothing is written, and the panel says that it could not tell.
+    // for. Nothing is written, and the state the pull request had is still
+    // the state it has: it is read again and shown beside the failure.
     console.warn(`pranata: the check panel could not run the check: ${messageOf(error)}`);
-    return unknownAnswer();
+    return failedRunAnswer(target);
   }
 });
 
@@ -73,12 +97,12 @@ export const handler = resolver.getDefinitions();
  *
  * @returns the answer of a panel that knows nothing
  */
-function unknownAnswer(): PanelAnswer {
+function noTargetAnswer(): PanelAnswer {
   return {
     view: {
       outcome: 'unknown',
       badge: PANEL_BADGE_UNKNOWN,
-      headline: REASON_MERGE_STATE_UNREADABLE,
+      headline: REASON_PANEL_NO_TARGET,
       failures: [],
       checkedAt: null,
       status: null,

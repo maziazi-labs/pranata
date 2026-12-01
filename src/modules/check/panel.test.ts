@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow, toPanelView } from './panel';
+import { failedRunAnswer, panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow, toPanelView } from './panel';
 import { PANEL_BADGE_CLEARED, PANEL_BADGE_HOLDING, PANEL_BADGE_NOT_CHECKED, PANEL_BADGE_UNKNOWN } from './reasons';
+import { REASON_PANEL_RUN_FAILED } from './reasons';
 import { prStateKey } from '../../data/kvsStore';
 import type { PanelStateRead } from '../../core/checkPanel';
 import type * as KvsStore from '../../data/kvsStore';
@@ -232,6 +233,29 @@ describe('the scope of a press', () => {
     expect(() => pressScopeOf({ payload: {} })).toThrow();
     expect(() => pressScopeOf({ payload: { panelAction: '' } })).toThrow();
     expect(() => pressScopeOf({})).toThrow();
+  });
+});
+
+describe('a run that could not be answered', () => {
+  it('keeps the state the pull request had and says that the run failed', async () => {
+    // A run that fell over does not take the state of the pull request away:
+    // the state is read again and shown beside the failure.
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }));
+
+    const answer = await failedRunAnswer(TARGET);
+
+    expect(answer.view.outcome).toBe('fail');
+    expect(answer.view.failures).toEqual(['No test file changed.']);
+    expect(answer.degradations).toEqual([
+      { status: 'unknown', reason: REASON_PANEL_RUN_FAILED },
+    ]);
+  });
+
+  it('says that the run failed when the state cannot be read either', async () => {
+    const answer = await failedRunAnswer(TARGET);
+
+    expect(answer.view.outcome).toBe('skipped');
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
   });
 });
 

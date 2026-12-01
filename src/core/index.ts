@@ -146,5 +146,10 @@ export type {
   PanelStateRead,
   PanelView,
 } from './checkPanel';
-export { readPanelContextTarget, readPanelPayloadTarget } from './panelContext';
+export {
+  PANEL_ACTION_RUN_CHECK,
+  readPanelAction,
+  readPanelContextTarget,
+  readPanelPayloadTarget,
+} from './panelContext';
 export type { PanelPayload, PanelTarget } from './panelContext';

@@ -931,9 +931,10 @@ export async function claimLlmRun(
   }
 
   const claim: LlmRun = { id: newToken(), at: now, ...identity };
+  const claimKey = prClaimKey(options.repoUuid, options.prId);
   const taken = bypass
-    ? await forceClaim(prClaimKey(options.repoUuid, options.prId), claim)
-    : await tryClaim(prClaimKey(options.repoUuid, options.prId), claim, now, cooldown);
+    ? await forceClaim(claimKey, claim, now, Math.max(cooldown, MIN_CLAIM_HOLD_MS))
+    : await tryClaim(claimKey, claim, now, cooldown);
   if (taken.outcome === 'unavailable') {
     return { allowed: false, reason: 'unavailable', retryAfterMs: cooldown, ...about };
   }
@@ -1599,12 +1600,45 @@ async function tryClaim(
 /**
  * Take the claim for a run a person asked for by hand.
  *
- * A manual run takes the claim even when somebody else holds it, because the
- * person asking is waiting for the answer: the write overwrites the claim
- * and the read back tells this caller whether the claim that is stored is
- * the one it made.
+ * A manual run takes a claim that has gone **cold**: the person asking is
+ * waiting for the answer, and a claim nobody is using may be taken over.
+ *
+ * It does not take the claim of a run that is **in flight**. That run is
+ * asking the model right now, and taking its claim would leave it asking
+ * without holding one — the invariant the pipeline relies on — and would let
+ * two runs ask at the same time, which spends two credits. A press that
+ * arrives while a run is in flight is told that the run is held, and the
+ * panel shows what the run that is in flight concludes.
+ *
+ * The read and the write are not one step, so two manual runs that arrive in
+ * the same instant may both find a cold claim and both write. The read back
+ * tells the loser of it that the claim is not its own, and the run that lost
+ * it says that the store could not be read.
+ *
+ * @param key the key of the claim
+ * @param record the claim to take
+ * @param now the moment to judge from
+ * @param holdMs how long a claim is held before it goes cold
+ * @returns what happened to the claim
  */
-async function forceClaim(key: string, record: LlmRun): Promise<ClaimOutcome> {
+async function forceClaim(
+  key: string,
+  record: LlmRun,
+  now: number,
+  holdMs: number,
+): Promise<ClaimOutcome> {
+  const before = await readClaim(key);
+  if (before !== null) {
+    const other = parseLlmRun(before);
+    if (other !== null && other.id !== record.id) {
+      const age = Math.max(0, now - other.at);
+      if (age < holdMs) {
+        // The claim is in flight: it belongs to a run that is asking the
+        // model right now.
+        return { outcome: 'other', other, retryAfterMs: holdMs - age };
+      }
+    }
+  }
   try {
     await kvs.set(key, record);
   } catch {

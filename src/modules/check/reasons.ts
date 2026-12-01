@@ -200,6 +200,20 @@ export function checkedAtSentence(commitSha: string): string | null {
 export const REASON_MERGE_NOT_BLOCKING = 'Not blocking.';
 
 /**
+ * The labels of the buttons of the panel.
+ *
+ * They are fixed by the naming document, like every other string a person
+ * reads, and they live here so that the page and the document cannot drift
+ * apart.
+ */
+
+/** The button that runs the check again. */
+export const PANEL_BUTTON_RUN_CHECK = 'Run check';
+
+/** The button that takes the things to fix to the clipboard. */
+export const PANEL_BUTTON_COPY_FIX = 'Copy fix instructions';
+
+/**
  * The panel says the check found nothing to fix.
  *
  * The panel and the merge gate say it in different words on purpose: the

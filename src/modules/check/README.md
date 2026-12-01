@@ -24,6 +24,11 @@ repository rather than in a plan document.
 | `../../core/decisionKeywords.ts` | The words a section of the decision page is matched against. |
 | `../../core/filterCleanDiff.ts` | The diff the model reads, the files it holds and what it dropped. |
 | `../../core/mergeGate.ts` | The rules of the gate: what holds a merge, and what only clears it. |
+| `../../frontend/panel.tsx` | The page of the panel: it reads, it shows, and it holds the one button. |
+| `../../frontend/card.tsx` | The page of the sidebar card: the badge and the headline, and nothing else. |
+| `../../frontend/page.ts` | What a page shows, away from the browser: the stage and the sentence of it. |
+| `../../frontend/answer.ts` | The two shapes the answer of the server arrives in. |
+| `../../frontend/target.ts` | What the page sends to the server: the pull request it read from its own context. |
 
 ## The order of the pipeline
 
@@ -306,12 +311,37 @@ pushes holds a run back, but the person pressing the button is waiting for a
 fresh answer. The cache of the audit is a different thing: a diff that was
 already answered is answered, and the model is not asked for it again.
 
+**A press does not steal the claim of a run that is in flight.** The press
+skips the cooldown, but a claim that is still **warm** belongs to a run that
+is asking the model right now: taking it would leave that run asking without
+holding one, and two runs would ask the model at the same time — which spends
+two credits. The press is therefore told that the run is held, and the panel
+shows what the run that is in flight concludes. A claim that has gone **cold**
+is taken over, and that is what makes a press work while the cooldown of the
+last run still lasts.
+
 **The panel never guesses a pull request.** A context that names no pull
 request and a payload that names none leave the panel with nothing to ask
 about, and it says that it could not tell which pull request it is about.
 
+**The write path names the pull request from the server's own context.** The
+words of the page are a fallback for the **read** only: a write spends a
+credit and writes down what the check found, so it is made for a pull request
+the server itself knows.
+
 **The card is the short form.** It shows the badge and the headline and
 nothing else: it never lists the things to fix and it never holds a button.
+
+> **Two deviations from the issue text, for the owner to confirm.** The issue
+> of PR-08 asks the panel for a **"Send to lead"** button; that button is
+> **not** in this pull request, because the two-click Lead actions belong to
+> the **Decide** module (plan row PR-09) and a button that mutates the
+> decision state is not the Check panel's to have. And the **state holds the
+> messages of the findings and not the file or the ticket each finding is
+> about**: the panel shows what to fix as a sentence, and the state of the
+> pull request (`pr:{repoUuid}:{prId}:state`) keeps the shape the merge gate
+> and the pipeline agreed on. Both are written down here rather than presented
+> as settled.
 
 ## What the audit is asked about
 
@@ -508,6 +538,13 @@ over in a way it did not plan for is said out loud in the log as well.
 | `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a state that holds nothing a person could act on says so instead of counting nothing, the count is the count of the findings that are shown, a finding is shown without the spaces around it, a cleared pull request merges, the gate decides on the status and not on the findings beside it, a state that is missing, unreadable or out of reach does not block and says that it is not blocking, a state that does not hold the pull request says what it is, a payload that names no pull request — or no repository — does not block and reads no key, a payload that throws while it is read does not block, the log says what was thrown even when what was thrown is a string, a number, a symbol or an object that is not one, the handler never throws, not even when the store falls over in a way nobody planned for, the path reads one key and writes nothing, the repository is unwrapped once, a repository that arrived wrapped twice still reads the key of the pull request, a repository that arrived wrapped three times reads a key that names no pull request and does not block, the number of a pull request is read as a number, as digits, and as nothing at all when it is neither, and the sentences of a hold and of a clearance are asked directly, so that the arms the gate never reaches on its own are held, a read of the store that never answers is given up on and does not block, and the commit the state was reached at is named — and is not named when it does not look like a commit. |
 | `imports.test.ts` | The merge path reaches the key-value store and nothing else. The chain is walked from the manifest, so a client, a reasoning layer or a database added anywhere behind the handler fails the test, and not only the handler's own imports. The source is read with the **compiler's own parser**, so a comment, a string and a regular expression are each what they are: a sentence about an import is not an import, a `fetch(` in a string is not a call, and a regular expression may hold anything without hiding what comes after it. The walk sees every way a module can be loaded — a plain import, a re-export, the `import =` form, a dynamic import, a `require` bare, on a namespace, in brackets or in a template, under parentheses, under an assertion or under a `satisfies` — and it **allowlists** the one package outside the platform, `node:crypto`, so a package nobody thought of fails the test — the test holds that every package the chain reaches is on the list, and not that the list is exactly what the chain reaches today, so that a chain that stops reaching one of them does not fail over a safe change. A module whose name is **computed** cannot be followed, so the walk refuses it rather than passes over it: a name that is a concatenation, a condition, a template that holds something in it, or nothing at all is refused, whatever it starts with; a `require` that is held rather than called is refused too, whether it is bare, on a namespace or in brackets; a global that runs code — `eval`, `new Function` — is refused, because what it loads is written in a string; a built-in that the runtime loads without an import — `process.getBuiltinModule`, `process.binding`, `process.dlopen` — is refused as well, and so is a constructor that is reached without naming it, a name that is computed on a global that holds a way out (`globalThis`, `process`, `module`), and a name that is computed in a binding. A network call is a network call however it is written — on the global, in brackets, in a template, or held in a variable — and the walk cannot rule out that it is called; the socket global of the runtime is read the same way. The `fetch(` the walk cannot see as an import is looked for in every file the handler reaches. The walk is held by tests of its own: a file that fetches, a file that mentions a call in a comment, in a block comment and in a string, a file that loads a module whose name is computed in five ways, a module loaded by `require` in seven forms, a module imported for its side effects alone, an import written without a space, an import that comes after a regular expression, after a division and after a template that holds a template, a file that imports another file, a file that imports itself, a file named by a directory, a file named by a declaration of types, a file named with a `.js` extension and a file that is not TypeScript at all, a file that runs beside a declaration of types — the declaration is read after the file that runs, so the file that can load something is never left unseen — an import that names no file, a property that is named `require` and a name in a type, which are neither of them a thing the code holds, and the two ways a module of the manifest can be bound to nothing. |
 | `../../core/mergeGate.test.ts` | The rules of the gate: one status holds a merge, one status clears it, and everything else is `unknown` — which holds nothing and is not a clearance. The status travels with the decision, so that a gate that blocked nothing may still name the state it found. A state that carries findings and a status that does not hold the pull request is read as it is, whichever status it carries. |
+| `../../core/checkPanel.test.ts` | The rules of what the panel says: a state that is missing is `skipped`, a state that cannot be read is `unknown`, a pull request that is holding is `fail`, and a pull request that is cleared is `pass`. A status that is neither — one the check did not decide — is `skipped` and never a pass. |
+| `../../core/panelContext.test.ts` | Where the pull request comes from: the context of the platform first, the words of the page as a fallback, the uuid unwrapped once, and a uuid that still carries braces after one unwrap is refused rather than guessed at. And the action a press names: a request that names none, or names an empty one, names no press. |
+| `panel.test.ts` | The panel of the module: the read writes nothing and asks no model, the state the check wrote is what the panel shows, a store that never answers is given up on and is `unknown`, the scope of a press is taken only for a request that names the pressed button, the run goes out under that scope with the cooldown bypassed, and a run that fell over does not take the state the pull request had with it. |
+| `resolver.test.ts` | The two definitions of the platform: `getCheckStatus` reads and writes nothing, `runCheckNow` runs only for a request that names the panel's own button **and** a pull request the server's own context names, a request that names another action is refused, a request that names no pull request is refused, a run that falls over does not fall over the resolver, and an unknown function is refused. |
+| `../../frontend/page.test.ts` | What a page of the panel shows: the wait while it is still asking, the answer when the server answered, the failure when the server could not answer, and the sentence each of them says — a failure of the server is not blamed on the pull request. |
+| `../../frontend/answer.test.ts` | The two shapes the answer of the server arrives in — the answer on its own, and the answer in the envelope — and that a shape the page cannot show is nothing rather than a half-shown answer. |
+| `../../frontend/target.test.ts` | What the page sends to the server: what it read from its own context, and nothing when the context names no pull request or could not be read. |
 
 The clients are stood in for in these tests and used for real in their own;
 the store and the reasoning layer are used as they are, because the cache,

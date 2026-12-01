@@ -55,6 +55,36 @@ export type PanelPayload = {
 };
 
 /**
+ * The name of the action the button of the panel presses.
+ *
+ * It is the one name the write path accepts. A request that names another
+ * action is refused: the page names the action it pressed, and a name the
+ * app does not know is not a press of its button.
+ */
+export const PANEL_ACTION_RUN_CHECK = 'runCheck';
+
+/**
+ * Reads the name of the action that was pressed out of the payload.
+ *
+ * @param payload the payload the page sent
+ * @returns the name of the action, or `null` when the payload names none
+ */
+export function readPanelAction(payload: unknown): string | null {
+  const root = isRecord(payload) ? payload : {};
+  const value = root[PANEL_ACTION_FIELD];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * The field of a payload that names the action that was pressed.
+ *
+ * It is the app's own name and not the platform's: the platform's markers
+ * say that the platform ran an action, and this one says that the app's own
+ * page was asked to do something.
+ */
+const PANEL_ACTION_FIELD = 'panelAction';
+
+/**
  * Reads the pull request out of the context of a panel.
  *
  * The context carries the pull request and the repository under

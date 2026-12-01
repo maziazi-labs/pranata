@@ -487,11 +487,12 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     };
   }
 
-  if (request.scope.kind !== 'action') {
+  if (request.scope.kind === 'event') {
     // The answer was cut off the last time and the marker of it is still
     // fresh. Asking again would pay for the same cut-off answer again, so
-    // the run answers what is known instead. A person pressing the button is
-    // not held back by a marker: the marker is for the events.
+    // the run answers what is known instead. A person asking is not held
+    // back by a marker: the marker is for the events, and both an action of
+    // the platform and a press of the panel are a person asking.
     const marker = await readCutOffMarker(request.diffHash, request.contextDigest);
     if (marker.kind === 'fresh') {
       return {
