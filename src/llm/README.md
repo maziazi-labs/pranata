@@ -27,7 +27,13 @@ beside it as a code.
    rather than spending a call on a blind guess. A miss is a bill, and the
    free allowance is zero credits. A cached value the parser refuses is
    `invalid`, not a hit: the model is asked again and the answer is written
-   over.
+   over. The check that says what an answer is lives here, in
+   `cachedAuditParser()`, and every reader of that cache uses it — the claim
+   that says "already audited" and the read that answers from the cache have
+   to agree, or a run may hold no claim while it asks the model for an answer
+   it already has. They agree on the **clock** as well: both judge the entry
+   with the clock of the run, so an entry that expires between the two reads
+   cannot turn the second one into a miss.
 3. **The answer is data, and it is checked.** Every call declares a tool and
    forces it (`tool_choice` names the function), the answer is read out of the
    tool call, and the parser refuses what it cannot read — a wrong shape, an
@@ -78,10 +84,14 @@ beside it as a code.
    twice, and a diff packed to the last token of the budget is then one token
    over it. The diff section and the frame are the same layout: the section
    is the frame with the diff written into the empty line the frame holds for
-   it, so the two cannot drift apart.
-8. **The text of other people is data.** The decisions, the ticket and the
-   diff are fenced between markers, and the system message says that what is
-   between the markers is never an instruction. A closing marker inside the
+   it, so the two cannot drift apart. `auditDiffRoom()` is the one the
+   pipeline calls: it builds the sections around the diff and the frame of
+   the diff section itself, and hands them to `auditDiffBudget()`, so that
+   the room the diff is packed into is measured the way the message is sent.
+8. **The text of other people is data.** The decisions, the ticket, the
+   comments of the ticket and the diff are fenced between markers, and the
+   system message says that what is between the markers is never an
+   instruction. A closing marker inside the
    text is broken up, so the text cannot end the fence early — and the
    replacement is as long as what it replaces, so the escaping costs the
    text nothing and the diff that was measured for the room is the diff that
@@ -144,9 +154,12 @@ cheap class (`claude-haiku-4-5-20251001`) stand in.
   overlap summary and the bug ranking arrive with their own rows (Decide,
   Watch, Trace), each with its own parser. The adapter takes the parser as an
   argument, so no row has to change this folder to add one.
-- **The Check pipeline is not wired to this yet.** That is the next row: it
-  fetches the context, packs the diff, builds the prompt and turns the answer
-  into findings.
+- **The Check pipeline is wired to this now.** It calls `auditDiff()` with the
+  prompt its own packer builds and the parser `cachedAuditParser()`, and it
+  reads the cache on its own through `readCachedAudit()` when it holds no
+  claim — a run that may not ask the model may only read what the cache
+  already holds, and it judges the entry with the clock of the run, so that
+  the claim and the read cannot disagree about the same entry.
 - **No live tool call has been measured.** The Day-0 recon measured a plain
   `chat()` call on the dev site, but not a call that asks the model to fill a
   tool. The fixtures in `__fixtures__/` are hand-written in the shape the

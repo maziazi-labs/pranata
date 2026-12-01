@@ -3,7 +3,7 @@ import type { ChatResponse, ModelDetails } from '@forge/llm';
 import { readAuditCache, readCutOffMarker, writeAuditCache, writeCutOffMarker } from '../data/kvsStore';
 import type { CacheRead, WriteScope } from '../data/kvsStore';
 import { DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
-import { AUDIT_TOOL, groundAudit, parseCachedAudit, parsePrAudit } from './schemas';
+import { AUDIT_TOOL, cachedAuditParser, groundAudit, parsePrAudit } from './schemas';
 import type { CachedAudit, GroundingResult, ParseResult, PrAudit, ToolDefinition } from './schemas';
 import type { BuiltPrompt } from './prompts';
 import {
@@ -389,9 +389,26 @@ export interface AuditRequest {
    * come from an event or from a person pressing a button.
    */
   scope: WriteScope;
+  /**
+   * The moment the cache is judged from, in epoch milliseconds.
+   *
+   * The run has **one** clock: the claim that checks the cache and the read
+   * of the cache use the same one, so the two cannot disagree about the same
+   * entry. Defaults to now.
+   */
+  now?: number;
   /** Which class of model may answer. Defaults to the cheap one. */
   tier?: ModelTier;
 }
+
+/** What a read of the answer cache found. */
+export type CachedAuditRead =
+  /** The answer is there and can be read. */
+  | { kind: 'answered'; value: PrAudit }
+  /** The answer is not there: it was never written, or it is too old. */
+  | { kind: 'missing' }
+  /** The cache could not be reached, or holds something that cannot be read. */
+  | { kind: 'unreadable'; reason: string };
 
 /**
  * Answers the audit of a pull request, from the cache when it is there.
@@ -430,10 +447,8 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     cached = await readAuditCache(
       request.diffHash,
       request.contextDigest,
-      (value) => {
-        const parsed = parseCachedAudit(value);
-        return parsed.ok ? { ok: true, value: parsed.value } : { ok: false, reason: parsed.code };
-      },
+      cachedAuditParser,
+      request.now ?? Date.now(),
     );
   } catch {
     return {
@@ -545,6 +560,48 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     grounding,
     ...(outcome.detail ? { detail: outcome.detail } : {}),
   };
+}
+
+/**
+ * Reads the answer of a diff and a context from the cache.
+ *
+ * This is the door a run that may **not** ask the model comes through: a run
+ * that holds no claim may not spend a credit, so it may only read what the
+ * cache already holds. The clock is the caller's, so that the read and the
+ * claim that decided there was an answer agree about the same entry.
+ *
+ * The answer that is read is the **grounded** one — the answer as the gate
+ * left it — so a run that answers from the cache says the same thing about
+ * the answer as the run that paid for it.
+ *
+ * @param request the hashes of the diff and the context, and the clock
+ * @returns the answer, or why there is none
+ */
+export async function readCachedAudit(request: {
+  diffHash: string;
+  contextDigest: string;
+  now?: number;
+}): Promise<CachedAuditRead> {
+  let cached: CacheRead<CachedAudit>;
+  try {
+    cached = await readAuditCache(
+      request.diffHash,
+      request.contextDigest,
+      cachedAuditParser,
+      request.now ?? Date.now(),
+    );
+  } catch {
+    return { kind: 'unreadable', reason: REASON_CACHE_UNREADABLE };
+  }
+  if (cached.kind === 'hit') {
+    return { kind: 'answered', value: cached.value.audit };
+  }
+  if (cached.kind === 'invalid') {
+    // There is something there, and it cannot be read: an answer this app
+    // does not understand is not an answer.
+    return { kind: 'unreadable', reason: REASON_CACHE_UNREADABLE };
+  }
+  return { kind: 'missing' };
 }
 
 /**

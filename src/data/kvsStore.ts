@@ -260,8 +260,24 @@ export type LlmRunRead =
 export interface LlmClaim {
   /** Whether the model may run now. */
   allowed: boolean;
-  /** What made the decision. */
+  /**
+   * What made the decision.
+   *
+   * `unavailable` is said of a store that could not be reached **and** of a
+   * record of the last run that could not be read: in both cases this app
+   * does not know what it remembers, and it will not spend a credit as if it
+   * did.
+   */
   reason: 'claimed' | 'bypassed' | 'held' | 'already-audited' | 'unavailable';
+  /**
+   * The token of the claim this run took, or `null` when it took none.
+   *
+   * The token tells this run's claim apart from another one, and it is what
+   * the run hands back when it releases the claim: a run that released a
+   * claim it does not hold would let a second run start while the first one
+   * is still asking the model.
+   */
+  claimId: string | null;
   /** When the model last ran, in epoch milliseconds, or `null` if never. */
   lastRunAt: number | null;
   /** The diff the last run answered for, or `null` when it is not known. */
@@ -314,6 +330,18 @@ export interface LlmClaimOptions {
    * needs both to know whether the question was already answered.
    */
   contextDigest?: string;
+  /**
+   * The check the cached answer is read with.
+   *
+   * The store does not know what an answer looks like, so the caller brings
+   * the check — the same one the real read of the cache uses. Without it the
+   * claim can only see the envelope of a cached answer, and an envelope
+   * around a value nobody can read is not an answer: a claim that said
+   * "already audited" because of it would let the run ask the model for an
+   * answer it cannot read, **without a claim to hold**, and two runs could
+   * pay for the same answer at once.
+   */
+  parseCachedAnswer?: CacheParser<unknown>;
 }
 
 /** What a cleanup did. */
@@ -733,6 +761,13 @@ export async function readLastLlmRun(
  * the one between the write and the read back, and it is far shorter than
  * the model run the claim replaces, so the residual race is stated here
  * rather than hidden.
+ *
+ * A write that fails **after** the claim was taken releases the claim
+ * again: the run that took it never learns that it holds one, so it can
+ * never release it, and a claim that is never released holds the pull
+ * request out of the model until it goes cold. The failure is passed on to
+ * the caller, which reports it as what it is — a store that could not be
+ * written to.
  */
 export async function claimLlmRun(
   scope: WriteScope,
@@ -752,6 +787,7 @@ export async function claimLlmRun(
     return {
       allowed: false,
       reason: 'unavailable',
+      claimId: null,
       lastRunAt: null,
       lastRunDiffHash: null,
       lastRunContextDigest: null,
@@ -763,11 +799,31 @@ export async function claimLlmRun(
   const lastRunState: LlmClaim['lastRunState'] =
     last.kind === 'found' ? 'readable' : last.kind === 'unreadable' ? 'unreadable' : 'none';
   const about = {
+    claimId: null,
     lastRunAt: record?.at ?? null,
     lastRunDiffHash: record?.diffHash ?? null,
     lastRunContextDigest: record?.contextDigest ?? null,
     lastRunState,
   };
+
+  if (!bypass && last.kind === 'unreadable') {
+    // The record of the last run is there and cannot be read: this app does
+    // not know when the model last ran, and it will not spend a credit as if
+    // it knew. The record is replaced by one that can be read, so that the
+    // next run is judged by the clock and not by a record nobody can read.
+    await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), {
+      id: newToken(),
+      at: now,
+      diffHash: null,
+      contextDigest: null,
+    });
+    return {
+      allowed: false,
+      reason: 'unavailable',
+      retryAfterMs: cooldown,
+      ...about,
+    };
+  }
 
   if (!bypass) {
     // The same question, and the answer is still in the cache.
@@ -777,7 +833,12 @@ export async function claimLlmRun(
       identity.contextDigest !== null &&
       record.diffHash === identity.diffHash &&
       record.contextDigest === identity.contextDigest &&
-      (await hasCachedAnswer(identity.diffHash, identity.contextDigest, now))
+      (await hasCachedAnswer(
+        identity.diffHash,
+        identity.contextDigest,
+        now,
+        options.parseCachedAnswer,
+      ))
     ) {
       return { allowed: false, reason: 'already-audited', retryAfterMs: 0, ...about };
     }
@@ -813,6 +874,7 @@ export async function claimLlmRun(
       allowed: false,
       reason: 'held',
       retryAfterMs: taken.retryAfterMs,
+      claimId: null,
       lastRunAt: taken.other.at,
       lastRunDiffHash: taken.other.diffHash,
       lastRunContextDigest: taken.other.contextDigest,
@@ -820,10 +882,20 @@ export async function claimLlmRun(
     };
   }
 
-  await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), claim);
+  try {
+    await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), claim);
+  } catch (error) {
+    // The claim was taken and the record of it could not be written. The
+    // claim is released here, because the run that took it will never learn
+    // that it holds one: a claim that is not released keeps the pull request
+    // locked out of the model until it goes cold.
+    await completeLlmRun(scope, options.repoUuid, options.prId, claim.id);
+    throw error;
+  }
   return {
     allowed: true,
     reason: bypass ? 'bypassed' : 'claimed',
+    claimId: claim.id,
     lastRunAt: now,
     lastRunDiffHash: identity.diffHash,
     lastRunContextDigest: identity.contextDigest,
@@ -840,12 +912,22 @@ export async function claimLlmRun(
  * claim that is never released is taken over once it has gone cold, so the
  * worst case is one wait, not a lock.
  *
- * Returns whether there was a claim to release.
+ * The claim is released only when it is the one this run took. A claim that
+ * belongs to another run — a run that took it over, or one that started
+ * after this one — is left alone: releasing it would let a third run start
+ * while the run that holds it is still asking the model.
+ *
+ * @param scope the scope the write happens under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param claimId the token of the claim this run took
+ * @returns whether a claim was released
  */
 export async function completeLlmRun(
   scope: WriteScope,
   repoUuid: string,
   prId: number | string,
+  claimId: string,
 ): Promise<boolean> {
   requireWriteScope(scope);
   const key = prClaimKey(repoUuid, prId);
@@ -856,6 +938,12 @@ export async function completeLlmRun(
     return false;
   }
   if (stored === undefined || stored === null) {
+    return false;
+  }
+  // The claim that is stored is not this run's claim: it belongs to another
+  // run, and this run does not release it.
+  const held = parseLlmRun(stored);
+  if (held === null || held.id !== claimId) {
     return false;
   }
   try {
@@ -1341,20 +1429,30 @@ function sameStrings(left: readonly string[], right: readonly string[]): boolean
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-/** The stored shape of the last-run record, when it is the right shape. */
+/**
+ * The stored shape of the last-run record, when it is the right shape.
+ *
+ * A record written before the claim had an id is still a record: the moment
+ * it was written at is what holds the cooldown, and a record that cannot be
+ * read would let the model run again while the run before it is still inside
+ * its cooldown. The id of such a record is made up, so that it can be read
+ * like any other — it is never compared with the id of a claim this run
+ * took, because a claim this run took always has an id of its own.
+ */
 function parseLlmRun(stored: unknown): LlmRun | null {
   if (typeof stored !== 'object' || stored === null) {
     return null;
   }
   const candidate = stored as { id?: unknown; at?: unknown; diffHash?: unknown; contextDigest?: unknown };
-  if (typeof candidate.id !== 'string' || candidate.id.length === 0) {
-    return null;
-  }
   if (typeof candidate.at !== 'number' || !Number.isFinite(candidate.at)) {
     return null;
   }
+  const id =
+    typeof candidate.id === 'string' && candidate.id.length > 0
+      ? candidate.id
+      : `legacy:${candidate.at}`;
   return {
-    id: candidate.id,
+    id,
     at: candidate.at,
     diffHash: typeof candidate.diffHash === 'string' ? candidate.diffHash : null,
     contextDigest: typeof candidate.contextDigest === 'string' ? candidate.contextDigest : null,
@@ -1505,17 +1603,25 @@ async function readClaim(key: string): Promise<unknown> {
  * The answer has to be there: a claim that says "already audited" without
  * an answer in the cache would lock a pull request out of the model for a
  * week on the strength of a run that never finished.
+ *
+ * When the caller brings the check the answer is read with, the value is read
+ * with it: an envelope around a value this app cannot read is not an answer,
+ * and the claim must not say "already audited" because of one.
  */
 async function hasCachedAnswer(
   diffHash: string,
   contextDigest: string,
   now: number,
+  parse?: CacheParser<unknown>,
 ): Promise<boolean> {
   let stored: unknown;
   try {
     stored = await kvs.get<unknown>(auditCacheKey(diffHash, contextDigest));
   } catch {
     return false;
+  }
+  if (parse !== undefined) {
+    return readEnvelope<unknown>(stored, parse, now).kind === 'hit';
   }
   if (typeof stored !== 'object' || stored === null) {
     return false;

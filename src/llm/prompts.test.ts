@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildAuditPrompt, auditDiffBudget, auditDiffFrame, auditUserMessageBudget } from './prompts';
+import {
+  buildAuditPrompt,
+  auditDiffBudget,
+  auditDiffFrame,
+  auditDiffRoom,
+  auditUserMessageBudget,
+} from './prompts';
 import { AUDIT_TOOL } from './schemas';
 import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
 
@@ -25,6 +31,37 @@ describe('the audit prompt', () => {
     expect(decisions).toBeGreaterThanOrEqual(0);
     expect(criteria).toBeGreaterThan(decisions);
     expect(diff).toBeGreaterThan(criteria);
+  });
+
+  it('puts the comments of the ticket between the criteria and the diff', () => {
+    const withComments = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ['The export writes one file per invoice.'],
+      writtenRules: [],
+      comments: [
+        {
+          author: 'Ada',
+          createdAt: '2026-11-21T10:00:00.000Z',
+          body: 'The invoice is written in the timezone of the user.',
+        },
+      ],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    const criteria = withComments.user.indexOf('### Acceptance criteria on PROJ-114');
+    const comments = withComments.user.indexOf('### Comments on the ticket');
+    const diff = withComments.user.indexOf('### Changed files');
+
+    expect(comments).toBeGreaterThan(criteria);
+    expect(diff).toBeGreaterThan(comments);
+    expect(withComments.user).toContain('The invoice is written in the timezone of the user.');
+    expect(withComments.user).toContain('Ada on 2026-11-21T10:00:00.000Z');
+  });
+
+  it('leaves the comments out when there are none', () => {
+    expect(prompt.user).not.toContain('### Comments on the ticket');
   });
 
   it('names the tool the model has to fill, and the rule about changed files', () => {
@@ -148,6 +185,27 @@ describe('the budget of the context', () => {
     expect(auditDiffBudget(other, frame)).toBe(
       auditUserMessageBudget() - estimateTokens(`${other}\n\n${frame}`),
     );
+  });
+
+  it('measures the room of the diff by the sections that are around it', () => {
+    const input = {
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ["The export respects the user's timezone."],
+      writtenRules: [
+        { title: 'Payments Architecture', rule: 'Currency conversion stays in the service layer.' },
+      ],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '',
+      packedNote: null,
+    };
+
+    // The room is what is left of the budget once the sections around the
+    // diff and the frame of the diff section are paid for.
+    const built = buildAuditPrompt(input);
+    const frame = auditDiffFrame(input.changedFiles, input.packedNote);
+    const other = built.user.slice(0, built.user.length - frame.length - 2);
+
+    expect(auditDiffRoom(input)).toBe(auditDiffBudget(other, frame));
   });
 
   it('leaves a diff of exactly the budget room inside the budget of the call', () => {
