@@ -1,0 +1,289 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  findLinkedConfluencePageId,
+  pickAcceptanceCriteriaField,
+  readJiraComments,
+  readJiraIssue,
+} from './jira';
+import type { JiraIssuePayload } from '../core/contextSlice';
+
+/**
+ * The stand-in for `@forge/api`.
+ *
+ * The client asks for one path at a time, so the stand-in answers with one
+ * queued body per call, in the order the calls come. A call that was not
+ * queued throws: a test that does not expect a call should fail rather than
+ * read an answer it never arranged.
+ *
+ * The stand-in for `route` behaves like the real one: a path is written as
+ * it is, a query is written as it is encoded, and a parameter that would
+ * change the path is refused — by throwing, as the real one does. A test
+ * therefore sees the path the platform would see, and a client that sends an
+ * unsafe path fails its own test.
+ */
+const fake = vi.hoisted(() => {
+  const calls: { method: string; url: string }[] = [];
+  const queues = new Map<string, { status: number; body: string }[]>();
+  return { calls, queues };
+});
+
+vi.mock('@forge/api', () => {
+  const asRoute = (value: unknown): { value: string } | null => {
+    if (typeof value !== 'object' || value === null) return null;
+    const candidate = value as { value?: unknown };
+    return typeof candidate.value === 'string' ? { value: candidate.value } : null;
+  };
+
+  const buildRoute = (
+    template: TemplateStringsArray,
+    ...parameters: unknown[]
+  ): { value: string } => {
+    let mode: 'path' | 'query' = 'path';
+    let result = '';
+    for (let index = 0; index < template.length; index += 1) {
+      const fragment = template[index] ?? '';
+      if (fragment.includes('?') || fragment.includes('#')) mode = 'query';
+      result += fragment;
+      if (index >= parameters.length) break;
+
+      const parameter = parameters[index];
+      if (parameter instanceof URLSearchParams) {
+        result += parameter.toString();
+        continue;
+      }
+
+      const route = asRoute(parameter);
+      if (mode === 'query') {
+        result += encodeURIComponent(route === null ? String(parameter) : route.value);
+        continue;
+      }
+      if (route !== null) {
+        result += route.value;
+        continue;
+      }
+
+      const text = String(parameter);
+      if (/[/?#\\]/.test(text) || text.includes('..')) {
+        throw new Error('Disallowing path manipulation attempt.');
+      }
+      result += text;
+    }
+    return { value: result };
+  };
+
+  const respond = async (method: string, url: string) => {
+    fake.calls.push({ method, url });
+    const queue = fake.queues.get(method);
+    const next = queue?.shift();
+    if (next === undefined) {
+      throw new Error(`unexpected ${method} call: ${url}`);
+    }
+    return {
+      ok: next.status >= 200 && next.status < 300,
+      status: next.status,
+      text: async () => next.body,
+      headers: { get: () => null },
+    };
+  };
+
+  const urlOf = (path: { value: string } | string): string =>
+    typeof path === 'string' ? path : path.value;
+
+  return {
+    default: {
+      asApp: () => ({
+        requestBitbucket: (path: { value: string } | string) => respond('bitbucket', urlOf(path)),
+        requestJira: (path: { value: string } | string) => respond('jira', urlOf(path)),
+        requestConfluence: (path: { value: string } | string) =>
+          respond('confluence', urlOf(path)),
+      }),
+    },
+    route: buildRoute,
+  };
+});
+
+/** Queues one answer for the next call of a method. */
+function queue(method: string, status: number, body: string): void {
+  const list = fake.queues.get(method) ?? [];
+  list.push({ status, body });
+  fake.queues.set(method, list);
+}
+
+describe('the Jira client', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+  });
+
+  it('reads an issue', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        key: 'PROJ-114',
+        id: '10001',
+        fields: { summary: 'Export respects the timezone', labels: ['export'] },
+      }),
+    );
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.key).toBe('PROJ-114');
+    expect(answer.value.id).toBe('10001');
+    expect(answer.value.fields?.summary).toBe('Export respects the timezone');
+  });
+
+  it('asks for the fields it needs', async () => {
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+
+    await readJiraIssue('PROJ-114');
+
+    // The fields of a query are written as they are encoded, so the commas
+    // between them arrive as `%2C`.
+    expect(fake.calls[0]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114?fields=summary%2Cdescription%2Clabels%2Cissuelinks%2Ccustomfield_10111%2CacceptanceCriteria',
+    );
+  });
+
+  it('refuses a key that is not an issue key', async () => {
+    const answer = await readJiraIssue('../../other');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('refuses an answer that is not an issue', async () => {
+    queue('jira', 200, JSON.stringify({ key: 'PROJ-114' }));
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+  });
+
+  it('says the platform forbade the read when it answers 403', async () => {
+    queue('jira', 403, '{"message":"no"}');
+
+    const answer = await readJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'forbidden', status: 403 } });
+  });
+
+  it('reads the comments of an issue', async () => {
+    queue(
+      'jira',
+      200,
+      JSON.stringify({
+        values: [
+          {
+            id: '1',
+            created: '2026-11-30T10:00:00.000+0000',
+            body: 'Please split this.',
+            author: { displayName: 'Dita', accountId: 'acc-1' },
+          },
+        ],
+      }),
+    );
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.comments).toHaveLength(1);
+    expect(answer.value.comments[0]?.body).toBe('Please split this.');
+    expect(answer.value.comments[0]?.author?.displayName).toBe('Dita');
+    expect(fake.calls[0]?.url).toBe(
+      '/rest/api/3/issue/PROJ-114/comment?maxResults=100&startAt=0',
+    );
+  });
+
+  it('reads a page of comments that is a plain list', async () => {
+    queue('jira', 200, JSON.stringify([{ id: '1', body: 'A comment' }]));
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.comments).toHaveLength(1);
+  });
+
+  it('says the comments were not all read when the pages run out', async () => {
+    for (let page = 0; page < 20; page += 1) {
+      const values = Array.from({ length: 100 }, (_, index) => ({
+        id: `${page}-${index}`,
+        body: 'A comment',
+      }));
+      queue('jira', 200, JSON.stringify({ values }));
+    }
+
+    const answer = await readJiraComments('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.comments).toHaveLength(2000);
+  });
+});
+
+describe('the acceptance criteria of an issue', () => {
+  it('names the field that carries them', () => {
+    const issue: JiraIssuePayload = {
+      fields: { customfield_10111: ['The export uses the timezone of the ticket'] },
+    };
+
+    expect(pickAcceptanceCriteriaField(issue)).toBe('customfield_10111');
+  });
+
+  it('names the field that carries them as text', () => {
+    const issue: JiraIssuePayload = { fields: { acceptanceCriteria: 'One criterion' } };
+
+    expect(pickAcceptanceCriteriaField(issue)).toBe('acceptanceCriteria');
+  });
+
+  it('names no field when the issue carries no criteria', () => {
+    expect(pickAcceptanceCriteriaField({ fields: { summary: 'A ticket' } })).toBeNull();
+    expect(pickAcceptanceCriteriaField({ fields: {} })).toBeNull();
+    expect(pickAcceptanceCriteriaField({})).toBeNull();
+  });
+
+  it('names no field when the field is there but empty', () => {
+    const issue: JiraIssuePayload = { fields: { customfield_10111: ['  '] } };
+
+    expect(pickAcceptanceCriteriaField(issue)).toBeNull();
+  });
+});
+
+describe('the page an issue links to', () => {
+  it('finds the page of a Confluence link', () => {
+    const issue: JiraIssuePayload = {
+      fields: {
+        issuelinks: [
+          { link: { url: 'https://site.atlassian.net/wiki/spaces/DOC/pages/98765/Design' } },
+        ],
+      },
+    };
+
+    expect(findLinkedConfluencePageId(issue)).toBe('98765');
+  });
+
+  it('finds the page of an old content link', () => {
+    const issue: JiraIssuePayload = {
+      fields: { issuelinks: [{ link: { url: 'https://site.atlassian.net/wiki/content/4242' } }] },
+    };
+
+    expect(findLinkedConfluencePageId(issue)).toBe('4242');
+  });
+
+  it('finds no page when the issue links to none', () => {
+    const issue: JiraIssuePayload = {
+      fields: { issuelinks: [{ link: { url: 'https://example.com/other' } }] },
+    };
+
+    expect(findLinkedConfluencePageId(issue)).toBeNull();
+    expect(findLinkedConfluencePageId({ fields: {} })).toBeNull();
+    expect(findLinkedConfluencePageId({})).toBeNull();
+  });
+});
