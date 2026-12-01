@@ -119,6 +119,11 @@ The burst of pushes holds the **model** back, and only the model: the
 deterministic checks run whatever the claim says, because they cost nothing
 and they are the ones that may hold a pull request.
 
+A claim is released by the run that **took** it. A run that answered from the
+cache took no claim, so it releases none: the claim of a run that is still
+asking the model belongs to that run, and releasing it would let a second run
+start while the first one is still going.
+
 The identity of a run is the hash of the **filtered** diff and the digest of
 the sliced context, never the commit SHA: a push that only touches a
 lockfile has the same filtered diff, and the cache answers it for free.
@@ -169,7 +174,7 @@ rejects the `{...}` form, and the reads of the repository take it either way.
 | Test | What it holds |
 |---|---|
 | `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing. |
-| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. |
+| `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a ticket that is not there and a ticket that could not be read are named. The claim: a run that took it releases it, and a run that answered from the cache leaves the claim of another run alone. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
 
 The clients are stood in for in these tests and used for real in their own;
