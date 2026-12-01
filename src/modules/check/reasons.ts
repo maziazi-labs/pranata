@@ -171,6 +171,26 @@ export const REASON_MERGE_BEHIND_MAIN =
 export const REASON_MERGE_ALREADY_MERGED = 'Merged. Ownership recorded.';
 
 /**
+ * The sentence that names the commit the state was reached at.
+ *
+ * The state of a pull request is written when the check decides something,
+ * and it names the commit it decided at. The merge check cannot tell whether
+ * that commit is the head of the pull request — the payload carries no
+ * commit — so it says which commit it read, and nothing more.
+ *
+ * A commit that does not look like a commit is not named at all: a sentence
+ * with a piece of a string in it says less than no sentence.
+ *
+ * @param commitSha the commit the state was reached at
+ * @returns the sentence, or `null` when the commit cannot be named
+ */
+export function checkedAtSentence(commitSha: string): string | null {
+  const trimmed = commitSha.trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(trimmed)) return null;
+  return `Checked at commit ${trimmed.slice(0, 7)}.`;
+}
+
+/**
  * The merge check does not hold the merge.
  *
  * It is said at the end of every sentence the merge check says when it does

@@ -105,6 +105,25 @@ const NETWORK_GLOBALS = new Set(['fetch', 'WebSocket']);
 const RUNS_CODE_GLOBALS = new Set(['eval', 'Function']);
 
 /**
+ * The members that load a built-in module of the runtime without an import.
+ *
+ * `process.getBuiltinModule` names a built-in of the runtime the app runs
+ * on, and `process.binding` and `process.dlopen` reach further into it. None
+ * of them is an import the walk can follow, so a file that reaches for them
+ * is refused.
+ */
+const BUILTIN_LOADERS = new Set(['getBuiltinModule', 'binding', 'dlopen']);
+
+/**
+ * The globals whose members are a way out of the walk.
+ *
+ * `globalThis`, `process` and `module` hold the ways the runtime offers to
+ * reach a module or the network. A name that is **computed** on one of them
+ * is a name the walk cannot read, so it is refused.
+ */
+const GLOBAL_OBJECTS = new Set(['globalThis', 'process', 'module']);
+
+/**
  * What a file loads, read by the compiler's own parser.
  *
  * The parser is asked for every way a module can be loaded and for every
@@ -186,6 +205,10 @@ function loadsOf(file: string): FileLoads {
     return ts.isTypeReferenceNode(parent) || ts.isTypeQueryNode(parent);
   };
 
+  /** Whether an expression is one of the globals that hold a way out. */
+  const isGlobalObject = (expression: ts.Expression): boolean =>
+    ts.isIdentifier(expression) && GLOBAL_OBJECTS.has(expression.text);
+
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier;
@@ -234,16 +257,40 @@ function loadsOf(file: string): FileLoads {
       // `new Function(...)` runs code that is written in a string.
       if (isNamed(calleeOf(node.expression), 'Function')) computed.push('an import');
     }
-    if (ts.isPropertyAccessExpression(node) && node.name.text === 'require') {
-      // A `require` on a namespace is read when it is called, and refused
-      // when it is only held: the walk cannot know what it would load.
-      if (!calledRequire.has(node)) computed.push('a require');
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === 'require') {
+        // A `require` on a namespace is read when it is called, and refused
+        // when it is only held: the walk cannot know what it would load.
+        if (!calledRequire.has(node)) computed.push('a require');
+      }
+      if (BUILTIN_LOADERS.has(node.name.text)) {
+        // A built-in of the runtime, loaded without an import.
+        computed.push('an import');
+      }
+      if (node.name.text === 'constructor') {
+        // The constructor of a function, reached without naming `Function`.
+        computed.push('an import');
+      }
     }
     if (ts.isElementAccessExpression(node)) {
       const named = nameOf(node.argumentExpression);
       if (named === 'require' && !calledRequire.has(node)) computed.push('a require');
       if (named !== null && NETWORK_GLOBALS.has(named)) fetches = true;
       if (named !== null && RUNS_CODE_GLOBALS.has(named)) computed.push('an import');
+      if (named !== null && BUILTIN_LOADERS.has(named)) computed.push('an import');
+      if (named === 'constructor') computed.push('an import');
+      if (named === null && isGlobalObject(node.expression)) {
+        // A name that is computed on a global that holds a way out: the walk
+        // cannot read it, and it may be any name at all.
+        computed.push('an import');
+      }
+    }
+    if (ts.isBindingElement(node) && node.propertyName !== undefined) {
+      // A name that is computed in a binding — `{ ['require']: r } = module`
+      // — is a name the walk cannot read.
+      if (!ts.isIdentifier(node.propertyName) && !ts.isStringLiteral(node.propertyName)) {
+        computed.push('a require');
+      }
     }
     if (ts.isIdentifier(node)) {
       if (NETWORK_GLOBALS.has(node.text)) {
@@ -275,8 +322,14 @@ function loadsOf(file: string): FileLoads {
  * The file a relative import names.
  *
  * The candidates are the file itself, the TypeScript file of the same name,
- * and the file of a directory. A name written with a `.js` extension names
- * the TypeScript file of the same name, which is what the compiler does.
+ * the file of JavaScript of the same name, and the file of a directory. A
+ * name written with a `.js` extension names the TypeScript file of the same
+ * name, which is what the compiler does.
+ *
+ * A declaration of types is read **after** the files that run: a `.d.ts`
+ * beside a `.js` names the same module, and the declaration is the one that
+ * cannot load anything — reading it would let the file that does load
+ * something go unseen.
  *
  * A candidate that is a **directory** is not a file: `existsSync` says yes
  * to a directory, and the walk would then read a directory as a file. Only
@@ -292,9 +345,14 @@ function resolveRelative(from: string, specifier: string): string | null {
     target,
     `${target}.ts`,
     `${target}.tsx`,
+    `${target}.js`,
+    `${target}.jsx`,
+    `${target}.mjs`,
+    `${target}.cjs`,
     `${target}.d.ts`,
     path.join(target, 'index.ts'),
     path.join(target, 'index.tsx'),
+    path.join(target, 'index.js'),
   ];
   if (target.endsWith('.js')) {
     candidates.unshift(`${target.slice(0, -'.js'.length)}.ts`);
@@ -381,7 +439,14 @@ describe('what the merge gate may import', () => {
   it('lets the merge check reach no package outside the platform but the one', () => {
     const { outside } = reachablePackages(entryOfModule('pranata-merge-check'));
 
-    expect(outside).toEqual(ALLOWED_OUTSIDE);
+    // The rule is that every package outside the platform is on the list, and
+    // not that the list is exactly what the chain reaches today: a chain
+    // that stops reaching one of them is a safe change, and a test that
+    // failed over it would teach people to edit the list instead.
+    for (const name of outside) {
+      expect(ALLOWED_OUTSIDE.has(name), `${name} may not be reached from the merge path`).toBe(true);
+    }
+    expect([...ALLOWED_OUTSIDE]).toEqual(['node:crypto']);
   });
 
   it('lets the merge check make no call to the network of its own', () => {
@@ -852,6 +917,81 @@ describe('the walk itself', () => {
     // type is not a thing at runtime.
     withFile('const holder = { require: 1 };\nlet maker: Function;\n', (file) => {
       expect(() => reachablePackages(file)).not.toThrow();
+    });
+  });
+
+  it('refuses a built-in that the runtime loads without an import', () => {
+    // `process.getBuiltinModule` names a module of the runtime, and no
+    // import of it is written anywhere.
+    for (const line of [
+      "const built = process.getBuiltinModule('node:https');\n",
+      "const built = process.binding('fs');\n",
+      "const built = process.dlopen(module, 'fs');\n",
+      "const built = process['getBuiltinModule']('node:https');\n",
+    ]) {
+      withFile(line, (file) => {
+        expect(() => reachablePackages(file)).toThrow('whose name is computed');
+      });
+    }
+  });
+
+  it('refuses a constructor that is reached without naming it', () => {
+    // `x.constructor` is the constructor of a function, and what it runs is
+    // written in a string.
+    withFile("const made = thing.constructor('return import(\\'@forge/llm\\')');\n", (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+    withFile("const made = thing['constructor']('return 1');\n", (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('refuses a name that is computed on a global that holds a way out', () => {
+    // The name may be any name at all, so the walk cannot read it.
+    for (const line of [
+      "const call = globalThis['fe' + 'tch'];\n",
+      "const built = process['getBuiltin' + 'Module'];\n",
+      "const load = module['re' + 'quire'];\n",
+    ]) {
+      withFile(line, (file) => {
+        expect(() => reachablePackages(file)).toThrow('whose name is computed');
+      });
+    }
+  });
+
+  it('refuses a name that is computed in a binding', () => {
+    // `{ ['require']: r } = module` takes a `require` out of the module
+    // without naming it.
+    withFile("const { ['require']: load } = module;\n", (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('reads the file that runs beside a declaration of types', () => {
+    // A `.d.ts` beside a `.js` names the same module, and the declaration is
+    // the one that cannot load anything.
+    withFiles(
+      {
+        'first.ts': 'import { thing } from "./second";\n',
+        'second.d.ts': 'export type Thing = string;\n',
+        'second.js': 'const client = require("@forge/sql");\n',
+      },
+      (first) => {
+        expect(reachablePackages(first).forge).toEqual(new Set(['@forge/sql']));
+      },
+    );
+  });
+
+  it('refuses a `require` that is used as a tag of a template', () => {
+    // What it loads is written in the template, and not in an import.
+    withFile('const client = require`@forge/sql`;\n', (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
+    });
+  });
+
+  it('refuses a `Function` that is called without `new`', () => {
+    withFile("const made = Function('return import(\\'@forge/llm\\')');\n", (file) => {
+      expect(() => reachablePackages(file)).toThrow('whose name is computed');
     });
   });
 });

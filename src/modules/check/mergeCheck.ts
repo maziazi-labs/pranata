@@ -27,6 +27,11 @@
  * - **The handler never throws.** Bitbucket treats an exception inside a
  *   check as a *failed* check, so a failure of this code would stop merges
  *   for the wrong reason. Every problem is a message, not an exception.
+ * - **The read has a deadline.** The platform measures a failed check at
+ *   24.7 seconds, and a check that runs out of time is a failed check. A
+ *   read that hangs is given up on, and a read that gave up is `unavailable`
+ *   — the gate holds nothing and says that it could not read what it
+ *   remembers.
  */
 
 import { decideMergeGate } from '../../core/mergeGate';
@@ -45,7 +50,23 @@ import {
   REASON_MERGE_PAYLOAD_UNREADABLE,
   REASON_MERGE_SENT_BACK,
   REASON_MERGE_STATE_UNREADABLE,
+  checkedAtSentence,
 } from './reasons';
+
+/**
+ * How long the gate waits for the store before it answers without it.
+ *
+ * The merge check answers on the merge path, and the platform measures a
+ * failed check at **24.7 seconds** and the whole work of a passing one under
+ * **20 seconds**. A read that hangs is therefore a read the gate must give
+ * up on: a check that runs out of time is a *failed* check, and a failed
+ * check stops a merge for the wrong reason.
+ *
+ * Ten seconds leaves room for the answer itself and for the platform's own
+ * margin, and it is far above what the store takes (about a second in the
+ * measurement of the recon).
+ */
+const READ_BUDGET_MS = 10_000;
 
 /**
  * What the merge check answers.
@@ -93,10 +114,13 @@ export async function mergeCheck(event: unknown): Promise<MergeCheckResult> {
       };
     }
 
-    const read = await readPrState(target.repoUuid, target.prId);
+    const read = await readStateWithDeadline(target.repoUuid, target.prId);
     const gateRead = toGateRead(read);
     const decision = decideMergeGate(gateRead);
-    return { success: !decision.blocks, message: messageOf(gateRead, decision) };
+    return {
+      success: !decision.blocks,
+      message: messageOf(gateRead, decision, commitShaOf(read)),
+    };
   } catch (error) {
     // The check fell over in a way it did not plan for. A failed check is a
     // merge that stops for the wrong reason, so the gate holds nothing and
@@ -107,6 +131,48 @@ export async function mergeCheck(event: unknown): Promise<MergeCheckResult> {
       message: `${REASON_MERGE_STATE_UNREADABLE} ${REASON_MERGE_NOT_BLOCKING}`,
     };
   }
+}
+
+/**
+ * The state of the pull request, read within a deadline.
+ *
+ * The gate reads one key and it must answer quickly: the platform measures a
+ * failed check at 24.7 seconds, and a check that runs out of time is a
+ * **failed** check — a merge that stops for the wrong reason. A read that
+ * hangs is therefore given up on, and a read that gave up is `unavailable`:
+ * the gate holds nothing and says that it could not read what it remembers.
+ *
+ * @param repoUuid the repository the pull request belongs to
+ * @param prId the number of the pull request
+ * @returns what the store answered, or `unavailable` when it did not answer in time
+ */
+async function readStateWithDeadline(repoUuid: string, prId: number): Promise<PrStateRead> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<PrStateRead>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ kind: 'unavailable', reason: 'the store did not answer in time' });
+    }, READ_BUDGET_MS);
+  });
+  try {
+    return await Promise.race([readPrState(repoUuid, prId), gaveUp]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * The commit the state was reached at, when the state names one.
+ *
+ * The payload of a merge check carries no commit, so the gate cannot tell
+ * whether the state belongs to the head of the pull request. It can say
+ * which commit the state was written at, and a person reading a merge check
+ * is about to merge this pull request.
+ *
+ * @param read what the store answered
+ * @returns the commit, or `null` when there was no state to name
+ */
+function commitShaOf(read: PrStateRead): string | null {
+  return read.kind === 'found' ? read.state.commitSha : null;
 }
 
 /**
@@ -213,11 +279,22 @@ function toGateRead(read: PrStateRead): MergeGateRead {
  * reading it has to be able to tell the difference between "the check found
  * nothing" and "the check could not tell".
  *
+ * A gate that answers about a state names the commit the state was reached
+ * at. The payload carries no commit, so the gate cannot say that the pull
+ * request was checked at its head; it says which commit it read, and the
+ * reader judges the difference.
+ *
  * @param read what the gate read
  * @param decision what the gate concluded
+ * @param commitSha the commit the state was reached at, when there is one
  * @returns the sentence the person reads
  */
-function messageOf(read: MergeGateRead, decision: MergeGateDecision): string {
+function messageOf(
+  read: MergeGateRead,
+  decision: MergeGateDecision,
+  commitSha: string | null,
+): string {
+  const checkedAt = commitSha === null ? null : checkedAtSentence(commitSha);
   if (decision.outcome === 'blocked') {
     // The count is the count of the things that are **shown**. A state that
     // holds a blank finding holds nothing a person could act on, and saying
@@ -225,14 +302,15 @@ function messageOf(read: MergeGateRead, decision: MergeGateDecision): string {
     // with no next step (R12).
     const lines = decision.failures.map((failure) => failure.trim()).filter((line) => line !== '');
     if (lines.length === 0) {
-      return REASON_MERGE_NO_FIX_NAMED;
+      return checkedAt === null ? REASON_MERGE_NO_FIX_NAMED : `${REASON_MERGE_NO_FIX_NAMED} ${checkedAt}`;
     }
     const count = lines.length;
     const things = count === 1 ? '1 thing to fix first' : `${count} things to fix first`;
-    return [`${REASON_MERGE_BLOCKED} — ${things}.`, ...lines].join('\n');
+    const header = `${REASON_MERGE_BLOCKED} — ${things}.`;
+    return [header, ...lines, ...(checkedAt === null ? [] : [checkedAt])].join('\n');
   }
   if (decision.outcome === 'cleared') {
-    return REASON_MERGE_CLEARED;
+    return checkedAt === null ? REASON_MERGE_CLEARED : `${REASON_MERGE_CLEARED} ${checkedAt}`;
   }
   return `${reasonOfUnknown(read)} ${REASON_MERGE_NOT_BLOCKING}`;
 }

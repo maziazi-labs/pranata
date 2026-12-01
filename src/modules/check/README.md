@@ -202,6 +202,17 @@ belongs to the pipeline and `pipeline.test.ts` holds it. The gate's own rule
 is the narrower one: it decides on the **status**, not on the list of
 findings beside it.
 
+> **A deviation from the issue text, for the owner to confirm.** The issue of
+> PR-11 lists *"missing test evidence or deterministic mixed-intent
+> heuristic"* as the failures that block a merge. The **mixed-intent
+> heuristic is advisory** here: every finding it produces is typed
+> `blocking: false` (`src/modules/check/mixedIntentHeuristic.ts`), so a
+> mixed-intent finding never reaches the status and never reaches the gate.
+> This was decided upstream in PR-10 and is not changed by the merge gate —
+> the gate is faithful to whatever status it reads — but it is a deviation
+> from the wording of the issue, and it is written down here rather than
+> presented as settled.
+
 **A check that could not answer never blocks.** A state that is missing,
 unreadable or out of reach is `unknown`: the gate says that it could not
 tell, and the merge goes through. It is not a clearance either — only
@@ -211,6 +222,20 @@ tell, and the merge goes through. It is not a clearance either — only
 as a *failed* check, so a failure of this code would stop merges for the
 wrong reason. Every problem is a message.
 
+**The read has a deadline.** The platform measures a failed check at **24.7
+seconds** and the whole work of a passing one under **20 seconds**, so a read
+that hangs is a check that runs out of time — and a check that runs out of
+time is a *failed* check, which stops a merge for the wrong reason. The read
+is therefore given **ten seconds**, and a read that gave up is `unavailable`:
+the gate holds nothing and says that it could not read what it remembers.
+
+**A gate that answers about a state names the commit of that state.** The
+state is written when the check decides something, and it names the commit it
+decided at. The payload of a merge check carries no commit, so the gate
+cannot say that the pull request was checked at its head — it says *which
+commit it read* (`Checked at commit 3f2a1b9.`), and the reader judges the
+difference. A commit that does not look like a commit is not named at all.
+
 **A hold outlives the failure that caused it, until the pipeline decides
 again.** The gate is faithful to the status it reads: while the state says
 `NEEDS_FIX`, the merge stops — even when the failure behind it has been
@@ -218,10 +243,16 @@ fixed. The pipeline writes a new state only when it decided something, and
 many runs decide nothing: a pull request whose title carries no ticket key, a
 burst of pushes that holds the model run back, a site with no model the check
 can reach — each of them writes nothing, so the state the pull request had is
-the state it keeps. A hold lifts only on a run that answers whole. This is
-written down rather than papered over: whether a hold may outlive its
-failure is the pipeline's rule, and the gate cannot settle it, because the
-merge-check payload is not known to carry the commit of the pull request.
+the state it keeps. A hold lifts only on a run that answers whole.
+
+This is written down rather than papered over, and it is **worse than it
+looks**: a run that answers only half — the deterministic checks pass and an
+advisory heuristic is unknown — writes nothing either, so a hold survives even
+the failure that caused it. The rule of the fix is the pipeline's, not the
+gate's: only a deterministic failure may hold a merge, and a run that could
+not answer may never lift a hold. It is tracked as **issue #53**, and the
+merge gate cannot settle it, because the merge-check payload is not known to
+carry the commit of the pull request.
 
 What the gate does **not** know is written down rather than guessed at: the
 head commit of the pull request is **not known to be in the payload** — what
@@ -230,7 +261,8 @@ repository uuid wrapped in braces, and the trigger — so the gate cannot tell
 whether the state it read was reached at the commit that is about to be
 merged. The check runs on every push, and the state it writes carries the
 commit it was decided at — but the gate does not compare the two, because it
-may not call the platform to learn the commit.
+may not call the platform to learn the commit. It names the commit it read
+instead, and leaves the comparison to the person reading it.
 
 A payload that names no pull request is refused **before a single key is
 read**: a repository that carries nothing but braces and spaces names no
@@ -376,6 +408,7 @@ And the sentences the **merge gate** says:
 | The check is holding the pull request | "Blocked by Pranata: Check is holding — 2 things to fix first." followed by the findings that hold it |
 | The check is holding the pull request and names nothing to fix | "Blocked by Pranata: Check is holding — it did not say what to fix." |
 | The check answered and found nothing to fix | "Cleared for review — Pranata's check found nothing to fix." |
+| The gate answers about a state | "Checked at commit 3f2a1b9." — the commit the state was reached at, and nothing more |
 | The payload names no pull request | "Couldn't check this one — the merge check could not tell which pull request it is about. Not blocking." |
 | Nothing is stored for the pull request | "Couldn't check this one — Pranata has not checked this pull request yet. Not blocking." |
 | The state could not be read | "Couldn't check this one — the app could not read what it remembers about this pull request. Not blocking." |
@@ -433,8 +466,8 @@ over in a way it did not plan for is said out loud in the log as well.
 | `onPullRequest.test.ts` | The guard stops the app's own event; the check runs; an event that is not a pull request event is left alone; an event that carries no number, or a number that is not the number of a pull request, is left alone; the sentences of a check that could not tell are said; a second run of the same change spends nothing; a burst of pushes holds the model back; a model that is not enabled writes nothing; a store that refuses a write does not make the handler throw, and the claim it took is released. |
 | `pipeline.test.ts` | The gate: a failed check holds, an answered check clears, a check that could not tell writes nothing, a pull request whose only finding is advisory is cleared and writes no findings, the state holds only the findings that hold the pull request, a ticket that is not there and a ticket that could not be read are named. The context: the decisions written down reach the model, the comments are cut at the creation of the pull request, and a read that failed is `unknown` and asks nothing. The files: a file the filter dropped is not named to the model, a pull request that only touches a lockfile has no changed file to check, the file the packer writes is the file the filter resolved, and a file the platform spells differently is not among the files a finding may be about. The history: a history that could not be read is said out loud, and the answer stands — and it is said out loud even when the audit already carries a degradation. The budget: the prompt fits the call. The writes: the state is written on a transition only, the index is written even when the pull request could not be read, and a store that refuses a write is reported and writes no state. The claim: a run that took it releases it, a run that fell over releases it too, a run that answered from the cache leaves the claim of another run alone, a cached answer that cannot be read is not an answer that is already there, the claim and the read of the cache use one clock, and a run that holds no claim asks the model nothing. |
 | `../../core/issueKey.test.ts` | The ticket is found in the title, in the branch and in the description, and a key inside a longer word is not a key. |
-| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a state that holds nothing a person could act on says so instead of counting nothing, the count is the count of the findings that are shown, a finding is shown without the spaces around it, a cleared pull request merges, the gate decides on the status and not on the findings beside it, a state that is missing, unreadable or out of reach does not block and says that it is not blocking, a state that does not hold the pull request says what it is, a payload that names no pull request — or no repository — does not block and reads no key, a payload that throws while it is read does not block, the log says what was thrown even when what was thrown is a string, a number, a symbol or an object that is not one, the handler never throws, not even when the store falls over in a way nobody planned for, the path reads one key and writes nothing, the repository is unwrapped once, a repository that arrived wrapped twice still reads the key of the pull request, a repository that arrived wrapped three times reads a key that names no pull request and does not block, the number of a pull request is read as a number, as digits, and as nothing at all when it is neither, and the sentences of a hold and of a clearance are asked directly, so that the arms the gate never reaches on its own are held. |
-| `imports.test.ts` | The merge path reaches the key-value store and nothing else. The chain is walked from the manifest, so a client, a reasoning layer or a database added anywhere behind the handler fails the test, and not only the handler's own imports. The source is read with the **compiler's own parser**, so a comment, a string and a regular expression are each what they are: a sentence about an import is not an import, a `fetch(` in a string is not a call, and a regular expression may hold anything without hiding what comes after it. The walk sees every way a module can be loaded — a plain import, a re-export, the `import =` form, a dynamic import, a `require` bare, on a namespace, in brackets or in a template, under parentheses, under an assertion or under a `satisfies` — and it **allowlists** the one package outside the platform, `node:crypto`, so a package nobody thought of fails the test. A module whose name is **computed** cannot be followed, so the walk refuses it rather than passes over it: a name that is a concatenation, a condition, a template that holds something in it, or nothing at all is refused, whatever it starts with; a `require` that is held rather than called is refused too, whether it is bare, on a namespace or in brackets; and a global that runs code — `eval`, `new Function` — is refused, because what it loads is written in a string. A network call is a network call however it is written — on the global, in brackets, in a template, or held in a variable — and the walk cannot rule out that it is called; the socket global of the runtime is read the same way. The `fetch(` the walk cannot see as an import is looked for in every file the handler reaches. The walk is held by tests of its own: a file that fetches, a file that mentions a call in a comment, in a block comment and in a string, a file that loads a module whose name is computed in five ways, a module loaded by `require` in seven forms, a module imported for its side effects alone, an import written without a space, an import that comes after a regular expression, after a division and after a template that holds a template, a file that imports another file, a file that imports itself, a file named by a directory, a file named by a declaration of types, a file named with a `.js` extension and a file that is not TypeScript at all, an import that names no file, a property that is named `require` and a name in a type, which are neither of them a thing the code holds, and the two ways a module of the manifest can be bound to nothing. |
+| `mergeCheck.test.ts` | The gate: a deterministic failure blocks the merge and names the things to fix, a state that holds nothing a person could act on says so instead of counting nothing, the count is the count of the findings that are shown, a finding is shown without the spaces around it, a cleared pull request merges, the gate decides on the status and not on the findings beside it, a state that is missing, unreadable or out of reach does not block and says that it is not blocking, a state that does not hold the pull request says what it is, a payload that names no pull request — or no repository — does not block and reads no key, a payload that throws while it is read does not block, the log says what was thrown even when what was thrown is a string, a number, a symbol or an object that is not one, the handler never throws, not even when the store falls over in a way nobody planned for, the path reads one key and writes nothing, the repository is unwrapped once, a repository that arrived wrapped twice still reads the key of the pull request, a repository that arrived wrapped three times reads a key that names no pull request and does not block, the number of a pull request is read as a number, as digits, and as nothing at all when it is neither, and the sentences of a hold and of a clearance are asked directly, so that the arms the gate never reaches on its own are held, a read of the store that never answers is given up on and does not block, and the commit the state was reached at is named — and is not named when it does not look like a commit. |
+| `imports.test.ts` | The merge path reaches the key-value store and nothing else. The chain is walked from the manifest, so a client, a reasoning layer or a database added anywhere behind the handler fails the test, and not only the handler's own imports. The source is read with the **compiler's own parser**, so a comment, a string and a regular expression are each what they are: a sentence about an import is not an import, a `fetch(` in a string is not a call, and a regular expression may hold anything without hiding what comes after it. The walk sees every way a module can be loaded — a plain import, a re-export, the `import =` form, a dynamic import, a `require` bare, on a namespace, in brackets or in a template, under parentheses, under an assertion or under a `satisfies` — and it **allowlists** the one package outside the platform, `node:crypto`, so a package nobody thought of fails the test — the test holds that every package the chain reaches is on the list, and not that the list is exactly what the chain reaches today, so that a chain that stops reaching one of them does not fail over a safe change. A module whose name is **computed** cannot be followed, so the walk refuses it rather than passes over it: a name that is a concatenation, a condition, a template that holds something in it, or nothing at all is refused, whatever it starts with; a `require` that is held rather than called is refused too, whether it is bare, on a namespace or in brackets; a global that runs code — `eval`, `new Function` — is refused, because what it loads is written in a string; a built-in that the runtime loads without an import — `process.getBuiltinModule`, `process.binding`, `process.dlopen` — is refused as well, and so is a constructor that is reached without naming it, a name that is computed on a global that holds a way out (`globalThis`, `process`, `module`), and a name that is computed in a binding. A network call is a network call however it is written — on the global, in brackets, in a template, or held in a variable — and the walk cannot rule out that it is called; the socket global of the runtime is read the same way. The `fetch(` the walk cannot see as an import is looked for in every file the handler reaches. The walk is held by tests of its own: a file that fetches, a file that mentions a call in a comment, in a block comment and in a string, a file that loads a module whose name is computed in five ways, a module loaded by `require` in seven forms, a module imported for its side effects alone, an import written without a space, an import that comes after a regular expression, after a division and after a template that holds a template, a file that imports another file, a file that imports itself, a file named by a directory, a file named by a declaration of types, a file named with a `.js` extension and a file that is not TypeScript at all, a file that runs beside a declaration of types — the declaration is read after the file that runs, so the file that can load something is never left unseen — an import that names no file, a property that is named `require` and a name in a type, which are neither of them a thing the code holds, and the two ways a module of the manifest can be bound to nothing. |
 | `../../core/mergeGate.test.ts` | The rules of the gate: one status holds a merge, one status clears it, and everything else is `unknown` — which holds nothing and is not a clearance. The status travels with the decision, so that a gate that blocked nothing may still name the state it found. A state that carries findings and a status that does not hold the pull request is read as it is, whichever status it carries. |
 
 The clients are stood in for in these tests and used for real in their own;

@@ -115,7 +115,7 @@ describe('the merge gate', () => {
     expect(decision.status).toBe('RETURNED_FOR_FIX');
   });
 
-  it('holds a merge on the status, not on the findings', () => {
+  it('decides on the status, not on the findings', () => {
     // The state carries the findings that hold the pull request. A state
     // that carries findings and a status that does not hold is read as it
     // is: the pipeline is the only thing that writes the status, and the
@@ -131,7 +131,7 @@ describe('the merge gate', () => {
     expect(decision.failures).toEqual([]);
   });
 
-  it('holds a merge on the status, not on the findings, whatever the status', () => {
+  it('decides on the status, not on the findings, whatever the status', () => {
     // A state that carries findings and a status that does not hold the pull
     // request is read as it is, whichever status it carries.
     for (const status of PULL_REQUEST_STATUSES) {
