@@ -51,3 +51,22 @@ The same answer with the arguments as the JSON string every model API sends.
 
 An answer in prose: no tool call at all. A model that did not fill the tool
 has not answered, and the client says so.
+
+## `chat-response-wrong-tool.json`
+
+An answer that calls `submit_bug_ranking` instead of `submit_pr_audit`. The
+tool was forced, so this is what the client does when the model fills the
+wrong one: the answer is not the answer that was asked for.
+
+## `chat-response-truncated.json`
+
+An answer that ran out of room: `finish_reason` is `length` and the arguments
+are half a JSON object. The cut-off answer is not read as a shape that cannot
+be read — it is reported as an answer that was cut off, so the reason a person
+reads says what actually happened.
+
+**The `finish_reason` vocabulary is not a measured one.** The one live value on
+record (`docs/09-RECON-BASELINE.md` §3b row 4) is `end_turn`; the values used
+here — `tool_calls`, `stop`, `length` — are the ones the platform's types
+allow and the ones the model APIs use. A live tool-calling call is still owed,
+and it is the call that settles the vocabulary.

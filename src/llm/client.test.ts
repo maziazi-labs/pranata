@@ -3,10 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actionScope, auditCacheKey } from '../data/kvsStore';
 import type { WriteScope } from '../data/kvsStore';
+import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
 import { AUDIT_TOOL } from './schemas';
 import { buildAuditPrompt } from './prompts';
-import { auditDiff, selectModel } from './client';
+import type { BuiltPrompt } from './prompts';
+import { auditDiff, classifyLlmError, selectModel } from './client';
 import type { ModelCatalogue } from './client';
+import {
+  REASON_AI_NOT_ENABLED,
+  REASON_CUT_OFF,
+  REASON_MODEL_BUSY,
+  REASON_NO_CHANGED_FILES,
+  REASON_OUT_OF_CREDITS,
+  REASON_UNREADABLE_SHAPE,
+} from './reasons';
 
 /**
  * The stand-ins for the platform.
@@ -27,7 +37,6 @@ const fake = vi.hoisted(() => {
   const setCalls: { key: string; value: unknown; options: unknown }[] = [];
   const store = new Map<string, unknown>();
   const switches = {
-    chatFails: false,
     listFails: false,
     getFails: false,
     setFails: false,
@@ -40,6 +49,8 @@ const fake = vi.hoisted(() => {
     switches,
     /** The answer the next `chat()` gives. */
     response: null as unknown,
+    /** What the next `chat()` throws, when it throws. */
+    chatError: null as unknown,
     /** The models the next `list()` reports. */
     models: [] as unknown[],
   };
@@ -48,8 +59,8 @@ const fake = vi.hoisted(() => {
 vi.mock('@forge/llm', () => ({
   chat: async (prompt: unknown) => {
     fake.chatCalls.push(prompt);
-    if (fake.switches.chatFails) {
-      throw new Error('the model could not be reached');
+    if (fake.chatError !== null) {
+      throw fake.chatError;
     }
     return fake.response;
   },
@@ -95,6 +106,13 @@ const CONTEXT_DIGEST = 'b'.repeat(64);
 
 const CHANGED_FILES = ['src/export/report.ts', 'src/export/timezone.ts'];
 
+/** What the store holds under the audit key. */
+interface StoredAudit {
+  audit: { coveredCriteria: unknown[] };
+  droppedPaths: string[];
+  droppedFindings: number;
+}
+
 /**
  * The scope a write of the cache is made under.
  *
@@ -106,7 +124,7 @@ function scope(): WriteScope {
 }
 
 /** The prompt the Check pipeline would build for the demo ticket. */
-function prompt() {
+function prompt(): BuiltPrompt {
   return buildAuditPrompt({
     issueKey: 'PROJ-114',
     acceptanceCriteria: [
@@ -135,7 +153,60 @@ function request() {
   };
 }
 
-/** The models the platform reports: one active per class, one deprecated. */
+/**
+ * A prompt whose request costs exactly the number of tokens asked for.
+ *
+ * The tool schema and the system message are fixed, so the size of the
+ * context is what is moved to reach the number.
+ *
+ * @param total the tokens the whole request may cost
+ * @returns the prompt
+ */
+function promptOfSize(total: number): BuiltPrompt {
+  const base = buildAuditPrompt({
+    issueKey: 'PROJ-114',
+    acceptanceCriteria: [
+      "The export respects the user's timezone.",
+      'Currency conversion stays in the service layer.',
+      'The export writes one file per invoice.',
+    ],
+    writtenRules: [],
+    changedFiles: CHANGED_FILES,
+    packedDiff: '',
+    packedNote: null,
+  });
+  const wanted =
+    total - estimateTokens(JSON.stringify(AUDIT_TOOL)) - estimateTokens(base.system);
+  let padding = 0;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [
+        "The export respects the user's timezone.",
+        'Currency conversion stays in the service layer.',
+        'The export writes one file per invoice.',
+      ],
+      writtenRules: [],
+      changedFiles: CHANGED_FILES,
+      packedDiff: 'x'.repeat(padding),
+      packedNote: null,
+    });
+    const tokens = estimateTokens(built.user);
+    if (tokens === wanted) {
+      return built;
+    }
+    padding = Math.max(0, padding + (wanted - tokens) * CHAR_PER_TOKEN);
+  }
+  throw new Error('the prompt of the wanted size could not be built');
+}
+
+/**
+ * The models the platform reports: two active per class, one deprecated.
+ *
+ * The two active models of a class cost different amounts, so the choice
+ * between them is a rule of the app and not an accident of the order the
+ * platform happens to list them in.
+ */
 function catalogue(): ModelCatalogue {
   return {
     ok: true,
@@ -144,13 +215,25 @@ function catalogue(): ModelCatalogue {
         model: 'claude-haiku-4-5-20251001',
         status: 'active',
         class: 'haiku',
-        pricing: { inputCreditsPerMillionTokens: 1, outputCreditsPerMillionTokens: 5 },
+        pricing: { inputCreditsPerMillionTokens: 10, outputCreditsPerMillionTokens: 5 },
+      },
+      {
+        model: 'claude-haiku-5-5-20251101',
+        status: 'active',
+        class: 'haiku',
+        pricing: { inputCreditsPerMillionTokens: 5, outputCreditsPerMillionTokens: 5 },
       },
       {
         model: 'claude-sonnet-4-5-20251001',
         status: 'active',
         class: 'sonnet',
-        pricing: { inputCreditsPerMillionTokens: 3, outputCreditsPerMillionTokens: 15 },
+        pricing: { inputCreditsPerMillionTokens: 20, outputCreditsPerMillionTokens: 15 },
+      },
+      {
+        model: 'claude-sonnet-5-5-20251101',
+        status: 'active',
+        class: 'sonnet',
+        pricing: { inputCreditsPerMillionTokens: 30, outputCreditsPerMillionTokens: 15 },
       },
       {
         model: 'claude-haiku-3-5-20241001',
@@ -166,10 +249,10 @@ beforeEach(() => {
   fake.chatCalls.length = 0;
   fake.setCalls.length = 0;
   fake.store.clear();
-  fake.switches.chatFails = false;
   fake.switches.listFails = false;
   fake.switches.getFails = false;
   fake.switches.setFails = false;
+  fake.chatError = null;
   fake.response = readFixture('chat-response.json');
   fake.models = catalogue().models;
 });
@@ -186,12 +269,24 @@ describe('the reasoning layer', () => {
       'The export writes one file per invoice.',
     );
     expect(outcome.value.uncoveredCriteria).toHaveLength(2);
-    expect(outcome.model).toBe('claude-haiku-4-5-20251001');
+    expect(outcome.model).toBe('claude-haiku-5-5-20251101');
     expect(outcome.fromCache).toBe(false);
     expect(outcome.cached).toBe(true);
 
     expect(fake.setCalls).toHaveLength(1);
     expect(fake.setCalls[0]?.key).toBe(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST));
+  });
+
+  it('stores the counts of what the grounding gate took out, beside the answer', async () => {
+    fake.response = readFixture('chat-response-hallucinated.json');
+
+    await auditDiff(request());
+
+    expect(fake.setCalls).toHaveLength(1);
+    const stored = (fake.setCalls[0]?.value as { value: StoredAudit }).value;
+    expect(stored.droppedPaths).toContain('src/export/legacy/old-report.ts');
+    expect(stored.droppedFindings).toBe(1);
+    expect(stored.audit.coveredCriteria).toHaveLength(1);
   });
 
   it('asks the model to fill the tool, and never sends temperature or top_p', async () => {
@@ -207,7 +302,7 @@ describe('the reasoning layer', () => {
       messages: { role: string; content: string }[];
     };
 
-    expect(sent.model).toBe('claude-haiku-4-5-20251001');
+    expect(sent.model).toBe('claude-haiku-5-5-20251101');
     expect(sent.tools.map((tool) => tool.function.name)).toEqual([AUDIT_TOOL.function.name]);
     expect(sent.tool_choice).toEqual({
       type: 'function',
@@ -218,9 +313,21 @@ describe('the reasoning layer', () => {
     expect(sent.messages.map((message) => message.role)).toEqual(['system', 'user']);
   });
 
+  it('asks the model for the stronger class when the job needs it', async () => {
+    const outcome = await auditDiff({ ...request(), tier: 'sonnet' });
+
+    expect(outcome.kind).toBe('answered');
+    if (outcome.kind !== 'answered') return;
+    expect(outcome.model).toBe('claude-sonnet-4-5-20251001');
+  });
+
   it('answers from the cache without asking the model at all', async () => {
     fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
-      value: readFixture('audit-answer.json'),
+      value: {
+        audit: readFixture('audit-answer.json'),
+        droppedPaths: [],
+        droppedFindings: 0,
+      },
       writtenAt: Date.now(),
     });
 
@@ -230,7 +337,23 @@ describe('the reasoning layer', () => {
     if (outcome.kind !== 'answered') return;
     expect(outcome.fromCache).toBe(true);
     expect(outcome.model).toBeNull();
+    expect(outcome.grounding?.droppedFindings).toBe(0);
     expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('asks the model again when the cached answer is of a shape it cannot read', async () => {
+    fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: { audit: { coveredCriteria: [] }, droppedPaths: [], droppedFindings: 0 },
+      writtenAt: Date.now(),
+    });
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('answered');
+    if (outcome.kind !== 'answered') return;
+    expect(outcome.fromCache).toBe(false);
+    expect(fake.chatCalls).toHaveLength(1);
+    expect(fake.setCalls).toHaveLength(1);
   });
 
   it('drops a file the diff did not change, and the finding that had nothing else left', async () => {
@@ -250,7 +373,7 @@ describe('the reasoning layer', () => {
   });
 
   it('says it could not check this one when the model cannot be reached', async () => {
-    fake.switches.chatFails = true;
+    fake.chatError = new Error('the model could not be reached');
 
     const outcome = await auditDiff(request());
 
@@ -258,6 +381,38 @@ describe('the reasoning layer', () => {
     if (outcome.kind !== 'unknown') return;
     expect(outcome.reason).toContain("Couldn't check this one");
     expect(fake.setCalls).toHaveLength(0);
+  });
+
+  it('says the AI is not enabled when that is what the platform said', async () => {
+    fake.chatError = { status: 400, code: 'FORGE_API_ERROR', message: 'the llm module is not enabled for this app' };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_AI_NOT_ENABLED);
+    expect(outcome.detail?.status).toBe(400);
+  });
+
+  it('says the model ran out of credits when that is what the platform said', async () => {
+    fake.chatError = { status: 402, code: 'QUOTA_EXCEEDED', traceId: 'trace-1', message: 'quota exceeded' };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_OUT_OF_CREDITS);
+    expect(outcome.detail?.traceId).toBe('trace-1');
+  });
+
+  it('says the model is busy when that is what the platform said', async () => {
+    fake.chatError = { status: 429, message: 'too many requests' };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_MODEL_BUSY);
   });
 
   it('says it could not check this one when the model answers in a shape it cannot read', async () => {
@@ -277,6 +432,30 @@ describe('the reasoning layer', () => {
     const outcome = await auditDiff(request());
 
     expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_UNREADABLE_SHAPE);
+    expect(fake.setCalls).toHaveLength(0);
+  });
+
+  it('says it could not check this one when the model called another tool', async () => {
+    fake.response = readFixture('chat-response-wrong-tool.json');
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_UNREADABLE_SHAPE);
+    expect(fake.setCalls).toHaveLength(0);
+  });
+
+  it('says the answer was cut off when the model ran out of room', async () => {
+    fake.response = readFixture('chat-response-truncated.json');
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_CUT_OFF);
     expect(fake.setCalls).toHaveLength(0);
   });
 
@@ -309,6 +488,22 @@ describe('the reasoning layer', () => {
     expect(fake.chatCalls).toHaveLength(0);
   });
 
+  it('sends a request that costs exactly the budget of one call', async () => {
+    const outcome = await auditDiff({ ...request(), prompt: promptOfSize(DEFAULT_TOKEN_BUDGET) });
+
+    expect(outcome.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
+  });
+
+  it('never sends a request that costs one token over the budget of one call', async () => {
+    const outcome = await auditDiff({ ...request(), prompt: promptOfSize(DEFAULT_TOKEN_BUDGET + 1) });
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toContain('did not fit the model budget');
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
   it('answers a tool call whose arguments arrived as a JSON string', async () => {
     fake.response = readFixture('chat-response-string-arguments.json');
 
@@ -329,11 +524,21 @@ describe('the reasoning layer', () => {
     expect(outcome.cached).toBe(false);
     expect(outcome.value.coveredCriteria).toHaveLength(1);
   });
+
+  it('does not spend a call when the pull request changed no files', async () => {
+    const outcome = await auditDiff({ ...request(), changedFiles: [] });
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_NO_CHANGED_FILES);
+    expect(fake.chatCalls).toHaveLength(0);
+    expect(fake.setCalls).toHaveLength(0);
+  });
 });
 
 describe('the model of a class', () => {
-  it('is the active model of the class, never a deprecated one', () => {
-    expect(selectModel(catalogue(), 'haiku')).toBe('claude-haiku-4-5-20251001');
+  it('is the cheapest active model of the class, never a deprecated one', () => {
+    expect(selectModel(catalogue(), 'haiku')).toBe('claude-haiku-5-5-20251101');
     expect(selectModel(catalogue(), 'sonnet')).toBe('claude-sonnet-4-5-20251001');
   });
 
@@ -344,5 +549,26 @@ describe('the model of a class', () => {
 
   it('is nothing when the site has no active model of the class', () => {
     expect(selectModel({ ok: true, models: [] }, 'haiku')).toBeUndefined();
+  });
+});
+
+describe('the failure of a call', () => {
+  it('is read out of what the platform threw', () => {
+    const failure = classifyLlmError({
+      status: 429,
+      code: 'RATE_LIMITED',
+      traceId: 'trace-2',
+      message: 'too many requests',
+    });
+
+    expect(failure.reason).toBe(REASON_MODEL_BUSY);
+    expect(failure.detail).toEqual({ status: 429, code: 'RATE_LIMITED', traceId: 'trace-2' });
+  });
+
+  it('is the plain sentence when the platform said nothing else', () => {
+    const failure = classifyLlmError(new Error('socket hang up'));
+
+    expect(failure.reason).toContain("Couldn't check this one");
+    expect(failure.detail).toEqual({});
   });
 });

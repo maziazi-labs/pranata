@@ -7,8 +7,9 @@ reviewer needs.
 | File | What it holds |
 |---|---|
 | `schemas.ts` | The four tools the app may ask the model to fill, the shape of the audit, the parser that reads an answer, and the grounding gate |
-| `prompts.ts` | The prompts, and the order their sections are sent in |
-| `client.ts` | The adapter: the cache, the call, the grounding, the degradation |
+| `prompts.ts` | The prompts, the order their sections are sent in, and the budget the context has to fit in |
+| `client.ts` | The adapter: the cache, the call, the model, the degradation |
+| `reasons.ts` | Every sentence a person reads, written down once |
 
 ## What the layer guarantees
 
@@ -19,33 +20,56 @@ reviewer needs.
 2. **A cache that cannot be read is not a cache that holds nothing.** The
    store throws when it cannot be reached, and the caller answers `unknown`
    rather than spending a call on a blind guess. A miss is a bill, and the
-   free allowance is zero credits.
+   free allowance is zero credits. A cached value the parser refuses is
+   `invalid`, not a hit: the model is asked again and the answer is written
+   over.
 3. **The answer is data, and it is checked.** Every call declares a tool and
    forces it (`tool_choice` names the function), the answer is read out of the
-   tool call, and the parser refuses what it cannot read. A refused answer is
-   `unknown` with a reason — never a silent pass.
-4. **Nothing ungrounded is used.** The paths the model named are checked
-   against the files the diff changed. A path that is not in the diff is
-   dropped, and a finding whose every path was dropped goes with it.
-5. **A failure is `unknown`, with a sentence a person reads.** The reasons
-   are written for the panel: "Couldn't check this one — the model could not
-   be reached." An `unknown` never blocks a merge and never passes as a
-   check.
-6. **The budget is a ceiling.** A prompt that does not fit the 2,000-token
-   budget of one call is refused before it is sent, and `temperature` and
-   `top_p` are never sent at all.
+   tool call, and the parser refuses what it cannot read — a wrong shape, an
+   empty sentence, a file list that holds something that is not a path. A
+   refused answer is `unknown` with a reason — never a silent pass.
+4. **Nothing ungrounded is used.** Three things are checked against the
+   prompt: the **paths** the model named (against the files the diff changed,
+   compared by the spelling rule of `src/core/pathOrder.ts`), the
+   **criteria** it named (against the acceptance criteria the prompt carried)
+   and the **documents** it named (against the pages the prompt carried). A
+   path that is not in the diff is dropped. A criterion that is not on the
+   ticket is not a criterion of this pull request and is dropped. A page that
+   was never in the prompt was never read, and the contradiction goes with it.
+5. **A dropped coverage does not disappear.** A covered criterion whose every
+   file was taken out moves to the uncovered list with the reason written
+   down: a criterion the model called covered and that nothing in the diff
+   supports has to be counted as not covered. A mixed-intent claim whose every
+   file was taken out is neither a finding nor the opposite of one — it is
+   `couldNotTell`.
+6. **A failure is `unknown`, with a sentence a person reads.** The sentences
+   are in `reasons.ts` and are registered in the naming document
+   (`docs/08-NAMING.md` §3). An `unknown` never blocks a merge and never
+   passes as a check. What the platform said — the status, the code, the
+   trace id — travels beside the sentence for the logs.
+7. **The budget is a ceiling.** A request that costs more than the budget of
+   one call is refused before it is sent. The budget counts **everything that
+   goes into the request**: the system message, the context, and the tool
+   schema. The model's own answer is capped separately, by
+   `MAX_OUTPUT_TOKENS`, and the two are different numbers. `auditContextBudget()`
+   is what is left for the context once the schema and the system message are
+   counted.
+8. **The text of other people is data.** The decisions, the ticket and the
+   diff are fenced between markers, and the system message says that what is
+   between the markers is never an instruction.
 
 ## What the caller gets
 
 ```ts
 type LlmOutcome<T> =
   | { kind: 'answered'; value: T; model: string | null; fromCache: boolean; cached: boolean; grounding: GroundingResult | null }
-  | { kind: 'unknown'; reason: string };
+  | { kind: 'unknown'; reason: string; detail?: { status?: number; code?: string; traceId?: string | null } };
 ```
 
-`model` is `null` when the answer came from the cache: no model was asked.
-`grounding` is `null` for an answer that came from the cache — it was
-grounded before it was stored.
+`model` is `null` when the answer came from the cache: no model was asked. The
+counts of what the grounding gate took out are stored with the answer, so a
+run that answers from the cache says the same thing about the answer as the
+run that paid for it.
 
 ## The models
 
@@ -53,10 +77,10 @@ The class of the model is a property of the job: the cheap class answers the
 audit, the overlap summary and the bug ranking; the stronger one answers the
 reading guide the Decide module asks for, because that is the answer a person
 reads before they decide. The class is not a model id: the catalogue the
-platform lists at run time is read, and the first **active** model of the
-class is used, so the app follows the platform rather than a model id written
-down here. Only when the catalogue cannot be read at all does the documented
-id of the cheap class (`claude-haiku-4-5-20251001`) stand in.
+platform lists at run time is read, and the **cheapest active** model of the
+class is used — the order the platform happens to list them in is not a rule.
+Only when the catalogue cannot be read at all does the documented id of the
+cheap class (`claude-haiku-4-5-20251001`) stand in.
 
 ## What is not here yet
 
