@@ -11,6 +11,11 @@ reviewer needs.
 | `client.ts` | The adapter: the cache, the call, the model, the degradation |
 | `reasons.ts` | Every sentence a person reads, written down once |
 
+Every sentence the product says is in `reasons.ts` and registered in the
+naming document (`docs/08-NAMING.md` §3). A refusal is not composed at the
+call site: the panel gets one of those sentences, and the cause travels
+beside it as a code.
+
 ## What the layer guarantees
 
 1. **The cache is asked before anything is spent.** The answer is stored under
@@ -27,7 +32,9 @@ reviewer needs.
    forces it (`tool_choice` names the function), the answer is read out of the
    tool call, and the parser refuses what it cannot read — a wrong shape, an
    empty sentence, a file list that holds something that is not a path. A
-   refused answer is `unknown` with a reason — never a silent pass.
+   refused answer is `unknown` with a reason — never a silent pass. The
+   refusal carries a code, so the cause is in the logs without being a
+   sentence of its own.
 4. **Nothing ungrounded is used.** Three things are checked against the
    prompt: the **paths** the model named (against the files the diff changed,
    compared by the spelling rule of `src/core/pathOrder.ts`), the
@@ -39,31 +46,41 @@ reviewer needs.
 5. **A dropped coverage does not disappear.** A covered criterion whose every
    file was taken out moves to the uncovered list with the reason written
    down: a criterion the model called covered and that nothing in the diff
-   supports has to be counted as not covered. A mixed-intent claim whose every
-   file was taken out is neither a finding nor the opposite of one — it is
-   `couldNotTell`.
+   supports has to be counted as not covered. A criterion of the ticket the
+   model did not mention at all is put in the uncovered list too, with a
+   reason of its own. A criterion that is in both lists is one criterion.
+   A mixed-intent claim whose every file was taken out is neither a finding
+   nor the opposite of one — it is `couldNotTell`, and it stays that way
+   through the cache.
 6. **A failure is `unknown`, with a sentence a person reads.** The sentences
    are in `reasons.ts` and are registered in the naming document
    (`docs/08-NAMING.md` §3). An `unknown` never blocks a merge and never
    passes as a check. What the platform said — the status, the code, the
-   trace id — travels beside the sentence for the logs.
+   trace id — travels beside the sentence for the logs, and the failure has a
+   machine code of its own (`LLM_FAILURE_CODES`).
 7. **The budget is a ceiling.** A request that costs more than the budget of
    one call is refused before it is sent. The budget counts **everything that
    goes into the request**: the system message, the context, and the tool
    schema. The model's own answer is capped separately, by
-   `MAX_OUTPUT_TOKENS`, and the two are different numbers. `auditContextBudget()`
-   is what is left for the context once the schema and the system message are
-   counted.
+   `MAX_OUTPUT_TOKENS`, and the two are different numbers.
+   `auditUserMessageBudget()` is what is left for the whole user message once
+   the schema and the system message are counted, and `auditDiffBudget()`
+   takes what the other sections cost and answers what is left for the diff.
 8. **The text of other people is data.** The decisions, the ticket and the
    diff are fenced between markers, and the system message says that what is
-   between the markers is never an instruction.
+   between the markers is never an instruction. A closing marker inside the
+   text is broken up, so the text cannot end the fence early.
+9. **A cut-off answer is paid for once.** The answer is cut off by the cap on
+   the answer, and the same diff is asked about again on the next event, so
+   the cut-off answer is stored as a marker under the audit key: the next run
+   says "it was cut off" without paying for the same cut-off answer again.
 
 ## What the caller gets
 
 ```ts
 type LlmOutcome<T> =
   | { kind: 'answered'; value: T; model: string | null; fromCache: boolean; cached: boolean; grounding: GroundingResult | null }
-  | { kind: 'unknown'; reason: string; detail?: { status?: number; code?: string; traceId?: string | null } };
+  | { kind: 'unknown'; reason: string; code: LlmFailureCode; detail?: { status?: number; platformCode?: string; traceId?: string | null } };
 ```
 
 `model` is `null` when the answer came from the cache: no model was asked. The

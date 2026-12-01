@@ -1,5 +1,11 @@
 import { normalizePath } from '../core/pathOrder';
-import { REASON_COVERAGE_UNCONFIRMED, REASON_MIXED_INTENT_UNTOLD } from './reasons';
+import {
+  REASON_COVERAGE_UNCONFIRMED,
+  REASON_COVERAGE_WITHOUT_FILES,
+  REASON_CRITERION_NOT_ANSWERED,
+  REASON_MIXED_INTENT_UNTOLD,
+  REASON_MIXED_INTENT_WITHOUT_FILES,
+} from './reasons';
 
 /**
  * The four tools the app may ask the model to fill.
@@ -342,10 +348,15 @@ export interface PrAudit {
  * What a parser answered.
  *
  * The answer carries either the value it accepted or the reason it refused
- * it — never a half-read value. A refusal is a sentence a person can read,
- * because it ends up in a panel.
+ * it — never a half-read value. A refusal carries a **code** and a detail:
+ * the code is what the caller branches on and what ends up in the logs, and
+ * the detail says what was wrong in words. Neither of them reaches the panel
+ * on its own — the panel gets one of the sentences of `reasons.ts`, so that
+ * every sentence the product says is written down in one place.
  */
-export type ParseResult<T> = { ok: true; value: T } | { ok: false; reason: string };
+export type ParseResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; code: string; detail: string };
 
 /**
  * Reads the audit the model submitted.
@@ -360,7 +371,7 @@ export type ParseResult<T> = { ok: true; value: T } | { ok: false; reason: strin
  */
 export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
   if (!isRecord(value)) {
-    return { ok: false, reason: 'the model did not submit an audit at all.' };
+    return { ok: false, code: 'not_an_audit', detail: 'the model did not submit an audit at all' };
   }
 
   const covered = readArray(value['coveredCriteria'], 'coveredCriteria');
@@ -376,7 +387,11 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
     const evidence = readText(entry['evidence']);
     const files = readTextArray(entry['files'], { optional: true });
     if (criterion === null || evidence === null || files === null) {
-      return { ok: false, reason: 'the model submitted a covered criterion this version cannot read.' };
+      return {
+        ok: false,
+        code: 'covered_criterion_unreadable',
+        detail: 'a covered criterion could not be read',
+      };
     }
     coveredCriteria.push({ criterion, evidence, files });
   }
@@ -386,20 +401,49 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
     const criterion = readText(entry['criterion']);
     const reason = readText(entry['reason']);
     if (criterion === null || reason === null) {
-      return { ok: false, reason: 'the model submitted an uncovered criterion this version cannot read.' };
+      return {
+        ok: false,
+        code: 'uncovered_criterion_unreadable',
+        detail: 'an uncovered criterion could not be read',
+      };
     }
     uncoveredCriteria.push({ criterion, reason });
   }
 
   const mixedIntentValue = value['mixedIntent'];
   if (!isRecord(mixedIntentValue)) {
-    return { ok: false, reason: 'the model did not answer whether the diff mixes intents.' };
+    return {
+      ok: false,
+      code: 'mixed_intent_unreadable',
+      detail: 'the model did not answer whether the diff mixes intents',
+    };
   }
   const mixed = mixedIntentValue['mixed'];
   const mixedReason = readText(mixedIntentValue['reason']);
   const mixedFiles = readTextArray(mixedIntentValue['files'], { optional: true });
+  const couldNotTell = mixedIntentValue['couldNotTell'];
   if (typeof mixed !== 'boolean' || mixedReason === null || mixedFiles === null) {
-    return { ok: false, reason: 'the model answered about the intent of the diff in a way this version cannot read.' };
+    return {
+      ok: false,
+      code: 'mixed_intent_unreadable',
+      detail: 'the answer about the intent of the diff could not be read',
+    };
+  }
+  if (couldNotTell !== undefined && typeof couldNotTell !== 'boolean') {
+    return {
+      ok: false,
+      code: 'mixed_intent_unreadable',
+      detail: 'the answer about the intent of the diff could not be read',
+    };
+  }
+  if (mixed === true && couldNotTell === true) {
+    // The model cannot both mix intents and not be able to tell; an answer
+    // that says both is an answer that cannot be read.
+    return {
+      ok: false,
+      code: 'mixed_intent_contradiction',
+      detail: 'the answer said the diff mixes intents and that it could not be told',
+    };
   }
 
   const readContradictions: Contradiction[] = [];
@@ -409,14 +453,22 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
     const reason = readText(entry['reason']);
     const files = readTextArray(entry['files'], { optional: true });
     if (document === null || rule === null || reason === null || files === null) {
-      return { ok: false, reason: 'the model submitted a contradiction this version cannot read.' };
+      return {
+        ok: false,
+        code: 'contradiction_unreadable',
+        detail: 'a contradiction could not be read',
+      };
     }
     readContradictions.push({ document, rule, reason, files });
   }
 
   const summary = readText(value['summary']);
   if (summary === null) {
-    return { ok: false, reason: 'the model did not summarise what the diff is about.' };
+    return {
+      ok: false,
+      code: 'summary_missing',
+      detail: 'the model did not summarise what the diff is about',
+    };
   }
 
   return {
@@ -424,7 +476,12 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
     value: {
       coveredCriteria,
       uncoveredCriteria,
-      mixedIntent: { mixed, couldNotTell: false, reason: mixedReason, files: mixedFiles },
+      mixedIntent: {
+        mixed,
+        couldNotTell: couldNotTell === true,
+        reason: mixedReason,
+        files: mixedFiles,
+      },
       contradictions: readContradictions,
       summary,
     },
@@ -435,15 +492,21 @@ export function parsePrAudit(value: unknown): ParseResult<PrAudit> {
  * What the grounding gate did to an answer.
  *
  * The dropped paths are counted so that a caller can say how much of the
- * answer was not about the files the diff changed.
+ * answer was not about the files the diff changed, and the findings are
+ * counted apart from the ones that were moved: a finding that was removed is
+ * gone, and a finding that was moved to another list is still there.
  */
 export interface GroundingResult {
   /** The audit, with the paths that were not in the diff taken out. */
   audit: PrAudit;
   /** The paths that were dropped because the diff did not change them. */
   droppedPaths: string[];
-  /** The findings that were dropped because every path in them was dropped. */
+  /** The findings that were removed because nothing in them was grounded. */
   droppedFindings: number;
+  /** The covered criteria that were moved to the uncovered list. */
+  movedCoverage: number;
+  /** Whether a mixed-intent claim lost the file it was about. */
+  lostMixedClaim: boolean;
 }
 
 /**
@@ -467,15 +530,26 @@ export interface GroundingContext {
  * The counts of what the grounding gate took out are stored with it, so that
  * a run that answers from the cache can say the same thing about the answer
  * as the run that paid for it.
+ *
+ * A cut-off answer is stored too, as a marker of its own: the answer is the
+ * same every time the same diff is asked about, so paying for it again on
+ * every event buys the same cut-off answer again.
  */
-export interface CachedAudit {
-  /** The grounded audit. */
-  audit: PrAudit;
-  /** The paths that were dropped because the diff did not change them. */
-  droppedPaths: string[];
-  /** The findings that were dropped because every path in them was dropped. */
-  droppedFindings: number;
-}
+export type CachedAudit =
+  | {
+      kind: 'answered';
+      /** The grounded audit. */
+      audit: PrAudit;
+      /** The paths that were dropped because the diff did not change them. */
+      droppedPaths: string[];
+      /** The findings that were removed because nothing in them was grounded. */
+      droppedFindings: number;
+      /** The covered criteria that were moved to the uncovered list. */
+      movedCoverage: number;
+      /** Whether a mixed-intent claim lost the file it was about. */
+      lostMixedClaim: boolean;
+    }
+  | { kind: 'cutOff' };
 
 /**
  * Reads an audit that was stored in the cache.
@@ -491,18 +565,50 @@ export interface CachedAudit {
  */
 export function parseCachedAudit(value: unknown): ParseResult<CachedAudit> {
   if (!isRecord(value)) {
-    return { ok: false, reason: 'the cached answer is not an audit this version can read.' };
+    return {
+      ok: false,
+      code: 'cached_answer_unreadable',
+      detail: 'the cached answer is not an audit this version can read',
+    };
+  }
+  if (value['kind'] === 'cutOff') {
+    return { ok: true, value: { kind: 'cutOff' } };
   }
   const audit = parsePrAudit(value['audit']);
   if (!audit.ok) {
-    return { ok: false, reason: `the cached answer cannot be read: ${audit.reason}` };
+    return {
+      ok: false,
+      code: 'cached_answer_unreadable',
+      detail: `the cached answer cannot be read: ${audit.detail}`,
+    };
   }
   const droppedPaths = readTextArray(value['droppedPaths'], { optional: true });
   const droppedFindings = value['droppedFindings'];
-  if (droppedPaths === null || typeof droppedFindings !== 'number') {
-    return { ok: false, reason: 'the cached answer does not say what the grounding gate took out.' };
+  const movedCoverage = value['movedCoverage'];
+  const lostMixedClaim = value['lostMixedClaim'];
+  if (
+    droppedPaths === null ||
+    typeof droppedFindings !== 'number' ||
+    typeof movedCoverage !== 'number' ||
+    typeof lostMixedClaim !== 'boolean'
+  ) {
+    return {
+      ok: false,
+      code: 'cached_answer_unreadable',
+      detail: 'the cached answer does not say what the grounding gate took out',
+    };
   }
-  return { ok: true, value: { audit: audit.value, droppedPaths, droppedFindings } };
+  return {
+    ok: true,
+    value: {
+      kind: 'answered',
+      audit: audit.value,
+      droppedPaths,
+      droppedFindings,
+      movedCoverage,
+      lostMixedClaim,
+    },
+  };
 }
 
 /**
@@ -535,6 +641,15 @@ export function parseCachedAudit(value: unknown): ParseResult<CachedAudit> {
  * criterion that the model called covered and that nothing in the diff
  * supports has to be counted as not covered, and a criterion that is counted
  * nowhere is a criterion nobody reads about.
+ *
+ * A criterion of the ticket that the model did not mention at all is put in
+ * the uncovered list as well, with a reason of its own: the ticket is the
+ * list of what the pull request was asked to do, and a criterion the model
+ * skipped is a criterion nobody read about.
+ *
+ * A criterion that is in both lists is one criterion: the covered one wins,
+ * because the model said the diff addresses it, and the other one is
+ * dropped.
  *
  * A mixed-intent claim whose every path was dropped is not "the diff does
  * not mix intents" either: it is `couldNotTell`, because the model said it
@@ -572,9 +687,11 @@ export function groundAudit(
   };
 
   let droppedFindings = 0;
+  let movedCoverage = 0;
 
   const coveredCriteria: CriterionCoverage[] = [];
-  const uncoveredCriteria: UncoveredCriterion[] = [...audit.uncoveredCriteria];
+  const movedToUncovered: UncoveredCriterion[] = [];
+  const movedTexts = new Set<string>();
   for (const entry of audit.coveredCriteria) {
     if (!criteria.has(normalizeText(entry.criterion))) {
       // The criterion is not on the ticket: it is not a criterion of this
@@ -584,23 +701,56 @@ export function groundAudit(
     }
     const files = ground(entry.files);
     if (files.length === 0) {
-      droppedFindings += 1;
-      uncoveredCriteria.push({
+      // The model called this criterion covered and nothing in the diff
+      // backs it up, so it is counted as not covered — with the reason of
+      // the move written down.
+      movedCoverage += 1;
+      movedTexts.add(normalizeText(entry.criterion));
+      movedToUncovered.push({
         criterion: entry.criterion,
-        reason: REASON_COVERAGE_UNCONFIRMED,
+        reason: entry.files.length === 0 ? REASON_COVERAGE_WITHOUT_FILES : REASON_COVERAGE_UNCONFIRMED,
       });
       continue;
     }
     coveredCriteria.push({ ...entry, files });
   }
 
-  const groundedUncovered: UncoveredCriterion[] = [];
-  for (const entry of uncoveredCriteria) {
+  const coveredTexts = new Set(coveredCriteria.map((entry) => normalizeText(entry.criterion)));
+  const uncoveredCriteria: UncoveredCriterion[] = [...movedToUncovered];
+  for (const entry of audit.uncoveredCriteria) {
     if (!criteria.has(normalizeText(entry.criterion))) {
       droppedFindings += 1;
       continue;
     }
-    groundedUncovered.push(entry);
+    if (coveredTexts.has(normalizeText(entry.criterion))) {
+      // The model called this criterion covered and uncovered at the same
+      // time. The covered answer wins, and the other one is dropped.
+      droppedFindings += 1;
+      continue;
+    }
+    if (movedTexts.has(normalizeText(entry.criterion))) {
+      // The criterion was moved to the uncovered list already, with the
+      // reason of the move. The model's own copy says less.
+      droppedFindings += 1;
+      continue;
+    }
+    uncoveredCriteria.push(entry);
+  }
+
+  // The criteria of the ticket the model did not mention at all. The ticket
+  // is the list of what this pull request was asked to do, and a criterion
+  // the model skipped is a criterion nobody read about.
+  const answered = new Set(
+    [...coveredCriteria, ...uncoveredCriteria].map((entry) => normalizeText(entry.criterion)),
+  );
+  for (const criterion of context.criteria) {
+    if (answered.has(normalizeText(criterion))) {
+      continue;
+    }
+    uncoveredCriteria.push({
+      criterion,
+      reason: REASON_CRITERION_NOT_ANSWERED,
+    });
   }
 
   const contradictions: Contradiction[] = [];
@@ -619,36 +769,51 @@ export function groundAudit(
   }
 
   const mixedFiles = ground(audit.mixedIntent.files);
-  const mixedIntent: MixedIntentAnswer =
-    audit.mixedIntent.mixed && mixedFiles.length === 0
-      ? {
-          mixed: false,
-          couldNotTell: true,
-          reason: REASON_MIXED_INTENT_UNTOLD,
-          files: [],
-        }
-      : { ...audit.mixedIntent, couldNotTell: false, files: mixedFiles };
+  const lostMixedClaim = audit.mixedIntent.mixed && mixedFiles.length === 0;
+  const mixedIntent: MixedIntentAnswer = lostMixedClaim
+    ? {
+        mixed: false,
+        couldNotTell: true,
+        reason:
+          audit.mixedIntent.files.length === 0
+            ? REASON_MIXED_INTENT_WITHOUT_FILES
+            : REASON_MIXED_INTENT_UNTOLD,
+        files: [],
+      }
+    : { ...audit.mixedIntent, files: mixedFiles };
 
   return {
-    audit: { ...audit, coveredCriteria, uncoveredCriteria: groundedUncovered, contradictions, mixedIntent },
+    audit: { ...audit, coveredCriteria, uncoveredCriteria, contradictions, mixedIntent },
     droppedPaths,
     droppedFindings,
+    movedCoverage,
+    lostMixedClaim,
   };
 }
 
 /**
  * Puts a piece of text into the spelling a set of texts is compared by.
  *
- * A model may write a criterion with a space at the end of it, or with a
- * different case. The text is still the same text, and a text that is
- * dropped for a space at the end of it is a text that silently disappeared
- * from the report.
+ * A model may write a criterion with a space at the end of it, with a
+ * different case, with quotes around it, with a checkbox in front of it, or
+ * with two spaces where the ticket has one. The text is still the same text,
+ * and a text that is dropped for a space at the end of it is a text that
+ * silently disappeared from the report.
  *
  * @param text the text as it was written
- * @returns the text without its spaces and its case
+ * @returns the text without its spaces, its case and its punctuation
  */
 function normalizeText(text: string): string {
-  return text.trim().toLowerCase();
+  return text
+    .trim()
+    .replace(/^\[(?:x|X| )?\]\s*/, '')
+    .replace(/^[-*]\s+/, '')
+    .replace(/^["\u201c\u2018']+/, '')
+    .replace(/["\u201c\u201d\u2018\u2019]+$/, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?]+$/, '')
+    .trim()
+    .toLowerCase();
 }
 
 /**
@@ -704,12 +869,16 @@ function readTextArray(
  */
 function readArray(value: unknown, field: string): ParseResult<Record<string, unknown>[]> {
   if (!Array.isArray(value)) {
-    return { ok: false, reason: `the model did not submit "${field}".` };
+    return { ok: false, code: 'section_missing', detail: `the model did not submit "${field}"` };
   }
   const entries: Record<string, unknown>[] = [];
   for (const entry of value) {
     if (!isRecord(entry)) {
-      return { ok: false, reason: `the model submitted something this version cannot read in "${field}".` };
+      return {
+        ok: false,
+        code: 'section_unreadable',
+        detail: `the model submitted something this version cannot read in "${field}"`,
+      };
     }
     entries.push(entry);
   }

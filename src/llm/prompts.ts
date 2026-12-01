@@ -98,17 +98,38 @@ export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
 export const AUDIT_TOOL_TOKENS = estimateTokens(JSON.stringify(AUDIT_TOOL));
 
 /**
- * The budget the packed context has to fit in.
+ * The budget of the user message of the audit.
  *
  * The budget of one call is `DEFAULT_TOKEN_BUDGET` tokens for everything that
  * goes into the request: the system message, the context, and the tool
  * schema. The model's own answer is capped separately, by
  * `MAX_OUTPUT_TOKENS`, and the two are not the same number.
  *
- * @returns the tokens the packed context may use
+ * This is the ceiling of the **whole user message** — the decisions, the
+ * acceptance criteria, the list of changed files and the diff together — and
+ * not the ceiling of the diff alone.
+ *
+ * @returns the tokens the user message may use
  */
-export function auditContextBudget(): number {
-  return Math.max(0, DEFAULT_TOKEN_BUDGET - AUDIT_TOOL_TOKENS - estimateTokens(auditSystemPrompt()));
+export function auditUserMessageBudget(): number {
+  return Math.max(
+    0,
+    DEFAULT_TOKEN_BUDGET - AUDIT_TOOL_TOKENS - estimateTokens(auditSystemPrompt()),
+  );
+}
+
+/**
+ * The budget the diff itself has to fit in.
+ *
+ * The caller builds the sections of the prompt that do not change with every
+ * push first, and asks how much room is left for the diff. The diff is
+ * packed to that number, and the packer is told about the rest.
+ *
+ * @param otherSections the user message without the diff
+ * @returns the tokens the diff may use
+ */
+export function auditDiffBudget(otherSections: string): number {
+  return Math.max(0, auditUserMessageBudget() - estimateTokens(otherSections));
 }
 
 /**
@@ -150,7 +171,10 @@ function writtenRulesSection(rules: readonly WrittenRule[]): string | null {
     return null;
   }
   const lines = rules.map((rule) => `- ${rule.title}: ${rule.rule}`);
-  return ['### Decisions written down', '<decisions>', ...lines, '</decisions>'].join('\n');
+  return [
+    '### Decisions written down',
+    ...fence('decisions', lines.join('\n')),
+  ].join('\n');
 }
 
 /**
@@ -166,9 +190,7 @@ function acceptanceCriteriaSection(issueKey: string, criteria: readonly string[]
   const lines = criteria.map((criterion) => `- ${criterion}`);
   return [
     `### Acceptance criteria on ${issueKey}`,
-    '<acceptance-criteria>',
-    ...lines,
-    '</acceptance-criteria>',
+    ...fence('acceptance-criteria', lines.join('\n')),
   ].join('\n');
 }
 
@@ -191,12 +213,33 @@ function diffSection(
   if (changedFiles.length === 0 && packedDiff.length === 0) {
     return null;
   }
-  const parts: string[] = ['### Changed files', '<changed-files>', ...changedFiles, '</changed-files>'];
+  const parts: string[] = [
+    '### Changed files',
+    ...fence('changed-files', changedFiles.join('\n')),
+  ];
   if (packedDiff.length > 0) {
-    parts.push('### Diff', '<diff>', packedDiff, '</diff>');
+    parts.push('### Diff', ...fence('diff', packedDiff));
   }
   if (packedNote !== null && packedNote.length > 0) {
-    parts.push(`### What is missing from the diff`, '<missing>', packedNote, '</missing>');
+    parts.push(`### What is missing from the diff`, ...fence('missing', packedNote));
   }
   return parts.join('\n');
+}
+
+/**
+ * Fences the text of other people between markers.
+ *
+ * The markers are what the system message points at, and the text between
+ * them is data. A closing marker inside the text would end the fence early
+ * and put the rest of the text outside it, where the rule of the system
+ * message does not hold it any more — so a closing marker inside the text
+ * is broken up before the text is put in.
+ *
+ * @param tag the name of the marker
+ * @param content the text of other people
+ * @returns the lines of the fenced text
+ */
+function fence(tag: string, content: string): string[] {
+  const safe = content.replace(/<\//g, '< /');
+  return [`<${tag}>`, safe, `</${tag}>`];
 }

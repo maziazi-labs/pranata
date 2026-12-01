@@ -12,7 +12,12 @@ import {
   parsePrAudit,
 } from './schemas';
 import type { GroundingContext, PrAudit } from './schemas';
-import { REASON_COVERAGE_UNCONFIRMED, REASON_MIXED_INTENT_UNTOLD } from './reasons';
+import {
+  REASON_COVERAGE_UNCONFIRMED,
+  REASON_COVERAGE_WITHOUT_FILES,
+  REASON_CRITERION_NOT_ANSWERED,
+  REASON_MIXED_INTENT_UNTOLD,
+} from './reasons';
 
 /** Reads a fixture from the folder next to this file. */
 function readFixture(name: string): unknown {
@@ -42,7 +47,7 @@ const CONTEXT: GroundingContext = {
 function auditOf(name: string): PrAudit {
   const parsed = parsePrAudit(readFixture(name));
   if (!parsed.ok) {
-    throw new Error(`the fixture ${name} cannot be read: ${parsed.reason}`);
+    throw new Error(`the fixture ${name} cannot be read: ${parsed.detail}`);
   }
   return parsed.value;
 }
@@ -86,7 +91,7 @@ describe('the parser of the audit', () => {
 
     expect(parsed.ok).toBe(false);
     if (parsed.ok) return;
-    expect(parsed.reason.length).toBeGreaterThan(0);
+    expect(parsed.code.length).toBeGreaterThan(0);
   });
 
   it('refuses an answer that is not an object at all', () => {
@@ -142,30 +147,70 @@ describe('the parser of the audit', () => {
 describe('the cached audit', () => {
   it('is read with the same parser as a fresh answer', () => {
     const parsed = parseCachedAudit({
+      kind: 'answered',
       audit: readFixture('audit-answer.json'),
       droppedPaths: ['src/billing/invoice.ts'],
       droppedFindings: 1,
+      movedCoverage: 0,
+      lostMixedClaim: false,
     });
 
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
+    if (parsed.value.kind !== 'answered') return;
     expect(parsed.value.audit.coveredCriteria).toHaveLength(1);
     expect(parsed.value.droppedPaths).toEqual(['src/billing/invoice.ts']);
     expect(parsed.value.droppedFindings).toBe(1);
   });
 
+  it('keeps the "could not tell" of a mixed-intent answer through the round trip', () => {
+    const audit = auditOf('audit-answer.json');
+    const parsed = parseCachedAudit({
+      kind: 'answered',
+      audit: {
+        ...audit,
+        mixedIntent: {
+          mixed: false,
+          couldNotTell: true,
+          reason: 'Couldn\'t tell.',
+          files: [],
+        },
+      },
+      droppedPaths: [],
+      droppedFindings: 0,
+      movedCoverage: 0,
+      lostMixedClaim: true,
+    });
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    if (parsed.value.kind !== 'answered') return;
+    expect(parsed.value.audit.mixedIntent.couldNotTell).toBe(true);
+  });
+
+  it('is read as a cut-off marker', () => {
+    const parsed = parseCachedAudit({ kind: 'cutOff' });
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.kind).toBe('cutOff');
+  });
+
   it('is refused when the answer inside it is of a shape this version cannot read', () => {
     const parsed = parseCachedAudit({
+      kind: 'answered',
       audit: { coveredCriteria: [] },
       droppedPaths: [],
       droppedFindings: 0,
+      movedCoverage: 0,
+      lostMixedClaim: false,
     });
 
     expect(parsed.ok).toBe(false);
   });
 
   it('is refused when it does not say what the grounding gate took out', () => {
-    const parsed = parseCachedAudit({ audit: readFixture('audit-answer.json') });
+    const parsed = parseCachedAudit({ kind: 'answered', audit: readFixture('audit-answer.json') });
 
     expect(parsed.ok).toBe(false);
   });
@@ -260,6 +305,75 @@ describe('the grounding gate', () => {
 
     expect(grounded.audit.contradictions).toHaveLength(0);
     expect(grounded.droppedFindings).toBe(1);
+  });
+
+  it('moves a covered criterion that named no file at all to the uncovered list', () => {
+    const audit = auditOf('audit-answer.json');
+    const withoutFiles: PrAudit = {
+      ...audit,
+      coveredCriteria: [{ ...audit.coveredCriteria[0]!, files: [] }],
+    };
+
+    const grounded = groundAudit(withoutFiles, ['src/export/report.ts'], CONTEXT);
+
+    expect(grounded.audit.coveredCriteria).toHaveLength(0);
+    const uncovered = grounded.audit.uncoveredCriteria.find(
+      (entry) => entry.criterion === 'The export writes one file per invoice.',
+    );
+    expect(uncovered?.reason).toBe(REASON_COVERAGE_WITHOUT_FILES);
+  });
+
+  it('forgives the spelling of a criterion the model paraphrased', () => {
+    const audit = auditOf('audit-answer.json');
+    const paraphrased: PrAudit = {
+      ...audit,
+      coveredCriteria: [
+        {
+          criterion: '"The export writes one file per invoice"',
+          evidence: audit.coveredCriteria[0]!.evidence,
+          files: ['src/export/report.ts'],
+        },
+      ],
+    };
+
+    const grounded = groundAudit(paraphrased, ['src/export/report.ts'], CONTEXT);
+
+    expect(grounded.audit.coveredCriteria).toHaveLength(1);
+    expect(grounded.droppedFindings).toBe(0);
+  });
+
+  it('puts a criterion of the ticket that the model did not mention in the uncovered list', () => {
+    const audit = auditOf('audit-answer.json');
+    const onlyOne: PrAudit = { ...audit, uncoveredCriteria: [] };
+
+    const grounded = groundAudit(onlyOne, ['src/export/report.ts'], CONTEXT);
+
+    const skipped = grounded.audit.uncoveredCriteria.filter(
+      (entry) => entry.reason === REASON_CRITERION_NOT_ANSWERED,
+    );
+    expect(skipped.map((entry) => entry.criterion)).toEqual([
+      "The export respects the user's timezone.",
+      'Currency conversion stays in the service layer.',
+    ]);
+  });
+
+  it('keeps one criterion when the model called it covered and uncovered at once', () => {
+    const audit = auditOf('audit-answer.json');
+    const both: PrAudit = {
+      ...audit,
+      uncoveredCriteria: [
+        ...audit.uncoveredCriteria,
+        { criterion: 'The export writes one file per invoice.', reason: 'It does not.' },
+      ],
+    };
+
+    const grounded = groundAudit(both, ['src/export/report.ts'], CONTEXT);
+
+    const mentions = grounded.audit.uncoveredCriteria.filter(
+      (entry) => entry.criterion === 'The export writes one file per invoice.',
+    );
+    expect(mentions).toHaveLength(0);
+    expect(grounded.audit.coveredCriteria).toHaveLength(1);
   });
 
   it('says it could not tell when a mixed-intent claim has no file left', () => {

@@ -58,9 +58,11 @@ export const CHAR_PER_TOKEN = 3;
 /**
  * The token budget of one model call, as the execution rules ask for.
  *
- * The budget belongs to the whole call, not to the diff alone: the Jira and
- * Confluence text, the prompt around it and the answer all come out of it.
- * The caller shares it, and the packer is given what is left for the diff.
+ * The budget belongs to the whole request, not to the diff alone: the Jira
+ * and Confluence text, the prompt around it and the tool schema all come out
+ * of it. The model's own answer is capped separately, by the caller. The
+ * caller shares the budget, and the packer is given what is left for the
+ * diff.
  */
 export const DEFAULT_TOKEN_BUDGET = 2000;
 

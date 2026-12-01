@@ -93,7 +93,7 @@ export interface LlmErrorDetail {
   /** The HTTP status the platform answered with, when it gave one. */
   status?: number;
   /** The code the platform answered with, when it gave one. */
-  code?: string;
+  platformCode?: string;
   /** The trace id of the call, when the platform gave one. */
   traceId?: string | null;
 }
@@ -137,6 +137,14 @@ export interface LlmUnknown {
   /** The sentence a person reads. */
   reason: string;
   /**
+   * The machine code of the failure.
+   *
+   * The sentence is what a person reads; this is what a caller branches on
+   * and what the logs carry. It is written down next to the sentence, so the
+   * two cannot drift apart.
+   */
+  code: LlmFailureCode;
+  /**
    * What the platform said, when it said anything.
    *
    * This never reaches the panel: it is for the logs, and for the developer
@@ -144,6 +152,28 @@ export interface LlmUnknown {
    */
   detail?: LlmErrorDetail;
 }
+
+/**
+ * The failures the reasoning layer can end in.
+ *
+ * The code is the machine name of the failure; the sentence is in
+ * `reasons.ts`. Every failure that reaches a caller has one of these.
+ */
+export const LLM_FAILURE_CODES = [
+  'out_of_budget',
+  'no_model',
+  'not_enabled',
+  'out_of_credits',
+  'busy',
+  'unreachable',
+  'unreadable_shape',
+  'cut_off',
+  'cache_unreadable',
+  'no_changed_files',
+] as const;
+
+/** The machine name of a failure. */
+export type LlmFailureCode = (typeof LLM_FAILURE_CODES)[number];
 
 /** What a call to the model ended in. */
 export type LlmOutcome<T> = LlmAnswer<T> | LlmUnknown;
@@ -184,15 +214,27 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
     return {
       kind: 'unknown',
       reason: REASON_OUT_OF_BUDGET,
+      code: 'out_of_budget',
     };
   }
 
   const catalogue = await readModelCatalogue();
-  const model = selectModel(catalogue, request.tier);
+  let model: string | undefined;
+  try {
+    model = selectModel(catalogue, request.tier);
+  } catch {
+    // A catalogue that cannot be read is not a catalogue without models.
+    return {
+      kind: 'unknown',
+      reason: REASON_NO_MODEL,
+      code: 'no_model',
+    };
+  }
   if (model === undefined) {
     return {
       kind: 'unknown',
       reason: REASON_NO_MODEL,
+      code: 'no_model',
     };
   }
 
@@ -213,6 +255,7 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
     return {
       kind: 'unknown',
       reason: failure.reason,
+      code: failure.code,
       detail: failure.detail,
     };
   }
@@ -229,16 +272,19 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
     return {
       kind: 'unknown',
       reason: REASON_UNREADABLE_SHAPE,
+      code: 'unreadable_shape',
     };
   }
 
-  if (finishReason === 'length') {
+  if (finishReason === 'length' || finishReason === 'max_tokens') {
     // The answer was cut off in the middle of the JSON, so it is not a shape
-    // this version can read. Saying so plainly keeps the next run from
-    // paying for the same cut-off answer again.
+    // this version can read. The reason says what happened, and the caller
+    // stores the cut-off answer so that the next run does not pay for the
+    // same cut-off answer again.
     return {
       kind: 'unknown',
       reason: REASON_CUT_OFF,
+      code: 'cut_off',
     };
   }
 
@@ -246,14 +292,29 @@ export async function runTool<T>(request: ToolCallRequest<T>): Promise<LlmOutcom
     return {
       kind: 'unknown',
       reason: REASON_UNREADABLE_SHAPE,
+      code: 'unreadable_shape',
     };
   }
 
-  const parsed = request.parse(argumentsOfTool);
-  if (!parsed.ok) {
+  let parsed: ParseResult<T>;
+  try {
+    parsed = request.parse(argumentsOfTool);
+  } catch {
+    // A parser that throws is a parser that could not read the answer.
     return {
       kind: 'unknown',
-      reason: `Couldn't check this one — ${parsed.reason}`,
+      reason: REASON_UNREADABLE_SHAPE,
+      code: 'unreadable_shape',
+    };
+  }
+  if (!parsed.ok) {
+    // The cause is a code and not a sentence: every sentence the product
+    // says is written down in `reasons.ts`, and a refusal is one of them.
+    return {
+      kind: 'unknown',
+      reason: REASON_UNREADABLE_SHAPE,
+      code: 'unreadable_shape',
+      detail: { platformCode: parsed.code },
     };
   }
 
@@ -305,6 +366,7 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     return {
       kind: 'unknown',
       reason: REASON_NO_CHANGED_FILES,
+      code: 'no_changed_files',
     };
   }
 
@@ -313,26 +375,42 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     cached = await readAuditCache(
       request.diffHash,
       request.contextDigest,
-      parseCachedAudit,
+      (value) => {
+        const parsed = parseCachedAudit(value);
+        return parsed.ok ? { ok: true, value: parsed.value } : { ok: false, reason: parsed.code };
+      },
     );
   } catch {
     return {
       kind: 'unknown',
       reason: REASON_CACHE_UNREADABLE,
+      code: 'cache_unreadable',
     };
   }
 
   if (cached.kind === 'hit') {
+    if (cached.value.kind === 'cutOff') {
+      // The answer was cut off the last time, and the same diff is asked
+      // about again: the same answer would be cut off again.
+      return {
+        kind: 'unknown',
+        reason: REASON_CUT_OFF,
+        code: 'cut_off',
+      };
+    }
+    const stored = cached.value;
     return {
       kind: 'answered',
-      value: cached.value.audit,
+      value: stored.audit,
       model: null,
       fromCache: true,
       cached: true,
       grounding: {
-        audit: cached.value.audit,
-        droppedPaths: cached.value.droppedPaths,
-        droppedFindings: cached.value.droppedFindings,
+        audit: stored.audit,
+        droppedPaths: stored.droppedPaths,
+        droppedFindings: stored.droppedFindings,
+        movedCoverage: stored.movedCoverage,
+        lostMixedClaim: stored.lostMixedClaim,
       },
     };
   }
@@ -345,6 +423,20 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
   });
 
   if (outcome.kind !== 'answered') {
+    if (outcome.code === 'cut_off') {
+      // The answer was cut off. The same diff is asked about again on the
+      // next event, and it would be cut off again, so the cut-off answer is
+      // stored as a marker: the next run answers "it was cut off" without
+      // paying for the same cut-off answer twice.
+      try {
+        await writeAuditCache(request.scope, request.diffHash, request.contextDigest, {
+          kind: 'cutOff',
+        });
+      } catch {
+        // The marker could not be stored. The reason still says what
+        // happened, and the next run pays for the answer again.
+      }
+    }
     return outcome;
   }
 
@@ -357,9 +449,12 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
   let written = false;
   try {
     await writeAuditCache(request.scope, request.diffHash, request.contextDigest, {
+      kind: 'answered',
       audit: grounding.audit,
       droppedPaths: grounding.droppedPaths,
       droppedFindings: grounding.droppedFindings,
+      movedCoverage: grounding.movedCoverage,
+      lostMixedClaim: grounding.lostMixedClaim,
     });
     written = true;
   } catch {
@@ -385,6 +480,8 @@ export interface ModelCatalogue {
   ok: boolean;
   /** The models the platform reported. */
   models: ModelDetails[];
+  /** What the platform said when the catalogue could not be read. */
+  detail?: LlmErrorDetail;
 }
 
 /**
@@ -392,16 +489,70 @@ export interface ModelCatalogue {
  *
  * A catalogue that cannot be read is not a catalogue without models: the
  * caller decides what to do about it, and for the cheap class there is a
- * documented id to fall back on.
+ * documented id to fall back on. What the platform said about the failure
+ * is kept, so that a quota apart from a timeout can be told apart.
+ *
+ * Every entry is checked before it is kept. A catalogue with an entry that
+ * has no price, or that is not a model at all, is a catalogue the platform
+ * did not write as the types describe — and an entry that cannot be read
+ * must not throw out of the call that was going to answer `unknown` (R9).
  */
 async function readModelCatalogue(): Promise<ModelCatalogue> {
   try {
     const response = await list();
-    const models = Array.isArray(response.models) ? response.models : [];
+    const raw = Array.isArray(response.models) ? response.models : [];
+    const models: ModelDetails[] = [];
+    for (const entry of raw) {
+      const model = readModelDetails(entry);
+      if (model !== null) {
+        models.push(model);
+      }
+    }
     return { ok: true, models };
-  } catch {
-    return { ok: false, models: [] };
+  } catch (error) {
+    return { ok: false, models: [], detail: readErrorDetail(error) };
   }
+}
+
+/**
+ * Reads one model of the catalogue, when it can be read.
+ *
+ * @param entry the entry the platform reported
+ * @returns the model, or `null` when the entry is not one
+ */
+function readModelDetails(entry: unknown): ModelDetails | null {
+  if (typeof entry !== 'object' || entry === null) {
+    return null;
+  }
+  const record = entry as Record<string, unknown>;
+  const model = record['model'];
+  const status = record['status'];
+  const modelClass = record['class'];
+  const pricing = record['pricing'];
+  if (typeof model !== 'string' || typeof status !== 'string' || typeof modelClass !== 'string') {
+    return null;
+  }
+  if (status !== 'active' && status !== 'deprecated') {
+    return null;
+  }
+  if (modelClass !== 'haiku' && modelClass !== 'sonnet' && modelClass !== 'opus') {
+    return null;
+  }
+  if (typeof pricing !== 'object' || pricing === null) {
+    return null;
+  }
+  const price = pricing as Record<string, unknown>;
+  const input = price['inputCreditsPerMillionTokens'];
+  const output = price['outputCreditsPerMillionTokens'];
+  if (typeof input !== 'number' || typeof output !== 'number') {
+    return null;
+  }
+  return {
+    model,
+    status,
+    class: modelClass,
+    pricing: { inputCreditsPerMillionTokens: input, outputCreditsPerMillionTokens: output },
+  };
 }
 
 /**
@@ -426,8 +577,9 @@ export function selectModel(catalogue: ModelCatalogue, tier: ModelTier): string 
     return tier === 'haiku' ? FALLBACK_MODEL : undefined;
   }
   let cheapest: ModelDetails | undefined;
-  for (const model of catalogue.models) {
-    if (model.status !== 'active' || model.class !== tier) {
+  for (const entry of catalogue.models) {
+    const model = readModelDetails(entry);
+    if (model === null || model.status !== 'active' || model.class !== tier) {
       continue;
     }
     if (cheapest === undefined || isCheaper(model, cheapest)) {
@@ -505,6 +657,8 @@ export function readToolAnswer(
 export interface LlmFailure {
   /** The sentence a person reads. */
   reason: string;
+  /** The machine name of the failure. */
+  code: LlmFailureCode;
   /** What the platform said. */
   detail: LlmErrorDetail;
 }
@@ -524,16 +678,42 @@ export function classifyLlmError(error: unknown): LlmFailure {
   const detail = readErrorDetail(error);
   const message = readErrorMessage(error);
 
-  if (detail.status === 402) {
-    return { reason: REASON_OUT_OF_CREDITS, detail };
+  // The status codes below are the ones the model APIs use for a quota and
+  // for a rate limit. Nothing on record says that the platform answers with
+  // them, so the message is read as well: a quota that arrives as 403 still
+  // has to read as a quota, not as a model that could not be reached.
+  if (detail.status === 402 || mentionsQuota(message)) {
+    return { reason: REASON_OUT_OF_CREDITS, code: 'out_of_credits', detail };
   }
-  if (detail.status === 429) {
-    return { reason: REASON_MODEL_BUSY, detail };
+  if (detail.status === 429 || mentionsRateLimit(message)) {
+    return { reason: REASON_MODEL_BUSY, code: 'busy', detail };
   }
   if (mentionsThatTheModuleIsOff(message)) {
-    return { reason: REASON_AI_NOT_ENABLED, detail };
+    return { reason: REASON_AI_NOT_ENABLED, code: 'not_enabled', detail };
   }
-  return { reason: REASON_MODEL_UNREACHABLE, detail };
+  return { reason: REASON_MODEL_UNREACHABLE, code: 'unreachable', detail };
+}
+
+/**
+ * Whether the failure says that the credits ran out.
+ *
+ * @param message the message the platform gave
+ * @returns whether the message says the credits ran out
+ */
+function mentionsQuota(message: string): boolean {
+  const text = message.toLowerCase();
+  return text.includes('quota') || text.includes('credit') || text.includes('insufficient funds');
+}
+
+/**
+ * Whether the failure says that the model is answering other work.
+ *
+ * @param message the message the platform gave
+ * @returns whether the message says the model is busy
+ */
+function mentionsRateLimit(message: string): boolean {
+  const text = message.toLowerCase();
+  return text.includes('rate limit') || text.includes('too many requests');
 }
 
 /**
@@ -600,7 +780,7 @@ function readErrorDetail(error: unknown): LlmErrorDetail {
     detail.status = record['status'];
   }
   if (typeof record['code'] === 'string') {
-    detail.code = record['code'];
+    detail.platformCode = record['code'];
   }
   if (typeof record['traceId'] === 'string' || record['traceId'] === null) {
     detail.traceId = record['traceId'] as string | null;

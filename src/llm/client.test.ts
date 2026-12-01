@@ -7,13 +7,14 @@ import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/co
 import { AUDIT_TOOL } from './schemas';
 import { buildAuditPrompt } from './prompts';
 import type { BuiltPrompt } from './prompts';
-import { auditDiff, classifyLlmError, selectModel } from './client';
+import { auditDiff, classifyLlmError, runTool, selectModel } from './client';
 import type { ModelCatalogue } from './client';
 import {
   REASON_AI_NOT_ENABLED,
   REASON_CUT_OFF,
   REASON_MODEL_BUSY,
   REASON_NO_CHANGED_FILES,
+  REASON_NO_MODEL,
   REASON_OUT_OF_CREDITS,
   REASON_UNREADABLE_SHAPE,
 } from './reasons';
@@ -108,9 +109,12 @@ const CHANGED_FILES = ['src/export/report.ts', 'src/export/timezone.ts'];
 
 /** What the store holds under the audit key. */
 interface StoredAudit {
-  audit: { coveredCriteria: unknown[] };
+  kind: string;
+  audit: { coveredCriteria: unknown[]; mixedIntent: { couldNotTell: boolean } };
   droppedPaths: string[];
   droppedFindings: number;
+  movedCoverage: number;
+  lostMixedClaim: boolean;
 }
 
 /**
@@ -284,6 +288,7 @@ describe('the reasoning layer', () => {
 
     expect(fake.setCalls).toHaveLength(1);
     const stored = (fake.setCalls[0]?.value as { value: StoredAudit }).value;
+    expect(stored.kind).toBe('answered');
     expect(stored.droppedPaths).toContain('src/export/legacy/old-report.ts');
     expect(stored.droppedFindings).toBe(1);
     expect(stored.audit.coveredCriteria).toHaveLength(1);
@@ -324,9 +329,12 @@ describe('the reasoning layer', () => {
   it('answers from the cache without asking the model at all', async () => {
     fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
       value: {
+        kind: 'answered',
         audit: readFixture('audit-answer.json'),
         droppedPaths: [],
         droppedFindings: 0,
+        movedCoverage: 0,
+        lostMixedClaim: false,
       },
       writtenAt: Date.now(),
     });
@@ -343,7 +351,14 @@ describe('the reasoning layer', () => {
 
   it('asks the model again when the cached answer is of a shape it cannot read', async () => {
     fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
-      value: { audit: { coveredCriteria: [] }, droppedPaths: [], droppedFindings: 0 },
+      value: {
+        kind: 'answered',
+        audit: { coveredCriteria: [] },
+        droppedPaths: [],
+        droppedFindings: 0,
+        movedCoverage: 0,
+        lostMixedClaim: false,
+      },
       writtenAt: Date.now(),
     });
 
@@ -456,7 +471,74 @@ describe('the reasoning layer', () => {
     expect(outcome.kind).toBe('unknown');
     if (outcome.kind !== 'unknown') return;
     expect(outcome.reason).toBe(REASON_CUT_OFF);
-    expect(fake.setCalls).toHaveLength(0);
+    expect(outcome.code).toBe('cut_off');
+  });
+
+  it('does not pay for the same cut-off answer again', async () => {
+    fake.response = readFixture('chat-response-truncated.json');
+
+    await auditDiff(request());
+
+    const stored = (fake.setCalls[0]?.value as { value: StoredAudit }).value;
+    expect(stored.kind).toBe('cutOff');
+
+    fake.chatCalls.length = 0;
+    const second = await auditDiff(request());
+
+    expect(second.kind).toBe('unknown');
+    if (second.kind !== 'unknown') return;
+    expect(second.reason).toBe(REASON_CUT_OFF);
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('says it could not check this one when the platform sent no answer at all', async () => {
+    fake.response = undefined;
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_UNREADABLE_SHAPE);
+  });
+
+  it('says it could not check this one when the platform sent no choice at all', async () => {
+    fake.response = { choices: [] };
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_UNREADABLE_SHAPE);
+  });
+
+  it('says it could not check this one when the catalogue holds an entry it cannot read', async () => {
+    fake.models = [null, { model: 'claude-haiku-5-5-20251101' }];
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_NO_MODEL);
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('skips the entries of the catalogue it cannot read, and uses the one it can', async () => {
+    fake.models = [
+      null,
+      { model: 'claude-haiku-5-5-20251101', status: 'active', class: 'haiku' },
+      {
+        model: 'claude-haiku-4-5-20251001',
+        status: 'active',
+        class: 'haiku',
+        pricing: { inputCreditsPerMillionTokens: 10, outputCreditsPerMillionTokens: 5 },
+      },
+    ];
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('answered');
+    if (outcome.kind !== 'answered') return;
+    expect(outcome.model).toBe('claude-haiku-4-5-20251001');
   });
 
   it('says it could not check this one when the answer cache cannot be read', async () => {
@@ -536,6 +618,49 @@ describe('the reasoning layer', () => {
   });
 });
 
+describe('the reading of an answer', () => {
+  it('keeps the "could not tell" of a mixed-intent answer through the cache', async () => {
+    const answer = readFixture('audit-answer.json') as {
+      mixedIntent: Record<string, unknown>;
+    };
+    answer.mixedIntent = {
+      mixed: true,
+      reason: 'The diff is a bugfix and a refactor.',
+      files: ['src/other/thing.ts'],
+    };
+    fake.response = { choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ function: { name: 'submit_pr_audit', arguments: answer } }] } }] };
+
+    await auditDiff(request());
+
+    const stored = (fake.setCalls[0]?.value as { value: StoredAudit }).value;
+    expect(stored.audit.mixedIntent.couldNotTell).toBe(true);
+    expect(stored.lostMixedClaim).toBe(true);
+
+    fake.chatCalls.length = 0;
+    const second = await auditDiff(request());
+
+    expect(second.kind).toBe('answered');
+    if (second.kind !== 'answered') return;
+    expect(second.value.mixedIntent.couldNotTell).toBe(true);
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('does not let a parser that throws escape', async () => {
+    const outcome = await runTool({
+      tool: AUDIT_TOOL,
+      prompt: prompt(),
+      tier: 'haiku',
+      parse: () => {
+        throw new Error('the parser gave up');
+      },
+    });
+
+    expect(outcome.kind).toBe('unknown');
+    if (outcome.kind !== 'unknown') return;
+    expect(outcome.reason).toBe(REASON_UNREADABLE_SHAPE);
+  });
+});
+
 describe('the model of a class', () => {
   it('is the cheapest active model of the class, never a deprecated one', () => {
     expect(selectModel(catalogue(), 'haiku')).toBe('claude-haiku-5-5-20251101');
@@ -562,7 +687,7 @@ describe('the failure of a call', () => {
     });
 
     expect(failure.reason).toBe(REASON_MODEL_BUSY);
-    expect(failure.detail).toEqual({ status: 429, code: 'RATE_LIMITED', traceId: 'trace-2' });
+    expect(failure.detail).toEqual({ status: 429, platformCode: 'RATE_LIMITED', traceId: 'trace-2' });
   });
 
   it('is the plain sentence when the platform said nothing else', () => {

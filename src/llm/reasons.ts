@@ -47,9 +47,9 @@ export const REASON_UNREADABLE_SHAPE =
 export const REASON_CUT_OFF =
   "Couldn't check this one — the answer was cut off before it was complete.";
 
-/** The list of changed files could not be read, so nothing could be checked. */
+/** There are no changed files to check, so nothing was sent. */
 export const REASON_NO_CHANGED_FILES =
-  "Couldn't check this one — the changed files could not be read, so nothing was sent.";
+  "Couldn't check this one — this pull request has no changed files to check, so nothing was sent.";
 
 /**
  * The reason a criterion that was called covered could not be confirmed.
@@ -62,6 +62,22 @@ export const REASON_COVERAGE_UNCONFIRMED =
   'Nothing in this diff confirms it — the files the model pointed at were not changed by this pull request.';
 
 /**
+ * The reason a criterion that was called covered cannot be confirmed, when
+ * the model pointed at no file at all.
+ */
+export const REASON_COVERAGE_WITHOUT_FILES =
+  'Nothing in this diff confirms it — the model did not point at any file in this pull request.';
+
+/**
+ * The reason a criterion of the ticket is not in the answer at all.
+ *
+ * The model did not say anything about this criterion, and a criterion that
+ * is counted nowhere is a criterion nobody reads about.
+ */
+export const REASON_CRITERION_NOT_ANSWERED =
+  'Nothing in this diff answers it — the model did not say whether this pull request covers it.';
+
+/**
  * The reason a mixed-intent answer could not be told apart.
  *
  * The model said the diff mixes two intents and pointed at files that this
@@ -69,3 +85,10 @@ export const REASON_COVERAGE_UNCONFIRMED =
  */
 export const REASON_MIXED_INTENT_UNTOLD =
   "Couldn't tell — the files that would show a second intent were not changed by this pull request.";
+
+/**
+ * The reason a mixed-intent answer could not be told apart, when the model
+ * pointed at no file at all.
+ */
+export const REASON_MIXED_INTENT_WITHOUT_FILES =
+  "Couldn't tell — the model did not point at any file that would show a second intent.";
