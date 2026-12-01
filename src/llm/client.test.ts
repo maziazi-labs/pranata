@@ -1,13 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { actionScope, auditCacheKey, cutOffMarkerKey, eventScope } from '../data/kvsStore';
+import {
+  actionScope,
+  auditCacheKey,
+  CACHE_TTL_MS,
+  cutOffMarkerKey,
+  eventScope,
+} from '../data/kvsStore';
 import type { WriteScope } from '../data/kvsStore';
 import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
 import { AUDIT_TOOL } from './schemas';
 import { buildAuditPrompt } from './prompts';
 import type { BuiltPrompt } from './prompts';
-import { auditDiff, classifyLlmError, runTool, selectModel } from './client';
+import { auditDiff, classifyLlmError, readCachedAudit, runTool, selectModel } from './client';
 import type { ModelCatalogue } from './client';
 import {
   REASON_AI_NOT_ENABLED,
@@ -831,6 +837,89 @@ describe('the reading of an answer', () => {
     expect(outcome.kind).toBe('unknown');
     if (outcome.kind !== 'unknown') return;
     expect(outcome.reason).toBe(REASON_UNREADABLE_SHAPE);
+  });
+});
+
+describe('the reading of the cache alone', () => {
+  it('reads the answer that is there, and asks nothing', async () => {
+    fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: {
+        kind: 'answered',
+        audit: readFixture('audit-answer.json'),
+        droppedPaths: [],
+        droppedFindings: 0,
+        movedCoverage: 0,
+        lostMixedClaim: false,
+      },
+      writtenAt: Date.now(),
+    });
+
+    const read = await readCachedAudit({
+      diffHash: DIFF_HASH,
+      contextDigest: CONTEXT_DIGEST,
+      now: Date.now(),
+    });
+
+    expect(read.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
+  it('judges the entry with the clock of the caller', async () => {
+    // The run has one clock: the entry is fresh or stale for the clock the
+    // caller gives, and not for the wall clock.
+    const writtenAt = Date.now();
+    fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: {
+        kind: 'answered',
+        audit: readFixture('audit-answer.json'),
+        droppedPaths: [],
+        droppedFindings: 0,
+        movedCoverage: 0,
+        lostMixedClaim: false,
+      },
+      writtenAt,
+    });
+
+    const fresh = await readCachedAudit({
+      diffHash: DIFF_HASH,
+      contextDigest: CONTEXT_DIGEST,
+      now: writtenAt + 1_000,
+    });
+    expect(fresh.kind).toBe('answered');
+
+    const stale = await readCachedAudit({
+      diffHash: DIFF_HASH,
+      contextDigest: CONTEXT_DIGEST,
+      now: writtenAt + CACHE_TTL_MS + 1_000,
+    });
+    expect(stale.kind).toBe('missing');
+  });
+
+  it('says that the cache could not be read', async () => {
+    fake.switches.getFails = true;
+
+    const read = await readCachedAudit({
+      diffHash: DIFF_HASH,
+      contextDigest: CONTEXT_DIGEST,
+      now: Date.now(),
+    });
+
+    expect(read.kind).toBe('unreadable');
+  });
+
+  it('says that the cache holds something that cannot be read', async () => {
+    fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: { verdict: 'hold' },
+      writtenAt: Date.now(),
+    });
+
+    const read = await readCachedAudit({
+      diffHash: DIFF_HASH,
+      contextDigest: CONTEXT_DIGEST,
+      now: Date.now(),
+    });
+
+    expect(read.kind).toBe('unreadable');
   });
 });
 

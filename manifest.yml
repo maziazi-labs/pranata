@@ -9,6 +9,21 @@ modules:
   function:
     - key: pranata-resolver
       handler: index.handler
+    # The trigger handler of the Check module. The platform calls it when a
+    # pull request is opened or pushed to; the first thing it does is stop
+    # the events the app itself caused.
+    - key: pranata-check-on-pull-request
+      handler: modules/check/onPullRequest.onPullRequest
+
+  # The Check trigger. Both events are handled by the same handler: a pull
+  # request that is opened and a pull request that is pushed to are the same
+  # check, and the push is only a new answer to an old question.
+  trigger:
+    - key: pranata-check-pull-request
+      function: pranata-check-on-pull-request
+      events:
+        - avi:bitbucket:created:pullrequest
+        - avi:bitbucket:updated:pullrequest
 
   # The durable store of the Trace index: the merged pull requests, their
   # files, the decisions and the bug history. One module per app, and the

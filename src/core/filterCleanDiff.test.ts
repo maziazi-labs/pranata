@@ -172,6 +172,62 @@ describe('filterCleanDiff', () => {
     expect(section.filter((line) => line.startsWith('@@ '))).toEqual([]);
   });
 
+  it('names every file it kept, and holds the lines of it', () => {
+    // The blocks are the files of the diff, one by one: the path the filter
+    // resolved and the lines that survived in it.
+    expect(filtered.fileBlocks.map((block) => block.path)).toEqual(filtered.files);
+    for (const block of filtered.fileBlocks) {
+      expect(block.lines.length).toBeGreaterThan(0);
+      expect(block.lines.some((line) => line.startsWith('+') || line.startsWith('-'))).toBe(true);
+    }
+  });
+
+  it('holds the lines of a file it kept, without the lines that name its two sides', () => {
+    const diff = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1,2 +1,3 @@',
+      ' const a = 1;',
+      '+const b = 2;',
+      ' const c = 3;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    const block = filtered.fileBlocks[0];
+
+    expect(block?.path).toBe('src/a.ts');
+    expect(block?.lines).toEqual([
+      'index 1111111..2222222 100644',
+      '@@ -1,2 +1,3 @@',
+      ' const a = 1;',
+      '+const b = 2;',
+      ' const c = 3;',
+    ]);
+  });
+
+  it('names a file it kept by the path git had to quote', () => {
+    const diff = [
+      'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"',
+      'index 1111111..2222222 100644',
+      '--- "a/caf\\303\\251.txt"',
+      '+++ "b/caf\\303\\251.txt"',
+      '@@ -1 +1 @@',
+      '-const a = 1;',
+      '+const a = 2;',
+      '',
+    ].join('\n');
+
+    const filtered = filterCleanDiff(diff);
+    expect(filtered.fileBlocks.map((block) => block.path)).toEqual(['café.txt']);
+  });
+
+  it('holds no block of a file it dropped', () => {
+    expect(filtered.fileBlocks.map((block) => block.path)).not.toContain('package-lock.json');
+  });
+
   it('produces the same result for the same input', () => {
     expect(filterCleanDiff(demoDiff)).toEqual(filtered);
   });
