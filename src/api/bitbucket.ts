@@ -515,7 +515,10 @@ export async function listRepositoryPaths(
           // The platform named this directory twice: it is read once, and the
           // listing says that it is a part of the tree — the two namings may
           // name two different directories, and only one of them was read.
+          // The naming that was not read is named as well: a directory the
+          // walk never reached is a directory the walk never reached.
           complete = false;
+          nameUnread(unreadDirectories, labelOf(directory));
           continue;
         }
         visited.add(path);
@@ -561,6 +564,20 @@ export async function listRepositoryPaths(
  */
 function labelOf(segments: readonly string[]): string {
   return segments.length === 0 ? '.' : segments.join('/');
+}
+
+/**
+ * Names a directory that was not read.
+ *
+ * A directory is named once: the same name twice says nothing new, and the
+ * list of the directories the walk never reached is a list of names.
+ *
+ * @param names the names of the directories that were not read
+ * @param name the name of the directory that was not read
+ */
+function nameUnread(names: string[], name: string): void {
+  if (names.includes(name)) return;
+  names.push(name);
 }
 
 /**

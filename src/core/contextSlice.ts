@@ -22,10 +22,15 @@ import { canonicalJson } from './diffHash';
  * team keeps its acceptance criteria in a field of its own, and the caller
  * says which one through
  * {@link SliceExternalContextOptions.acceptanceCriteriaField}.
+ *
+ * The shapes here are the shapes the boundary writes: a field the boundary
+ * could not read is **not** in the bag, and it is named in the answer that
+ * carries the issue.
  */
 export interface JiraIssueFields {
   summary?: string;
   description?: string | null;
+  labels?: string[];
   acceptanceCriteria?: string[] | string | null;
   [customField: string]: unknown;
 }

@@ -928,7 +928,7 @@ describe('the Bitbucket client', () => {
     // The platform named `src` twice in the same listing. The directory is
     // read once — the two namings may name two different directories, and
     // only one of them was read — so the listing says that it is a part of
-    // the tree.
+    // the tree, and the naming that was not read is named.
     queue(
       'bitbucket',
       200,
@@ -951,8 +951,45 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['src/client.ts']);
     expect(answer.value.complete).toBe(false);
+    // The directory the walk never reached is named.
+    expect(answer.value.unreadDirectories).toEqual(['src']);
     // The root and `src` — and nothing twice.
     expect(fake.calls).toHaveLength(2);
+  });
+
+  it('names the directory the platform named twice, by its path from the root', async () => {
+    // The platform named `src/api` twice: once as a path from the root and
+    // once by its name under `src`. The directory is read once, and the
+    // naming that was not read is named as well.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'src/api', type: 'commit_directory' },
+          { path: 'src', type: 'commit_directory' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'client.ts', type: 'commit_file' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'api', type: 'commit_directory' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.paths).toEqual(['src/api/client.ts']);
+    expect(answer.value.complete).toBe(false);
+    // The naming that was not read is named, once.
+    expect(answer.value.unreadDirectories).toEqual(['src/api']);
   });
 
   it('walks a path from the root that reaches deeper than one level', async () => {

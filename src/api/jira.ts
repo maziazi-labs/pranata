@@ -108,10 +108,16 @@ export interface JiraIssueRead {
    * texts. Such a field is named here, so that a caller does not read a
    * ticket without a title as a ticket that has one.
    *
+   * A field of the site that this client **did not ask for** is named here
+   * as well: it was not read, and it is not carried either. A field nobody
+   * looked for may not travel in the answer in a shape nobody read — and
+   * the shape of the acceptance criteria is read by name.
+   *
    * A field the site sent as **empty** is not named: an empty description is
-   * a ticket with no description, and that is known. A title is not empty —
-   * a ticket always has one — so a summary that is not a text is named even
-   * when the site sent it.
+   * a ticket with no description, and that is known, and so are no labels.
+   * A title is not empty — a ticket always has one — so a summary that is
+   * not a text, and a summary that is empty, are named even when the site
+   * sent them.
    */
   unreadableFields: string[];
   /**
@@ -221,11 +227,23 @@ export async function readJiraIssue(
   const criteriaValues = new Map<string, unknown>();
   for (const [index, candidate] of asked.entries()) {
     const probe = probes[index];
-    if (probe === undefined || !probe.ok) {
-      if (probe !== undefined && probe.failure.code !== 'refused') {
-        return { ok: false, failure: probe.failure };
+    if (probe === undefined) {
+      // The probe never arrived: whether the field is there is not known.
+      unreadable.add(candidate);
+      continue;
+    }
+    if (!probe.ok) {
+      if (probe.failure.code === 'refused') {
+        // The site refused to answer for this field: the site does not have
+        // it.
+        refusedCriteriaFields.push(candidate);
+      } else {
+        // The probe could not be read — the site answered with an error, or
+        // the call never arrived. One field that could not be read does not
+        // take the other fields with it: the field is named, and the read of
+        // the ticket goes on.
+        unreadable.add(candidate);
       }
-      refusedCriteriaFields.push(candidate);
       continue;
     }
     const probeFields = readRecord(readRecord(probe.value)?.['fields']);
@@ -322,9 +340,11 @@ interface IssueFieldsRead {
 /**
  * Reads the fields of an issue.
  *
- * The fields of a ticket are a bag of whatever the site keeps on it, and the
- * slice in `src/core/contextSlice.ts` reads the ones it knows. The fields
- * that carry text are read as text here, and the rest is carried as it is.
+ * The fields of a ticket are read into the shapes they are declared with:
+ * the title, the description and the labels here, and the fields of the
+ * criteria in the shape the slice in `src/core/contextSlice.ts` reads. A
+ * field of the site that nobody asked for is **not** carried: the caller
+ * names it, and a caller that needs a field names it.
  *
  * @param body the body of the answer
  * @param asked the criteria fields that were asked for
@@ -354,12 +374,12 @@ function readIssueFields(
   const unreadableFields: string[] = [];
 
   const summary = readString(issueFields['summary']);
-  if (summary !== null) {
+  if (summary !== null && summary.trim().length > 0) {
     fields.summary = summary;
   } else {
-    // A title is not empty: a site that answered without a title, or with a
-    // title that is not a text, has not told this client what the ticket is
-    // about.
+    // A title is not empty: a site that answered without a title, with a
+    // title that is not a text, or with an empty one, has not told this
+    // client what the ticket is about.
     unreadableFields.push('summary');
   }
 
@@ -385,14 +405,12 @@ function readIssueFields(
     // The site did not carry the labels: whether the ticket has any is not
     // known.
     unreadableFields.push('labels');
-  } else if (issueFields['labels'] === null) {
-    // The site carried no labels: the ticket has none, and that is known.
-    fields['labels'] = [];
   } else {
     const labels = readLabels(issueFields['labels']);
     if (labels === null) {
       // The site carried the labels in a shape this client cannot read: a
-      // list of anything else is not a list of labels.
+      // list of anything else is not a list of labels, and `null` is not a
+      // list of labels either.
       unreadableFields.push('labels');
     } else {
       fields['labels'] = labels;
@@ -422,7 +440,7 @@ function readIssueFields(
     fields[candidate] = criteria;
   }
 
-  for (const [name, value] of Object.entries(issueFields)) {
+  for (const name of Object.keys(issueFields)) {
     // The fields that were read are not read again: a field that is not a
     // text — a summary that is `null`, say — must not be carried against
     // the type it is declared with.
@@ -432,7 +450,12 @@ function readIssueFields(
     // this client could not read, and the answer may not carry it as well.
     if (named.includes(name)) continue;
     if (Object.hasOwn(fields, name)) continue;
-    fields[name] = value;
+    // A field of the site that this client did not ask for is **not**
+    // carried: it would travel in the answer in a shape nobody read, and the
+    // shape of the acceptance criteria is read by name — a field nobody
+    // looked for may not become the criteria of the ticket. It is named
+    // instead, like every other field this client could not read.
+    unreadableFields.push(name);
   }
 
   const payload: JiraIssuePayload = { fields };

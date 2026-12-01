@@ -60,11 +60,17 @@ this file is the contract a reviewer needs.
    which one it was.
 8. **What could not be read is named.** A field the site refused, a field
    the site answered for without carrying, a field this client did not ask
-   for, a field of the ticket that the site did not carry, a field of the
-   ticket that the site carried in a shape this client cannot read, an entry
-   of the tree whose type could not be read, a directory that was not walked:
-   the answer says so, so that the caller can tell a thing that is not there
-   from a thing that could not be read.
+   for, a field of the site that nobody asked for, a field of the ticket
+   that the site did not carry, a field of the ticket that the site carried
+   in a shape this client cannot read, a probe that could not be read, an
+   entry of the tree whose type could not be read, a directory that was not
+   walked: the answer says so, so that the caller can tell a thing that is
+   not there from a thing that could not be read.
+9. **What was not asked for is not carried.** A field of the site that this
+   client did not ask for travels in the answer only as a name: it would
+   travel in a shape nobody read, and the shape of the acceptance criteria
+   is read by name — a field nobody looked for may not become the criteria
+   of the ticket.
 
 ## What a caller gets
 
@@ -198,14 +204,27 @@ description that is neither a text nor a document, labels that are not a list
 of texts. Such a field is named (`unreadableFields`), so that a caller does
 not read a ticket without a title as a ticket that has one. A field the site
 carried as **empty** is not named: an empty description is a ticket with no
-description, and that is known. A title is not empty — a ticket always has
-one — so a summary that is not a text is named even when the site sent it.
+description, and that is known, and so are no labels — a list of no labels
+is a list of labels. A title is not empty — a ticket always has one — so a
+summary that is not a text, and a summary that is empty, are named even when
+the site sent them. The labels follow the same rule: `null` is not a list of
+labels, and it is named.
+
+A field of the site that this client **did not ask for** is named as well,
+and it is not carried: it would travel in the answer in a shape nobody read,
+and the shape of the acceptance criteria is read by name — a field nobody
+looked for may not become the criteria of the ticket. A caller that needs a
+field of the ticket names it.
 
 A **probe** asks for one field, and it reads one field: a field the site
 volunteers in the answer to a probe is not read. The field the probe asked
 for is named as one this client cannot read, and the volunteered value is
 left out — the client asked for one field, and a field it did not ask for is
-not a field it may rely on.
+not a field it may rely on. A probe that could not be read — the site
+answered with an error, or the call never arrived — does not take the other
+fields with it: the field is named, and the read of the ticket goes on. Only
+a refusal is a refusal of the **field**: the site does not have it, and it
+is named as refused.
 
 The number of criteria fields one read of an issue asks for is **bounded**:
 the fields beyond the bound are not asked for, and they are named, because
@@ -304,10 +323,10 @@ is also the one listing that has to say **which** of its directories were
 left out: the listing carries them in `unreadDirectories`. A directory the
 walk never reached, a directory whose calls were spent, a directory whose
 name could not go into a path, a directory whose pages ran out, an entry
-whose type could not be read and a path that names a directory outside the
-one that was read are six different things, and all six are named. The root
-of the repository is written as `.`: it is the only directory that has no
-name of its own.
+whose type could not be read, a path that names a directory outside the
+one that was read and a directory the platform named **twice** are seven
+different things, and all seven are named. The root of the repository is
+written as `.`: it is the only directory that has no name of its own.
 
 The platform normally names the entries of a directory by their name in it.
 When it names one by a **path from the root** instead, the walk goes on with
@@ -323,7 +342,7 @@ that is named **twice**, once by its name and once by a path from the root,
 is read **once**: its files are listed once, and the calls of the listing are
 spent once. The two namings may name two different directories, and only one
 of them was read, so the listing answers `complete: false` for that reason
-as well.
+as well, and the naming that was not read is named.
 
 The envelope of a Bitbucket list names the length of the page (`pagelen`),
 the number of the page (`page`) and the address of the next page (`next`). It
