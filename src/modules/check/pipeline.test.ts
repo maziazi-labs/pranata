@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
-import { eventScope } from '../../data/kvsStore';
-import type { WriteScope } from '../../data/kvsStore';
+import { eventScope, prClaimKey } from '../../data/kvsStore';
+import type { LlmClaim, LlmClaimOptions, WriteScope } from '../../data/kvsStore';
 import type { LlmOutcome } from '../../llm/client';
 import type { PrAudit } from '../../llm/schemas';
 import {
@@ -41,6 +41,12 @@ const reasoning = vi.hoisted(() => ({
 const store = vi.hoisted(() => ({
   entries: new Map<string, unknown>(),
   setCalls: [] as { key: string; value: unknown }[],
+}));
+
+/** What the claim says, and how often the claim was released. */
+const claims = vi.hoisted(() => ({
+  mode: 'real' as 'real' | 'already-audited',
+  released: 0,
 }));
 
 vi.mock('../../api/bitbucket', () => ({
@@ -88,6 +94,46 @@ vi.mock('@forge/kvs', () => ({
     },
   },
 }));
+
+// The store is the real one, so the claim, the cache and the cooldown are the
+// real ones. Only the two ends of the claim are watched: what the claim says,
+// and how often the claim was released.
+vi.mock('../../data/kvsStore', async () => {
+  const actual = (await vi.importActual('../../data/kvsStore')) as {
+    claimLlmRun: (scope: WriteScope, options: LlmClaimOptions) => Promise<LlmClaim>;
+    completeLlmRun: (
+      scope: WriteScope,
+      repoUuid: string,
+      prId: number | string,
+    ) => Promise<boolean>;
+  };
+
+  return {
+    ...(actual as object),
+    async claimLlmRun(scope: WriteScope, options: LlmClaimOptions): Promise<LlmClaim> {
+      if (claims.mode === 'already-audited') {
+        return {
+          allowed: false,
+          reason: 'already-audited',
+          retryAfterMs: 0,
+          lastRunAt: options.now ?? Date.now(),
+          lastRunDiffHash: options.diffHash ?? null,
+          lastRunContextDigest: options.contextDigest ?? null,
+          lastRunState: 'readable',
+        };
+      }
+      return actual.claimLlmRun(scope, options);
+    },
+    async completeLlmRun(
+      scope: WriteScope,
+      repoUuid: string,
+      prId: number | string,
+    ): Promise<boolean> {
+      claims.released += 1;
+      return actual.completeLlmRun(scope, repoUuid, prId);
+    },
+  };
+});
 
 /** The diff the platform answers with. */
 const DIFF = [
@@ -222,6 +268,8 @@ beforeEach(() => {
 
   store.entries.clear();
   store.setCalls.length = 0;
+  claims.mode = 'real';
+  claims.released = 0;
 });
 
 describe('the gate of the check', () => {
@@ -362,5 +410,34 @@ describe('the gate of the check', () => {
     expect(second.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_MODEL_HELD,
     );
+  });
+});
+
+describe('the claim of the check', () => {
+  it('releases the claim when the run took it', async () => {
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(claims.released).toBe(1);
+    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
+  });
+
+  it('leaves the claim of another run alone when the answer came from the cache', async () => {
+    // A run that answers from the cache took no claim, so it may not release
+    // one: the claim of the run that is still asking the model is not its own.
+    claims.mode = 'already-audited';
+    store.entries.set(prClaimKey('repo-uuid', 2), { id: 'other-run', at: Date.now() });
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(claims.released).toBe(0);
+    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(true);
   });
 });

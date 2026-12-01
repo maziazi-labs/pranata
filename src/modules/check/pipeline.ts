@@ -455,7 +455,12 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     scope: input.scope,
   });
 
-  await completeLlmRun(input.scope, input.pr.repoUuid, input.pr.prId);
+  if (claim.allowed) {
+    // The claim is released only when this run took it. A run that answered
+    // from the cache took no claim, and releasing one it does not hold would
+    // let a second run start while the first one is still asking the model.
+    await completeLlmRun(input.scope, input.pr.repoUuid, input.pr.prId);
+  }
 
   if (answer.kind !== 'answered') {
     // The reasoning layer has a sentence for every way a run can end, and it
