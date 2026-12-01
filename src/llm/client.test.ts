@@ -629,6 +629,18 @@ describe('the reasoning layer', () => {
     expect(fake.chatCalls).toHaveLength(0);
   });
 
+  it('asks again when the marker of a cut-off cannot be read', async () => {
+    // The store holds something that is not a marker. A marker that cannot
+    // be read is not a marker that is not there: the run asks the model,
+    // because the marker only ever saves a call.
+    fake.store.set(cutOffMarkerKey(DIFF_HASH, CONTEXT_DIGEST), 'not a marker');
+
+    const outcome = await auditDiff(request());
+
+    expect(outcome.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
+  });
+
   it('says it could not check this one when the platform sent no answer at all', async () => {
     fake.response = undefined;
 

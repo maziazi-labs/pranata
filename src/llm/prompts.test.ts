@@ -191,6 +191,27 @@ describe('the budget of the context', () => {
     }
   });
 
+  it('leaves a diff of exactly the budget room inside the budget, with a note beside it', () => {
+    // The note is a part of the frame of the diff section, so it is counted
+    // against the room the diff has.
+    const other = '### Decisions written down\n<decisions>\n- Payments Architecture\n</decisions>';
+    const note = 'Two files were left out of the diff.';
+    const frame = auditDiffFrame(['src/export/report.ts'], note);
+    const room = auditDiffBudget(other, frame);
+    const packed = 'z'.repeat(room * CHAR_PER_TOKEN);
+
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: packed,
+      packedNote: note,
+    });
+
+    expect(estimateTokens(built.user)).toBeLessThanOrEqual(auditUserMessageBudget());
+  });
+
   it('leaves a diff with a closing marker in it inside the budget of the call', () => {
     // The marker inside the diff is broken up with a replacement of the
     // same length, so the escaping costs the text nothing and the diff
@@ -237,6 +258,20 @@ describe('the budget of the context', () => {
 });
 
 describe('the diff section', () => {
+  it('is there when the diff has text and the changed file list does not', () => {
+    const built = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: [],
+      writtenRules: [],
+      changedFiles: [],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    expect(built.user).toContain('### Diff');
+    expect(built.user).toContain('+const file = writeInvoice(invoice);');
+  });
+
   it('is the frame with the diff written into it', () => {
     const built = buildAuditPrompt({
       issueKey: 'PROJ-114',
