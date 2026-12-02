@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mergeCheck, reasonOfUnknown, targetOf } from './mergeCheck';
-import { REASON_MERGE_BLOCKED, REASON_MERGE_CLEARED } from './reasons';
+import { REASON_CHECKED_WITH_GAPS, REASON_MERGE_BLOCKED, REASON_MERGE_CLEARED } from './reasons';
 import { prStateKey } from '../../data/kvsStore';
+import { decideMergeGate } from '../../core/mergeGate';
 import type { MergeGateRead } from '../../core/mergeGate';
 import type { PrState } from '../../data/kvsStore';
 import type * as KvsStore from '../../data/kvsStore';
@@ -627,6 +628,22 @@ describe('the sentences of the gate', () => {
 
   it('says what a clearance says, when it is asked about a clearance', () => {
     expect(reasonOfUnknown({ kind: 'state', status: 'READY_FOR_LEAD', failures: [] })).toBe(REASON_MERGE_CLEARED);
+  });
+
+  it('says what a check with gaps says, and holds nothing', () => {
+    // The deterministic checks passed and an advisory one could not tell: the
+    // gate holds nothing, and it is not a clearance either.
+    const decision = decideMergeGate({
+      kind: 'state',
+      status: 'CHECKED_WITH_GAPS',
+      failures: [],
+    });
+
+    expect(decision.outcome).toBe('unknown');
+    expect(decision.blocks).toBe(false);
+    expect(reasonOfUnknown({ kind: 'state', status: 'CHECKED_WITH_GAPS', failures: [] })).toBe(
+      REASON_CHECKED_WITH_GAPS,
+    );
   });
 
   it('refuses a status it does not know', () => {

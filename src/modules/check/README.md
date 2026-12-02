@@ -58,7 +58,7 @@ auditDiff()                the cache first, then the model — with a claim in h
 readCachedAudit()          the cache alone, when the run holds no claim
         │
         ▼
-the gate                   NEEDS_FIX, READY_FOR_LEAD, or nothing at all
+the gate                   NEEDS_FIX, READY_FOR_LEAD, CHECKED_WITH_GAPS, or nothing at all
 ```
 
 **One batch.** Every read that does not depend on another is read in a single
@@ -165,7 +165,16 @@ The gate reads the verdict, and it is the only thing that writes a status.
 |---|---|
 | A deterministic check failed with a blocking finding | `NEEDS_FIX` |
 | Every deterministic check answered, and nothing held it back | `READY_FOR_LEAD` |
+| The **deterministic** checks answered and passed, and only an **advisory** one could not tell | `CHECKED_WITH_GAPS` |
 | Anything else — a check that could not tell | **nothing** |
+
+The third row is the one a hold would otherwise outlive. `CHECKED_WITH_GAPS`
+means *not held, not passed*: the deterministic checks passed and an advisory
+one could not answer — the model was out of reach, or there was nothing to
+ask it about. The run says what it could and could not decide, and the gate
+reads that state as `unknown`: it holds nothing, and it is not a clearance
+either. A run whose **deterministic** checks could not answer writes nothing
+at all, because a check that could not tell may never lift a hold (R9).
 
 Three rules decide which row a pull request falls into, and none of them is
 new here — they are the rules of the core (`src/core/checkVerdict.ts`):
@@ -254,10 +263,15 @@ difference. A commit that does not look like a commit is not named at all.
 again.** The gate is faithful to the status it reads: while the state says
 `NEEDS_FIX`, the merge stops — even when the failure behind it has been
 fixed. The pipeline writes a new state only when it decided something, and
-many runs decide nothing: a pull request whose title carries no ticket key, a
-burst of pushes that holds the model run back, a site with no model the check
-can reach — each of them writes nothing, so the state the pull request had is
-the state it keeps. A hold lifts only on a run that answers whole.
+many runs decide nothing: a burst of pushes that holds the model run back, a
+site with no model the check can reach, a pull request whose changed files
+could not be listed — each of them writes nothing, so the state the pull
+request had is the state it keeps. A hold lifts only on a run that decides
+about the **deterministic** checks: a run that answers whole clears it, and
+a run whose deterministic checks passed while an advisory one could not tell
+writes `CHECKED_WITH_GAPS`, which the gate reads as `unknown` and never
+blocks. So a hold does not outlive the deterministic failure that caused it
+— and it is still lifted by nothing else.
 
 This is written down rather than papered over, and it is **worse than it
 looks**: a run that answers only half — the deterministic checks pass and an

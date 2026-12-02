@@ -433,7 +433,9 @@ describe('the press of the panel', () => {
 
     const pressed = await pressTheCheck();
 
-    expect(pressed.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(pressed.status).toBe('CHECKED_WITH_GAPS');
     expect(pressed.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_MODEL_HELD,
     );
@@ -449,7 +451,9 @@ describe('the press of the panel', () => {
 
     const pressed = await pressTheCheck();
 
-    expect(pressed.status).toBeNull();
+    // The answer was cut off, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(pressed.status).toBe('CHECKED_WITH_GAPS');
     expect(pressed.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_CUT_OFF,
     );
@@ -466,7 +470,7 @@ describe('the press of the panel', () => {
     });
 
     expect(model.chatCalls).toHaveLength(1);
-    expect(event.status).toBeNull();
+    expect(event.status).toBe('CHECKED_WITH_GAPS');
     expect(event.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_CUT_OFF,
     );

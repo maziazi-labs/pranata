@@ -25,7 +25,9 @@
  *   could not tell, and the merge goes through (R9).
  * - **A check that could not answer is never a clearance either.** Only
  *   `READY_FOR_LEAD` says that the check passed, and a gate that does not
- *   know may not say so.
+ *   know may not say so. `CHECKED_WITH_GAPS` — the deterministic checks
+ *   passed and an advisory one could not tell — is such a state: it holds
+ *   nothing, and it is not a clearance.
  *
  * The rules are pure functions over plain data, so they are unit-tested
  * without a tunnel, a dev site or a quota.
@@ -89,7 +91,9 @@ export interface MergeGateDecision {
  *
  * The status is read, and only the status decides: `NEEDS_FIX` holds the
  * merge, `READY_FOR_LEAD` clears it, and every other answer is `unknown` —
- * which holds nothing and is not a clearance either.
+ * which holds nothing and is not a clearance either. `CHECKED_WITH_GAPS`
+ * is one of those: the deterministic checks passed and an advisory one could
+ * not tell, so the gate holds nothing.
  *
  * The failures travel with the decision, so that the message a person reads
  * names the things to fix. They are never a reason of their own: a state

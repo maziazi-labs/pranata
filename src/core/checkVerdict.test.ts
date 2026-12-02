@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deterministicOutcome,
   effectiveCheckOutcome,
   effectiveHeuristicOutcome,
   verdictBlocks,
@@ -214,6 +215,30 @@ describe('verdictOutcome', () => {
       checks: [check({ outcome: 'pass', degraded: { status: 'unknown', reason: ROVO_UNAVAILABLE } })],
     });
     expect(verdictOutcome(degraded)).toBe('unknown');
+  });
+});
+
+describe('deterministicOutcome', () => {
+  it('reads the deterministic checks alone', () => {
+    expect(deterministicOutcome(verdict())).toBe('pass');
+    expect(deterministicOutcome(verdict({ checks: [check({ outcome: 'fail' })] }))).toBe('fail');
+    expect(deterministicOutcome(verdict({ checks: [check({ outcome: 'unknown' })] }))).toBe('unknown');
+    expect(deterministicOutcome(verdict({ checks: [check({ outcome: 'skipped' })] }))).toBe('skipped');
+  });
+
+  it('says unknown when no deterministic check ran at all', () => {
+    expect(deterministicOutcome(verdict({ checks: [] }))).toBe('unknown');
+  });
+
+  it('ignores the heuristics, however they went', () => {
+    // A heuristic that could not tell holds the **whole** verdict back from
+    // being a pass, but it never changes what the deterministic checks said:
+    // that is what tells a verdict that is a pass from a verdict that is a
+    // pass as far as the deterministic checks go.
+    expect(
+      deterministicOutcome(verdict({ heuristics: [heuristic({ outcome: 'unknown' })] })),
+    ).toBe('pass');
+    expect(deterministicOutcome(verdict({ heuristics: [heuristic()] }))).toBe('pass');
   });
 });
 

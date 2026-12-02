@@ -57,7 +57,13 @@ import { sliceExternalContext, slicedContextText } from '../../core/contextSlice
 import { classifyChangedFile, evaluateTestEvidence } from '../../core/testEvidence';
 import { evaluateMixedIntent } from '../../core/mixedIntentHeuristic';
 import { toCheckResult, toHeuristicResult } from '../../core/checkResults';
-import { verdictBlocks, verdictDegradations, verdictFindings, verdictOutcome } from '../../core/checkVerdict';
+import {
+  deterministicOutcome,
+  verdictBlocks,
+  verdictDegradations,
+  verdictFindings,
+  verdictOutcome,
+} from '../../core/checkVerdict';
 import { rankByRisk } from '../../core/riskRank';
 import type { BugHistoryEntry, RankedFile } from '../../core/riskRank';
 import type {
@@ -320,13 +326,25 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // answered and found nothing clears it; anything else decided nothing, and
   // nothing is written. A check that could not answer is never a pass, and it
   // never blocks.
+  //
+  // The third case is the one a hold would otherwise outlive: the
+  // **deterministic** checks answered and passed, and only an **advisory**
+  // one could not tell. The run decided what it could and could not decide
+  // everything, so it is neither a pass nor a hold — and it says so, rather
+  // than leaving the state of the last run that held the pull request behind
+  // as if it were still true. A run whose **deterministic** checks could not
+  // answer writes nothing at all: a check that could not tell may never lift
+  // a hold (R9).
   const blocks = verdictBlocks(verdict);
   const outcome = verdictOutcome(verdict);
+  const deterministic = deterministicOutcome(verdict);
   const status: PullRequestStatus | null = blocks
     ? 'NEEDS_FIX'
     : outcome === 'pass'
       ? 'READY_FOR_LEAD'
-      : null;
+      : deterministic === 'pass'
+        ? 'CHECKED_WITH_GAPS'
+        : null;
 
   let written = false;
   if (status !== null) {

@@ -24,12 +24,14 @@ import { runCheck } from './pipeline';
 import type { CheckRunResult } from './pipeline';
 import {
   PANEL_BADGE_BEHIND_MAIN,
+  PANEL_BADGE_CHECKED_WITH_GAPS,
   PANEL_BADGE_CLEARED,
   PANEL_BADGE_HOLDING,
   PANEL_BADGE_MERGED,
   PANEL_BADGE_NOT_CHECKED,
   PANEL_BADGE_SENT_BACK,
   PANEL_BADGE_UNKNOWN,
+  REASON_CHECKED_WITH_GAPS,
   REASON_MERGE_ALREADY_MERGED,
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_NOT_CHECKED,
@@ -298,6 +300,8 @@ function wordsOf(decision: PanelDecision): { badge: string; headline: string } {
       return { badge: PANEL_BADGE_HOLDING, headline: panelHoldingHeadline(decision.fixCount) };
     case 'READY_FOR_LEAD':
       return { badge: PANEL_BADGE_CLEARED, headline: REASON_PANEL_CLEARED };
+    case 'CHECKED_WITH_GAPS':
+      return { badge: PANEL_BADGE_CHECKED_WITH_GAPS, headline: REASON_CHECKED_WITH_GAPS };
     case 'RETURNED_FOR_FIX':
       return { badge: PANEL_BADGE_SENT_BACK, headline: REASON_MERGE_SENT_BACK };
     case 'OUTDATED_WITH_MAIN':

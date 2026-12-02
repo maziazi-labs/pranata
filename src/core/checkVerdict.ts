@@ -100,6 +100,40 @@ export function effectiveHeuristicOutcome(result: HeuristicResult): CheckOutcome
  * nothing was decided.
  */
 export function verdictOutcome(verdict: CheckVerdict): CheckOutcome {
+  const deterministic = deterministicOutcome(verdict);
+  if (deterministic === 'fail') {
+    return 'fail';
+  }
+  if (deterministic === 'unknown') {
+    return 'unknown';
+  }
+  if (verdict.heuristics.some((heuristic) => effectiveHeuristicOutcome(heuristic) === 'unknown')) {
+    return 'unknown';
+  }
+  return deterministic;
+}
+
+/**
+ * What the **deterministic checks alone** concluded about the pull request.
+ *
+ * The verdict is read from the deterministic checks, and this is that read
+ * without the heuristics: a failure wins, an unknown comes next, a verdict
+ * whose deterministic checks were all skipped is `skipped`, and everything
+ * else is a pass. A verdict with no deterministic check at all is `unknown`:
+ * the checks that were supposed to run did not, and nothing was decided.
+ *
+ * The heuristic never decides the verdict, but it can hold it back from being
+ * a pass — and that is what this function is for: it says whether the
+ * **deterministic** part answered, so that a caller can tell a verdict that
+ * is a pass from a verdict that is a pass **as far as the deterministic
+ * checks go**. A run whose deterministic checks passed and whose advisory
+ * one could not tell is neither a pass nor a failure: it is a check that
+ * answered what it could, and nothing more.
+ *
+ * @param verdict the verdict to read
+ * @returns what the deterministic checks alone concluded
+ */
+export function deterministicOutcome(verdict: CheckVerdict): CheckOutcome {
   if (verdict.checks.length === 0) {
     return 'unknown';
   }
@@ -110,9 +144,6 @@ export function verdictOutcome(verdict: CheckVerdict): CheckOutcome {
     return 'fail';
   }
   if (outcomes.includes('unknown')) {
-    return 'unknown';
-  }
-  if (verdict.heuristics.some((heuristic) => effectiveHeuristicOutcome(heuristic) === 'unknown')) {
     return 'unknown';
   }
   if (outcomes.every((outcome) => outcome === 'skipped')) {

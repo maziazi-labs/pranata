@@ -40,6 +40,7 @@ import { unwrapUuid } from '../../core/uuid';
 import { readPrState } from '../../data/kvsStore';
 import type { PrStateRead } from '../../data/kvsStore';
 import {
+  REASON_CHECKED_WITH_GAPS,
   REASON_MERGE_ALREADY_MERGED,
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_BLOCKED,
@@ -349,6 +350,11 @@ export function reasonOfUnknown(read: MergeGateRead): string {
       return REASON_MERGE_BEHIND_MAIN;
     case 'MERGED':
       return REASON_MERGE_ALREADY_MERGED;
+    case 'CHECKED_WITH_GAPS':
+      // The check answered what it could and could not answer everything: the
+      // deterministic checks passed and an advisory one could not tell. The
+      // gate holds nothing, and it is not a clearance either.
+      return REASON_CHECKED_WITH_GAPS;
     case 'NEEDS_FIX':
       // A hold never reaches here: the decision is `blocked` and the
       // sentence of a hold is the one that names the things to fix.
