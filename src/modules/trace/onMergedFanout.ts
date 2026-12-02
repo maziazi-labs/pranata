@@ -42,8 +42,9 @@ import {
 } from '../../data/ownershipRepo';
 import type { DeliveryEventRecord, OwnershipRecord } from '../../data/ownershipRepo';
 import { COLUMN_LIMITS } from '../../data/sqlSchema';
-import { findOverlaps } from '../watch/overlap';
-import type { MergedPullRequest, OverlapResult } from '../watch/overlap';
+import { runOverlapRadar } from '../watch/overlapRadar';
+import type { OverlapRadarResult } from '../watch/overlapRadar';
+import type { MergedPullRequest } from '../watch/overlap';
 
 /** How many files a warning about an overlap may name. */
 const MAX_DETAIL_FILES = 20;
@@ -137,7 +138,7 @@ export async function onMergedFanout(event: MergedEvent): Promise<void> {
   // 3. The overlap radar of the Watch module. It runs even when the writes
   // above failed: a pull request that landed is a fact whether the app
   // managed to write it down or not.
-  await warnAboutOverlaps(prKey, repository.uuid, prId, files, mergedAt);
+  await warnAboutOverlaps(prKey, repository.uuid, prId, files, mergedAt, scope);
 
   // 4. The store is cleaned of everything the pull request left behind.
   await cleanUp(scope, prKey, repository.uuid, prId);
@@ -218,6 +219,7 @@ async function recordMerge(prKey: string, fileCount: number, mergedAt: Date): Pr
  * @param prId its number
  * @param files the files it changed
  * @param mergedAt when it landed
+ * @param scope the scope of the merge event
  * @returns nothing
  */
 async function warnAboutOverlaps(
@@ -226,13 +228,14 @@ async function warnAboutOverlaps(
   prId: number,
   files: string[],
   mergedAt: Date,
+  scope: EventScope,
 ): Promise<void> {
   if (files.length === 0) {
     console.warn(`pranata: the overlap of ${prKey} was not checked — no file was read`);
     return;
   }
 
-  const result = await radar({ repoUuid, prId, files });
+  const result = await radar({ repoUuid, prId, files }, scope, mergedAt.getTime());
   if (result === null) {
     // The radar fell over. The cleanup of the store still has to happen, so
     // the failure is said out loud and the handler goes on.
@@ -240,6 +243,9 @@ async function warnAboutOverlaps(
   }
   if (!result.complete) {
     console.warn(`pranata: the overlap of ${prKey} was not checked whole: ${result.reason}`);
+  }
+  if (result.reason !== null) {
+    console.warn(`pranata: the overlap radar of ${prKey} had gaps: ${result.reason}`);
   }
 
   for (const collision of result.collisions) {
@@ -264,11 +270,17 @@ async function warnAboutOverlaps(
  * The result of the overlap radar, when the radar could answer.
  *
  * @param merged the pull request that landed
- * @returns what the radar found, or `null` when it fell over
+ * @param scope the scope of the merge event
+ * @param now the moment the pull request landed
+ * @returns what the radar did, or `null` when it fell over
  */
-async function radar(merged: MergedPullRequest): Promise<OverlapResult | null> {
+async function radar(
+  merged: MergedPullRequest,
+  scope: EventScope,
+  now: number,
+): Promise<OverlapRadarResult | null> {
   try {
-    return await findOverlaps(merged);
+    return await runOverlapRadar(merged, scope, now);
   } catch (error) {
     console.warn(`pranata: the overlap radar fell over: ${messageOf(error)}`);
     return null;

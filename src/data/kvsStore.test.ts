@@ -17,6 +17,7 @@ import {
   MAX_FAILURE_BYTES,
   MAX_PATH_BYTES,
   MAX_PR_FILES,
+  markOutdatedWithMain,
   MAX_STATE_FAILURES,
   MIN_CLAIM_HOLD_MS,
   normalizePrId,
@@ -26,6 +27,7 @@ import {
   prFilesKey,
   prLastLlmRunAtKey,
   prStateKey,
+  prStaleReminderKey,
   prTakeoverKey,
   pressScope,
   readAuditCache,
@@ -35,13 +37,16 @@ import {
   readOpenPrIndex,
   readPrFiles,
   readPrState,
+  readStaleReminder,
   removeOpenPr,
   savePrFiles,
   savePrState,
+  scheduledScope,
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
   writeGuideCache,
+  writeStaleReminder,
   type ActionScope,
   type CacheParser,
   type EventScope,
@@ -2077,5 +2082,116 @@ describe('kvsStore — render paths read', () => {
     await readLastLlmRun(REPO, 7);
 
     expect(fake.counters.writes).toBe(writesAfterSetup);
+  });
+});
+
+describe('kvsStore — the reminder of a stale pull request', () => {
+  it('keys the reminder under the pull request itself', () => {
+    expect(prStaleReminderKey(REPO, 7)).toBe(`pr:${BARE_REPO}:7:staleReminder`);
+  });
+
+  it('reads nothing as nothing', async () => {
+    expect(await readStaleReminder(REPO, 7)).toEqual({ kind: 'missing' });
+  });
+
+  it('claims the reminder once and refuses the second claim', async () => {
+    const first = await writeStaleReminder(scheduledScope(), REPO, 7, 1_700_000_000_000);
+    const second = await writeStaleReminder(scheduledScope(), REPO, 7, 1_700_000_100_000);
+
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    expect(await readStaleReminder(REPO, 7)).toEqual({
+      kind: 'found',
+      remindedAt: '2023-11-14T22:13:20.000Z',
+    });
+  });
+
+  it('does not claim a reminder twice when the install ignores the policy', async () => {
+    fake.switches.ignoreFailIfExists = true;
+
+    const first = await writeStaleReminder(scheduledScope(), REPO, 7, 1_700_000_000_000);
+    const second = await writeStaleReminder(scheduledScope(), REPO, 7, 1_700_000_100_000);
+
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+  });
+
+  it('refuses a scope that was not handed out for the sweep', async () => {
+    await expect(
+      writeStaleReminder({ kind: 'scheduled' } as never, REPO, 7),
+    ).rejects.toThrow(KvsStoreError);
+    await expect(
+      writeStaleReminder(eventScope(EVENT) as never, REPO, 7),
+    ).rejects.toThrow(KvsStoreError);
+  });
+
+  it('keeps the writes of a pull request away from the sweep', async () => {
+    await expect(savePrState(scheduledScope() as never, REPO, 7, state())).rejects.toThrow(
+      KvsStoreError,
+    );
+    await expect(savePrFiles(scheduledScope() as never, REPO, 7, ['src/a.ts'])).rejects.toThrow(
+      KvsStoreError,
+    );
+  });
+
+  it('says so when the store cannot be reached', async () => {
+    fake.unreadableKeys.add(prStaleReminderKey(REPO, 7));
+
+    expect((await readStaleReminder(REPO, 7)).kind).toBe('unavailable');
+  });
+
+  it('says so when the stored reminder is not the shape it writes', async () => {
+    fake.store.set(prStaleReminderKey(REPO, 7), 42);
+
+    expect((await readStaleReminder(REPO, 7)).kind).toBe('unreadable');
+  });
+
+  it('dies with the pull request it belongs to', async () => {
+    await writeStaleReminder(scheduledScope(), REPO, 7, 1_700_000_000_000);
+
+    await cleanupPullRequest(eventScope(EVENT), REPO, 7);
+
+    expect(await readStaleReminder(REPO, 7)).toEqual({ kind: 'missing' });
+  });
+});
+
+describe('kvsStore — moving a pull request behind main', () => {
+  it('keeps what the state said and moves only the status', async () => {
+    await savePrState(eventScope(EVENT), REPO, 7, state());
+
+    const result = await markOutdatedWithMain(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+
+    expect(result).toEqual({ kind: 'written' });
+    expect(await readPrState(REPO, 7)).toEqual({
+      kind: 'found',
+      state: state({
+        status: 'OUTDATED_WITH_MAIN',
+        decidedAt: '2023-11-14T22:13:20.000Z',
+      }),
+    });
+  });
+
+  it('writes nothing when the pull request is already behind main', async () => {
+    await savePrState(eventScope(EVENT), REPO, 7, state({ status: 'OUTDATED_WITH_MAIN' }));
+
+    const result = await markOutdatedWithMain(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+
+    expect(result).toEqual({ kind: 'unchanged' });
+  });
+
+  it('says so when the pull request was never checked', async () => {
+    expect(await markOutdatedWithMain(eventScope(EVENT), REPO, 7)).toEqual({ kind: 'missing' });
+  });
+
+  it('says so when the state cannot be read', async () => {
+    fake.unreadableKeys.add(prStateKey(REPO, 7));
+
+    expect((await markOutdatedWithMain(eventScope(EVENT), REPO, 7)).kind).toBe('unreadable');
+  });
+
+  it('refuses a scope that was not handed out', async () => {
+    await expect(markOutdatedWithMain({ kind: 'event' } as never, REPO, 7)).rejects.toThrow(
+      KvsStoreError,
+    );
   });
 });

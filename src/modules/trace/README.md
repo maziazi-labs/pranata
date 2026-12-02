@@ -33,7 +33,8 @@ repository rather than in a plan document.
 | `../../api/adf.ts` | The text of a field of a ticket, whether it is written as a text or as a document. |
 | `../../data/ownershipRepo.ts` | The Trace index and the delivery log: the tables, the bounds, and the refusals. |
 | `../../data/kvsStore.ts` | The store of the app: the scope of a write, and the cleanup of a pull request. |
-| `../watch/overlap.ts` | The overlap radar of the Watch module, which the fan-out calls. |
+| `../watch/overlap.ts` | The detection of the overlap, of the Watch module. |
+| `../watch/overlapRadar.ts` | The overlap radar of the Watch module, which the fan-out calls: the state move, the comment and the advice. |
 
 ## The fan-out
 
@@ -126,7 +127,9 @@ The radar says what it could not look at: a pull request that was never
 checked has no cached file list, and "no list" is not "no overlap".
 
 The warning itself — what a person is told, and the badge on the pull
-request — belongs to the Watch module's own work.
+request — belongs to the Watch module's own work: the fan-out calls
+`runOverlapRadar()`, and the radar of the Watch module moves the state,
+posts the comment and asks the model for one sentence.
 
 ## The attribution of a bug
 

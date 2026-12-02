@@ -46,6 +46,12 @@ modules:
     # nobody checked is checked the way the panel's button checks it.
     - key: pranata-rovo-agent
       handler: rovo/agent.handler
+    # The hourly sweep of the Watch module. It looks at the index of the open
+    # pull requests — never at a scan of the keys — and reminds a pull request
+    # that has been quiet for hours. It writes one key, the reminder of that
+    # pull request, and it may write nothing else.
+    - key: pranata-watch-sweep
+      handler: modules/watch/sweepStale.onScheduledSweep
 
   # The action the Rovo agent calls. The agent module below may only name an
   # action, so the handler of the function above is reachable from the agent
@@ -86,6 +92,14 @@ modules:
       function: pranata-trace-on-rejected
       events:
         - avi:bitbucket:rejected:pullrequest
+
+  # The watchdog of the Watch module. The platform calls it every hour, and
+  # the sweep it runs looks at the index of the open pull requests and reminds
+  # the ones that have been quiet for hours — at most once per pull request.
+  scheduledTrigger:
+    - key: pranata-stale-sweep
+      function: pranata-watch-sweep
+      interval: hour
 
   # The panel of the Check module: the surface a developer reads about a
   # pull request. It reads the state the check wrote and it never writes it —

@@ -427,6 +427,21 @@ export interface PressScope {
   readonly kind: 'press';
 }
 
+/**
+ * Proof that a write comes from the hourly sweep of the Watch module.
+ *
+ * The sweep is neither an event nor a person asking: the platform calls it
+ * on a schedule, and nobody is there when it runs. It is the **narrowest**
+ * capability this module hands out — it may write one key, the reminder of a
+ * stale pull request, and nothing else: no state, no file list, no cache.
+ *
+ * The scope is kept in its own registry, so a scope the sweep holds can
+ * never be handed to a write that an event or a person may make.
+ */
+export interface ScheduledScope {
+  readonly kind: 'scheduled';
+}
+
 /** A scope that lets a write happen. */
 export type WriteScope = EventScope | ActionScope | PressScope;
 
@@ -437,6 +452,14 @@ export type WriteScope = EventScope | ActionScope | PressScope;
  * holds no data: it is a registry of capabilities, not a cache.
  */
 const issuedScopes = new WeakSet<object>();
+
+/**
+ * The scopes the hourly sweep holds.
+ *
+ * The set is separate from {@link issuedScopes} on purpose: a scope of the
+ * sweep must not open a write that an event or a person opens.
+ */
+const issuedScheduledScopes = new WeakSet<object>();
 
 /**
  * Take an event scope for a pull request event.
@@ -575,6 +598,22 @@ function leadPressMarkerOf(request: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+/**
+ * Take a scope for the hourly sweep of the Watch module.
+ *
+ * The sweep is called by the platform on a schedule, so there is nothing in
+ * a request that could prove where the write comes from. What keeps the
+ * scope narrow is not the payload but **what it may write**: only
+ * {@link writeStaleReminder} takes this scope, and it writes one key.
+ *
+ * @returns the scope of the sweep
+ */
+export function scheduledScope(): ScheduledScope {
+  const scope: ScheduledScope = { kind: 'scheduled' };
+  issuedScheduledScopes.add(scope);
+  return scope;
+}
+
 /** What went wrong, in a shape a caller can branch on. */
 export type KvsStoreErrorCode =
   /** A write without a scope at all: a render path may only read. */
@@ -587,6 +626,8 @@ export type KvsStoreErrorCode =
   | 'not-a-pressed-action'
   /** The write belongs to an event handler, not to a person asking. */
   | 'not-an-event-scope'
+  /** The write belongs to the hourly sweep, not to an event or a person. */
+  | 'not-a-scheduled-scope'
   /** The number is not a pull request number. */
   | 'bad-pull-request-number'
   /** The state that was handed over is not the shape this module stores. */
@@ -694,6 +735,21 @@ export function prTakeoverKey(
   return `${prKeyPrefix(repoUuid, prId)}takeover:${coldClaimId}`;
 }
 
+/**
+ * The key that holds the reminder of one stale pull request.
+ *
+ * The key lives under the pull request's own prefix, so the reminder dies
+ * with the pull request: a pull request that was merged or closed leaves
+ * nothing behind, and the watchdog never reminds about it again.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the key of the reminder
+ */
+export function prStaleReminderKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}staleReminder`;
+}
+
 /** The key that holds the entry of one pull request in the open index. */
 export function openPrKey(repoUuid: string, prId: number | string): string {
   return `${OPEN_PR_KEY_PREFIX}${unwrapUuid(repoUuid)}:${normalizePrId(prId)}`;
@@ -759,6 +815,161 @@ export async function readPrState(
     };
   }
   return { kind: 'found', state };
+}
+
+/** What a read of the stale reminder of a pull request found. */
+export type StaleReminderRead =
+  /** The pull request was reminded about, and the reminder is there. */
+  | { kind: 'found'; remindedAt: string }
+  /** Nothing is stored: the pull request was never reminded about. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string };
+
+/**
+ * Read the stale reminder of a pull request.
+ *
+ * The result says what happened, for the same reason the state does: a
+ * reminder that could not be read is not a pull request that was never
+ * reminded about, and the watchdog must not speak twice because it could
+ * not look.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the reminder, when there is one
+ */
+export async function readStaleReminder(
+  repoUuid: string,
+  prId: number | string,
+): Promise<StaleReminderRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prStaleReminderKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  if (typeof stored !== 'string' || Number.isNaN(new Date(stored).getTime())) {
+    return {
+      kind: 'unreadable',
+      reason: 'the stored reminder is not the shape this module writes',
+    };
+  }
+  return { kind: 'found', remindedAt: stored };
+}
+
+/**
+ * Claim the stale reminder of a pull request.
+ *
+ * The claim is taken with the platform's "fail if the key is there" policy,
+ * so two sweeps that run in the same instant cannot both claim the same
+ * pull request. The value that was stored is read back afterwards, because
+ * an install may ignore the policy — and a reminder that was given twice is
+ * the one thing the watchdog must never do.
+ *
+ * @param scope the scope of the sweep
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param now the moment the reminder was given
+ * @returns whether this call claimed the reminder
+ */
+export async function writeStaleReminder(
+  scope: ScheduledScope,
+  repoUuid: string,
+  prId: number | string,
+  now: number = Date.now(),
+): Promise<boolean> {
+  requireScheduledScope(scope);
+  const id = normalizePrId(prId);
+  const at = requireMoment(now);
+  const remindedAt = new Date(at).toISOString();
+  const key = prStaleReminderKey(repoUuid, id);
+
+  // The reminder is looked for before it is given: a pull request that was
+  // reminded about is never reminded about again.
+  const before = await readStaleReminder(repoUuid, id);
+  if (before.kind === 'found') return false;
+  if (before.kind === 'unreadable' || before.kind === 'unavailable') {
+    throw new KvsStoreError(
+      'the reminder could not be read, so it could not be given',
+      'store-refused',
+    );
+  }
+
+  try {
+    await kvs.set(key, remindedAt, { keyPolicy: 'FAIL_IF_EXISTS' });
+  } catch {
+    // The store refused the write. The key may be there already — the
+    // platform refuses a write to a key that is there — or the store may be
+    // unreachable. Both are answered by reading it back.
+    const current = await readStaleReminder(repoUuid, id);
+    if (current.kind === 'found') return false;
+    throw new KvsStoreError('the reminder was not written', 'store-refused');
+  }
+  const current = await readStaleReminder(repoUuid, id);
+  if (current.kind === 'found') {
+    // Somebody else claimed it first, or the install ignored the policy.
+    return current.remindedAt === remindedAt;
+  }
+  // The claim could not be read back, so it cannot be said to be held: the
+  // caller must not go on to speak for a reminder that may not be there.
+  throw new KvsStoreError('the reminder was not written', 'store-refused');
+}
+
+/** What a write of the "behind main" state did. */
+export type OutdatedWrite =
+  /** The state was written: the pull request is behind `main` now. */
+  | { kind: 'written' }
+  /** The state already said so: nothing was written. */
+  | { kind: 'unchanged' }
+  /** Nothing is stored for this pull request, so there was nothing to move. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string };
+
+/**
+ * Move the state of a pull request to "behind `main`".
+ *
+ * The state that is there is kept — the commit it was reached at, what was
+ * found, who it would be assigned to — and only the status and the moment
+ * the decision was reached change. A pull request nobody checked has no
+ * state to move, and that is said rather than written: a pull request that
+ * was never checked must not look like one that was checked and found to be
+ * behind `main`.
+ *
+ * @param scope the scope of the write
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param now the moment the pull request was found to be behind `main`
+ * @returns what the write did
+ */
+export async function markOutdatedWithMain(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+  now: number = Date.now(),
+): Promise<OutdatedWrite> {
+  requireWriteScope(scope);
+  const current = await readPrState(repoUuid, prId);
+  if (current.kind === 'missing') return { kind: 'missing' };
+  if (current.kind === 'unreadable') {
+    return { kind: 'unreadable', reason: current.reason };
+  }
+  if (current.kind === 'unavailable') {
+    return { kind: 'unreadable', reason: current.reason };
+  }
+  if (current.state.status === 'OUTDATED_WITH_MAIN') return { kind: 'unchanged' };
+  const at = requireMoment(now);
+  await savePrState(scope, repoUuid, prId, {
+    ...current.state,
+    status: 'OUTDATED_WITH_MAIN',
+    decidedAt: new Date(at).toISOString(),
+  });
+  return { kind: 'written' };
 }
 
 /**
@@ -2369,6 +2580,27 @@ function requireEventScope(scope: unknown): void {
     throw new KvsStoreError(
       'This write belongs to the pull request event, not to a person asking.',
       'not-an-event-scope',
+    );
+  }
+}
+
+/**
+ * Refuse a write that does not come from the hourly sweep.
+ *
+ * The scope of the sweep is held apart from the scopes of an event and of a
+ * person, so a scope that was written by hand — or one that was handed out
+ * for an event — cannot open this write.
+ */
+function requireScheduledScope(scope: unknown): void {
+  if (
+    typeof scope !== 'object' ||
+    scope === null ||
+    !issuedScheduledScopes.has(scope) ||
+    (scope as ScheduledScope).kind !== 'scheduled'
+  ) {
+    throw new KvsStoreError(
+      'This write belongs to the hourly sweep, not to an event or a person asking.',
+      'not-a-scheduled-scope',
     );
   }
 }
