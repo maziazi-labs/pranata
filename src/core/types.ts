@@ -40,6 +40,7 @@ export const DELIVERY_EVENT_TYPES = [
   'WATCH_WARNED',
   'REBASED',
   'BUG_ATTRIBUTED',
+  'MERGED',
 ] as const;
 
 /** One decision the app records. */
