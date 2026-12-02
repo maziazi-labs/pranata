@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   PANEL_ACTION_RUN_CHECK,
+  PANEL_PRESS_ACTIONS,
+  isPanelPressAction,
   readPanelAction,
   readPanelContextTarget,
   readPanelPayloadTarget,
@@ -171,5 +173,30 @@ describe('the action a request names', () => {
     expect(readPanelAction({ panelAction: 42 })).toBeNull();
     expect(readPanelAction(null)).toBeNull();
     expect(readPanelAction('runCheck')).toBeNull();
+  });
+});
+
+describe('the closed set of the actions a panel presses', () => {
+  it('holds every action of the panel', () => {
+    // The set is the closed set of the panel's own buttons, and the guard
+    // of it is the core's: the resolver that refuses a request and the
+    // store that hands out the scope of a press read the same set, so the
+    // two cannot drift apart.
+    expect(PANEL_PRESS_ACTIONS.length).toBeGreaterThan(0);
+
+    for (const action of PANEL_PRESS_ACTIONS) {
+      expect(isPanelPressAction(action), action).toBe(true);
+    }
+  });
+
+  it('refuses a name that is not one of them', () => {
+    // A name that is a **prefix** of an action of the set is not an action
+    // of the set: a request that names another action is not a press of the
+    // panel's button, and it may not spend a credit.
+    for (const action of PANEL_PRESS_ACTIONS) {
+      expect(isPanelPressAction(action.slice(0, -1)), action).toBe(false);
+    }
+    expect(isPanelPressAction('')).toBe(false);
+    expect(isPanelPressAction('somethingElse')).toBe(false);
   });
 });

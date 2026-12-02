@@ -83,7 +83,7 @@ function readView(value: unknown): PanelView | null {
   if (!isSentenceList(value.failures)) {
     return null;
   }
-  const checkedAt = readNothingOrText(value.checkedAt);
+  const checkedAt = readNothingOrSentence(value.checkedAt);
   if (checkedAt === undefined) {
     return null;
   }
@@ -111,11 +111,18 @@ function readView(value: unknown): PanelView | null {
  * @param value the value to look at
  * @returns the text, `null` when it says nothing, `undefined` when it is wrong
  */
-function readNothingOrText(value: unknown): string | null | undefined {
+function readNothingOrSentence(value: unknown): string | null | undefined {
   if (value === undefined || value === null) {
     return null;
   }
-  return typeof value === 'string' ? value : undefined;
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  // The sentence that names the commit is a **sentence**, and the core says
+  // what a sentence is: a text that is empty or only spaces is refused like
+  // any other wrong field, because an empty box on the screen is the
+  // failure this project cares about most.
+  return isSentence(value) ? value : undefined;
 }
 
 /**

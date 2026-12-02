@@ -146,22 +146,22 @@ describe('the page of the panel', () => {
 
   it('says that it could not read when the bridge throws', () => {
     // The bridge can throw while the page is asking, and the page says so
-    // rather than showing an empty screen: the failure is caught and the
-    // page is told that the answer did not come. The card's own catch is
+    // rather than showing an empty screen: the load holds the failure and
+    // the page is told that the answer did not come. The card's own load is
     // held the same way.
     const load = source.slice(
       source.indexOf('React.useEffect'),
       source.indexOf('}, []);'),
     );
 
-    expect(load).toContain('catch {');
-    expect(load).toContain('setFailed(true)');
-    // The catch is not the same as the normal path: the failure is told to
-    // the page in the catch and not where the answer is written.
-    expect(load).toContain('if (live) setFailed(true)');
-    // And the bridge itself is asked through the load, which holds a bridge
-    // that throws: the behaviour of the load is held by `page.test.ts`.
+    // The bridge is asked through the load, and the load holds a bridge that
+    // throws: the behaviour of the load is held by `page.test.ts`.
     expect(load).toContain('loadAnswer(');
+    expect(load).toContain('setFailed(loaded.failed)');
+    // And the page has no catch of its own: the reader of the context never
+    // throws, and the bridge is asked through the load. A catch that could
+    // never be reached would be held by a test that could never reach it.
+    expect(load).not.toContain('catch {');
   });
 
   it('takes the things to fix to the clipboard', () => {

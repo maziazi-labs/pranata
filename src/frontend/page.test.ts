@@ -10,6 +10,7 @@ import {
   stageOf,
 } from './page';
 import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
+import { instructionsText } from './clipboard';
 import type { PanelAnswer } from '../core/checkPanel';
 
 /**
@@ -205,6 +206,30 @@ describe('the slots of a page', () => {
 
     expect(slots.press).toBe(press);
     expect(slots.read).toBe(ANSWER);
+  });
+});
+
+describe('the copy of the things to fix', () => {
+  it('is taken from the view that is shown', () => {
+    // The page shows the answer of the press when there is one, and the copy
+    // is taken from the view that is shown: a copy that took another view
+    // would paste the things to fix of a pull request the page is not
+    // showing.
+    const press: PanelAnswer = {
+      view: {
+        ...ANSWER.view,
+        outcome: 'fail',
+        badge: 'Holding',
+        failures: ['No test file changed.'],
+      },
+      degradations: [],
+    };
+    const slots = slotsAfter({ read: ANSWER, press: null }, { kind: 'press', answer: press });
+    const shown = answerToShow(slots);
+
+    expect(shown).toBe(press);
+    expect(shown?.view.failures).toEqual(['No test file changed.']);
+    expect(instructionsText(shown?.view ?? ANSWER.view)).toBe('No test file changed.');
   });
 });
 

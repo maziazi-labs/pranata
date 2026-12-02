@@ -102,6 +102,9 @@ describe('the page of the card', () => {
 
     expect(load).toContain('loadAnswer(');
     expect(load).toContain('setFailed(loaded.failed)');
+    // And the page has no catch of its own: the reader of the context never
+    // throws, and the bridge is asked through the load.
+    expect(load).not.toContain('catch {');
     // The behaviour of the load itself is held by `page.test.ts`: a bridge
     // that throws and an answer that is not one the page can show are the
     // same thing, and the page is told.
@@ -213,6 +216,17 @@ describe('the page of the card', () => {
 
     expect(skipped?.badge).toBe(PANEL_BADGE_SENT_BACK);
     expect(appearanceOf('skipped')).toBe('neutral');
+  });
+
+  it('asks the read of the server, and never the run', () => {
+    // The card is the short form of the panel, and it is a **read**: it asks
+    // the definition that reads the state, and that definition writes
+    // nothing. A card that asked for a run would spend a credit of the app
+    // on every pull request a person looked at.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+
+    expect(source).toContain('askStatus(');
+    expect(source).not.toContain('askRun(');
   });
 
   it('holds no button and lists nothing', () => {

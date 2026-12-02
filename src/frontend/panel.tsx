@@ -78,22 +78,20 @@ const App = () => {
   React.useEffect(() => {
     let live = true;
     const load = async (): Promise<void> => {
-      try {
-        const target = await readPanelPayload();
-        if (!live) return;
-        setPayload(target);
-        // The page asks either way: the server reads the context of the
-        // platform itself, and a page that could not read its own context
-        // still has something to ask.
-        const loaded = await loadAnswer(() => askStatus(target));
-        if (!live) return;
-        setSlots((current) => slotsAfter(current, { kind: 'read', answer: loaded.answer }));
-        setFailed(loaded.failed);
-      } catch {
-        // Nothing here throws: a page that cannot read its own state says so
-        // rather than showing an empty screen.
-        if (live) setFailed(true);
-      }
+      // The context of the page is read through a reader that never throws,
+      // and the bridge is asked through the load, which holds a bridge that
+      // throws: the page is told that the answer did not come, and it does
+      // not fall over with it.
+      const target = await readPanelPayload();
+      if (!live) return;
+      setPayload(target);
+      // The page asks either way: the server reads the context of the
+      // platform itself, and a page that could not read its own context
+      // still has something to ask.
+      const loaded = await loadAnswer(() => askStatus(target));
+      if (!live) return;
+      setSlots((current) => slotsAfter(current, { kind: 'read', answer: loaded.answer }));
+      setFailed(loaded.failed);
     };
     void load();
     return () => {

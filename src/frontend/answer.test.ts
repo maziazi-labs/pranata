@@ -88,7 +88,12 @@ describe('the answer of the server', () => {
   });
 
   it('is nothing when the commit is neither a sentence nor nothing', () => {
+    // The commit is a sentence like any other: a text that is empty or only
+    // spaces is a wrong field, and an empty box on the screen is the
+    // failure this project cares about most.
     expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, checkedAt: 42 } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, checkedAt: '' } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, checkedAt: '   ' } })).toBeNull();
   });
 
   it('takes an absent commit and an absent status for nothing', () => {

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { copyText, instructionsText } from './clipboard';
+import { clipboardOf, copyText, instructionsText } from './clipboard';
 import { REASON_PANEL_COPIED, REASON_PANEL_COPY_FAILED } from '../modules/check/reasons';
 import type { PanelView } from '../core/checkPanel';
 
@@ -45,6 +45,32 @@ describe('the text of the things to fix', () => {
     });
 
     expect(written).toEqual([instructionsText(VIEW)]);
+  });
+});
+
+describe('the clipboard of the browser', () => {
+  it('is the clipboard of the browser, when it has one', () => {
+    const clipboard = { writeText: async (): Promise<void> => undefined };
+    vi.stubGlobal('navigator', { clipboard });
+
+    try {
+      expect(clipboardOf()).toBe(clipboard);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('is nothing when the browser has none', () => {
+    // The page runs in the frame of the platform, and the clipboard is not
+    // always there: a copy that has no clipboard says so, and the person
+    // takes the text by hand.
+    vi.stubGlobal('navigator', {});
+
+    try {
+      expect(clipboardOf()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

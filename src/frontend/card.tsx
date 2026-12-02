@@ -36,25 +36,20 @@ const App = () => {
   React.useEffect(() => {
     let live = true;
     const load = async (): Promise<void> => {
-      try {
-        const payload = await readPanelPayload();
-        // The card asks either way: the server reads the context of the
-        // platform itself, and a card that could not read its own context
-        // still has something to ask. A card that was taken off the screen
-        // in the meantime asks nothing — there is nobody left to read it.
-        if (!live) return;
-        // The bridge may throw, and a card that cannot read says what it
-        // could not read: the load tells the page that the answer did not
-        // come, and the page shows the sentence of a failure.
-        const loaded = await loadAnswer(() => askStatus(payload));
-        if (!live) return;
-        setAnswer(loaded.answer);
-        setFailed(loaded.failed);
-      } catch {
-        // Nothing here throws: a card that cannot read says what it could not
-        // read, and it does not blame the pull request for it.
-        if (live) setFailed(true);
-      }
+      // The context of the page is read through a reader that never throws,
+      // and the bridge is asked through the load, which holds a bridge that
+      // throws: a card that cannot read says what it could not read, and it
+      // does not blame the pull request for it.
+      const payload = await readPanelPayload();
+      // The card asks either way: the server reads the context of the
+      // platform itself, and a card that could not read its own context
+      // still has something to ask. A card that was taken off the screen
+      // in the meantime asks nothing — there is nobody left to read it.
+      if (!live) return;
+      const loaded = await loadAnswer(() => askStatus(payload));
+      if (!live) return;
+      setAnswer(loaded.answer);
+      setFailed(loaded.failed);
     };
     void load();
     return () => {
