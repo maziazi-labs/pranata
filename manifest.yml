@@ -108,6 +108,18 @@ modules:
         function: pranata-check-resolver
       title: Pranata Check
 
+  # The action of the Decide module: the surface a Lead acts from. The
+  # platform opens it in a dialog of its own, over the pull request, and the
+  # Lead reads the reading guide and the drift there — and proposes a
+  # decision, and confirms it, in that same dialog.
+  bitbucket:repoPullRequestAction:
+    - key: pranata-lead-modal
+      resource: pranata-lead-modal-ui
+      render: native
+      resolver:
+        function: pranata-decide-resolver
+      title: Decide
+
   # The merge gate. It blocks a merge while the Check module holds the pull
   # request, and it lets it through in every other case — including when the
   # check could not tell. The module belongs to the Bitbucket app of the
@@ -205,3 +217,7 @@ resources:
   # The page of the card: the badge and the sentence, and nothing else.
   - key: pranata-check-card-ui
     path: src/frontend/card.tsx
+  # The page of the Decide modal: the reading guide, the drift, the things
+  # the check found, and the draft the Lead may change before confirming.
+  - key: pranata-lead-modal-ui
+    path: src/frontend/decideModal.tsx

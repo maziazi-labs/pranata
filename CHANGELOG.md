@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/maziazi-labs/pranata/compare/v1.1.1...v1.2.0) (2026-12-02)
+
+
+### Features
+
+* **trace:** implement the fulfilled/rejected fan-out handler and the ownership persistence ([#62](https://github.com/maziazi-labs/pranata/issues/62)) ([75f9390](https://github.com/maziazi-labs/pranata/commit/75f9390047051523658aa2fdb1e14d5190fc66bc))
+
 ## [1.1.1](https://github.com/maziazi-labs/pranata/compare/v1.1.0...v1.1.1) (2026-12-02)
 
 
