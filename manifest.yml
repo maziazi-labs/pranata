@@ -58,6 +58,18 @@ modules:
     # nobody checked is checked the way the panel's button checks it.
     - key: pranata-rovo-agent
       handler: rovo/agent.handler
+    # The three handlers of the MCP server. They are readers of what the app
+    # already decided: they never write, never run a model and never spend a
+    # credit, and every one of them answers with the same verdict the panel
+    # shows. `forge lint` rejects a `timeoutSeconds` on a function a consumer
+    # or a scheduled trigger references (measured 2026-11-30), so these run
+    # at the platform's own default.
+    - key: pranata-mcp-clearance
+      handler: rovo/mcpTools.getPrClearance
+    - key: pranata-mcp-guide
+      handler: rovo/mcpTools.getReadingGuide
+    - key: pranata-mcp-cause
+      handler: rovo/mcpTools.findProbableCause
 
   # The action the Rovo agent calls. The agent module below may only name an
   # action, so the handler of the function above is reachable from the agent
@@ -77,6 +89,79 @@ modules:
           title: Pull request id
           description: The number of the pull request to read the verdict of.
           type: integer
+
+    # The three actions of the MCP server. Every one of them names the pull
+    # request to read and takes the same two optional arguments: how much of
+    # the answer to give (`detailLevel`) and which file to narrow it to
+    # (`filePath`). They read; they never write.
+    - key: get-pr-clearance
+      function: pranata-mcp-clearance
+      actionVerb: GET
+      name: Get PR clearance
+      description: 'Purpose: Check verdict of a PR. When to call: asked what to fix or if it may merge. Limits: read-only, no diff, no model. Params: repoUuid, prId, detailLevel compact|full, filePath. Output: JSON {outcome, badge, reason, findings, gaps}. Example: prId=45.'
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to read the verdict of.
+          type: integer
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (five findings at most) or full.'
+          type: string
+        filePath:
+          title: File path
+          description: The one file to narrow the answer to. Every file when it is left out.
+          type: string
+
+    - key: get-reading-guide
+      function: pranata-mcp-guide
+      actionVerb: GET
+      name: Get reading guide
+      description: 'Purpose: reading guide of a PR. When to call: asked what to read before a review. Limits: read-only, no diff, no model. Params: repoUuid, prId, detailLevel compact|full, filePath. Output: JSON {summary, entries}. Example: prId=45.'
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to read the guide of.
+          type: integer
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (five entries at most) or full.'
+          type: string
+        filePath:
+          title: File path
+          description: The one file to narrow the answer to. Every file when it is left out.
+          type: string
+
+    - key: find-probable-cause
+      function: pranata-mcp-cause
+      actionVerb: GET
+      name: Find probable cause
+      description: 'Purpose: merged PRs that probably caused a bug. When to call: asked what caused a regression. Limits: read-only, no diff, no model. Params: repoUuid, prId, detailLevel compact|full, filePath. Output: JSON {paths, candidates}. Example: prId=45.'
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to look for the cause of.
+          type: integer
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (five candidates at most) or full.'
+          type: string
+        filePath:
+          title: File path
+          description: The one file to look for the cause in. Every changed file when it is left out.
+          type: string
 
   # The Check trigger. Both events are handled by the same handler: a pull
   # request that is opened and a pull request that is pushed to are the same
@@ -210,6 +295,20 @@ modules:
         - Is this pull request safe to merge?
       actions:
         - pranata-rovo-action
+
+  # The MCP server of Pranata: the three outcome-oriented tools another agent
+  # may call. Each one answers a question the app has already answered for
+  # itself, in a compact form, and each one asks for what it needs — the
+  # pull request, and how much of the answer the caller wants. The list names
+  # the *action* modules above, not the functions: the processor resolves a
+  # tool to the action a caller may invoke.
+  rovo:mcp:
+    - key: pranata-mcp-server
+      name: Pranata Check
+      tools:
+        - get-pr-clearance
+        - get-reading-guide
+        - find-probable-cause
 
 permissions:
   scopes:
