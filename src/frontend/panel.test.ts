@@ -87,6 +87,10 @@ describe('the page of the panel', () => {
       source.indexOf('}, []);'),
     );
     expect(load).not.toContain('setNotice');
+    // The failure of a press is the press's own too: a read that arrives
+    // after it may not say it, and the read does not have a sentence of
+    // its own to say.
+    expect(load).not.toContain('setFailure');
   });
 
   it('writes the read and the press into their own slots', () => {
@@ -144,6 +148,38 @@ describe('the page of the panel', () => {
     expect(source).toContain('const isIdle = !running');
   });
 
+  it('writes nothing when the panel is taken off the screen', () => {
+    // The panel may be taken off the screen while it is asking, and while a
+    // press is in flight: an answer that comes back then has nobody to show
+    // it to, and the state it would write is nobody's. The flag is the same
+    // for the load and for the press, so the two cannot drift apart.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(source).toContain('const alive = React.useRef(true);');
+    // The flag is set when the page is mounted and cleared when it is taken
+    // off the screen.
+    expect(load).toContain('alive.current = true;');
+    expect(load).toContain('alive.current = false;');
+    // And both the load and the press ask it before they write: the load
+    // after it has read its target, and the press after it has its answer.
+    expect(load).toContain('if (!alive.current) return;');
+    expect(press).toContain('if (!alive.current) return;');
+    // The press returns before it writes: the answer that came back is
+    // nobody's, and the sentence that says the run did not happen is not
+    // said either — there is nobody to say it to.
+    const guard = press.indexOf('if (!alive.current) return;');
+    const sentence = press.indexOf('setFailure(REASON_PANEL_RUN_FAILED)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(sentence).toBeGreaterThan(guard);
+  });
+
   it('says that it could not read when the bridge throws', () => {
     // The bridge can throw while the page is asking, and the page says so
     // rather than showing an empty screen: the load holds the failure and
@@ -162,6 +198,7 @@ describe('the page of the panel', () => {
     // throws, and the bridge is asked through the load. A catch that could
     // never be reached would be held by a test that could never reach it.
     expect(load).not.toContain('catch {');
+    expect(load).not.toContain('catch (');
   });
 
   it('takes the things to fix to the clipboard', () => {
@@ -253,8 +290,30 @@ describe('the page of the panel', () => {
 
     expect(copy).not.toContain('setFailure');
     expect(press).not.toContain('setNotice');
-    expect(source).toContain('{failure !== null && <Text>{failure}</Text>}');
+    // The sentence that says the run did not happen has one shape: the very
+    // box the degradations are shown in, so that the same words do not
+    // reach the reader in two forms.
+    expect(source).toContain('<SectionMessage appearance="information">{failure}</SectionMessage>');
     expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
+  });
+
+  it('shows the sentence of a failed run in the box of the degradations', () => {
+    // A run that could not be answered is said in the same box the
+    // degradations are said in — whether the server said it as a
+    // degradation or the page said it because the answer did not come, the
+    // reader sees one kind of notice and not two.
+    const degradation = source.slice(
+      source.indexOf('degradationsOf(answer).map'),
+      source.indexOf('view.checkedAt'),
+    );
+    const failure = source.slice(
+      source.indexOf('{failure !== null &&'),
+      source.indexOf('{notice !== null &&'),
+    );
+
+    expect(degradation).toContain('appearance="information"');
+    expect(failure).toContain('appearance="information"');
+    expect(failure).toContain('{failure}');
   });
 
   it('shows the notice of the clipboard', () => {

@@ -74,28 +74,33 @@ const App = () => {
   // took the instructions. One slot for both would let a copy erase the
   // failure of a press — and the failure is the one a person has to know.
   const [failure, setFailure] = React.useState<string | null>(null);
+  // The panel may be taken off the screen while it is asking, and while a
+  // press is in flight: an answer that comes back then has nobody to show it
+  // to, and the state it would write is nobody's. The flag is the same for
+  // the load and for the press, so the two cannot drift apart.
+  const alive = React.useRef(true);
 
   React.useEffect(() => {
-    let live = true;
+    alive.current = true;
     const load = async (): Promise<void> => {
       // The context of the page is read through a reader that never throws,
       // and the bridge is asked through the load, which holds a bridge that
       // throws: the page is told that the answer did not come, and it does
       // not fall over with it.
       const target = await readPanelPayload();
-      if (!live) return;
+      if (!alive.current) return;
       setPayload(target);
       // The page asks either way: the server reads the context of the
       // platform itself, and a page that could not read its own context
       // still has something to ask.
       const loaded = await loadAnswer(() => askStatus(target));
-      if (!live) return;
+      if (!alive.current) return;
       setSlots((current) => slotsAfter(current, { kind: 'read', answer: loaded.answer }));
       setFailed(loaded.failed);
     };
     void load();
     return () => {
-      live = false;
+      alive.current = false;
     };
   }, []);
 
@@ -105,23 +110,23 @@ const App = () => {
     // The sentence of the last failure is the press's own: a new press
     // replaces it, and the sentence of the clipboard is the clipboard's.
     setFailure(null);
-    try {
-      // The bridge is asked through the load, the very load the read is
-      // asked through: a bridge that throws and an answer the page cannot
-      // show are the same thing — the run is not known to have happened —
-      // and the load holds the failure, so the page has no catch of its own.
-      const loaded = await loadAnswer(() => askRun(payload));
-      if (loaded.answer === null) {
-        // The run is not known to have happened, and the page says so. The
-        // slot of the press is left alone — a run that failed does not hide
-        // the state the pull request has.
-        setFailure(REASON_PANEL_RUN_FAILED);
-      } else {
-        setSlots((current) => slotsAfter(current, { kind: 'press', answer: loaded.answer }));
-      }
-    } finally {
-      setRunning(false);
+    // The bridge is asked through the load, the very load the read is asked
+    // through: a bridge that throws and an answer the page cannot show are
+    // the same thing — the run is not known to have happened — and the load
+    // holds the failure, so the page has no catch of its own.
+    const loaded = await loadAnswer(() => askRun(payload));
+    // The panel may have been taken off the screen while the press was in
+    // flight: the answer has nobody to show it to, and nothing is written.
+    if (!alive.current) return;
+    if (loaded.answer === null) {
+      // The run is not known to have happened, and the page says so. The
+      // slot of the press is left alone — a run that failed does not hide
+      // the state the pull request has.
+      setFailure(REASON_PANEL_RUN_FAILED);
+    } else {
+      setSlots((current) => slotsAfter(current, { kind: 'press', answer: loaded.answer }));
     }
+    setRunning(false);
   };
 
   /** Takes the things to fix to the clipboard. */
@@ -189,7 +194,12 @@ const App = () => {
         </Inline>
       )}
 
-      {failure !== null && <Text>{failure}</Text>}
+      {failure !== null && (
+        // The sentence that says the run did not happen has one shape: the
+        // very box the degradations are shown in, so that the same words do
+        // not reach the reader in two forms.
+        <SectionMessage appearance="information">{failure}</SectionMessage>
+      )}
 
       {notice !== null && <Text>{notice}</Text>}
     </Stack>
