@@ -37,7 +37,7 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 
 import { auditKey, cutOffKey, guideKey } from '../core/diffHash';
-import { isPanelPressAction, PANEL_ACTION_FIELD } from '../core/panelContext';
+import { isPanelPressAction, readPanelAction } from '../core/panelContext';
 import { PULL_REQUEST_STATUSES, type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
@@ -504,20 +504,19 @@ export function pressScope(request: unknown): PressScope {
 
 /**
  * The name of the action that was pressed, when the request names one.
+ *
+ * The field is read with the **core's own reader**: the resolver reads the
+ * same field with the same reader to decide whether the action is one of the
+ * panel's own, and a store that read it by a rule of its own would accept
+ * an action the resolver refuses — or the other way round — and the press
+ * would die with "the app could not answer" instead of saying why.
  */
 function pressMarkerOf(request: unknown): string | null {
   if (typeof request !== 'object' || request === null) {
     return null;
   }
   const payload = (request as { payload?: unknown }).payload;
-  if (typeof payload !== 'object' || payload === null) {
-    return null;
-  }
-  const value = (payload as Record<string, unknown>)[PANEL_ACTION_FIELD];
-  if (typeof value !== 'string' || value.length === 0) {
-    return null;
-  }
-  return value;
+  return readPanelAction(payload);
 }
 
 /** What went wrong, in a shape a caller can branch on. */

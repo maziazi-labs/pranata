@@ -36,7 +36,9 @@ const App = () => {
         const payload = await readPanelPayload();
         // The card asks either way: the server reads the context of the
         // platform itself, and a card that could not read its own context
-        // still has something to ask.
+        // still has something to ask. A card that was taken off the screen
+        // in the meantime asks nothing — there is nobody left to read it.
+        if (!live) return;
         const read = await askStatus(payload);
         if (!live) return;
         setAnswer(read);

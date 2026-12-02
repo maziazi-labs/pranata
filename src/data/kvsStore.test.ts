@@ -597,6 +597,11 @@ describe('kvsStore — the scopes that allow a write', () => {
     expect(() => pressScope({})).toThrow(KvsStoreError);
     expect(() => pressScope({ payload: 'the payload' })).toThrow(KvsStoreError);
     expect(() => pressScope({ payload: { panelAction: 42 } })).toThrow(KvsStoreError);
+    // A payload that is an **array** is an object to `typeof` and not one
+    // to the core's own reader: it names no pressed action, and a scope is
+    // never handed out for one.
+    expect(() => pressScope({ payload: [] })).toThrow(KvsStoreError);
+    expect(() => pressScope({ payload: ['runCheck'] })).toThrow(KvsStoreError);
     expect(pressScope({ payload: { panelAction: 'runCheck' } }).kind).toBe('press');
   });
 

@@ -113,6 +113,23 @@ describe('the page of the card', () => {
     expect(noticeOf('failed')).toBe(REASON_MERGE_STATE_UNREADABLE);
   });
 
+  it('asks nothing when the card was taken off the screen', () => {
+    // The card may be taken off the screen while it is reading its own
+    // context: there is nobody left to read the answer, and the request is
+    // not made. The panel's page keeps the same rule.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+
+    const guard = load.indexOf('if (!live) return;');
+    const ask = load.indexOf('await askStatus(');
+
+    expect(guard).toBeGreaterThan(-1);
+    expect(ask).toBeGreaterThan(guard);
+  });
+
   it('holds no button and lists nothing', () => {
     // The card is read in a list of pull requests: it has no button of its
     // own, and it does not list the things to fix.

@@ -97,19 +97,30 @@ vi.mock('../../data/kvsStore', async (importOriginal) => {
  *
  * The stand-in **writes the state** of the pull request, as the pipeline
  * does when it decides something — otherwise a panel that never read the
- * state again would look the same as one that did.
+ * state again would look the same as one that did. It writes it under the
+ * uuid it was **given**, the way the pipeline does: the pipeline writes
+ * under the uuid the repository answered with, and the repository keeps the
+ * uuid it was given. A stand-in that pinned a uuid of its own would hold
+ * nothing of that.
  */
 const pipeline = vi.hoisted(() => ({
   calls: [] as unknown[],
   degradations: [] as { status: 'unknown' | 'skipped'; reason: string }[],
+  throws: false,
 }));
 
 vi.mock('./pipeline', () => ({
   runCheck: async (input: unknown) => {
     pipeline.calls.push(input);
-    const target = input as { pr: { repoUuid: string; prId: number } };
+    if (pipeline.throws) {
+      throw new Error('the pipeline fell over in a way nobody planned for');
+    }
+    const target = input as {
+      repository: { uuid: string };
+      pr: { repoUuid: string; prId: number };
+    };
     fake.store.set(
-      prStateKey(target.pr.repoUuid, target.pr.prId),
+      prStateKey(target.repository.uuid, target.pr.prId),
       state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }),
     );
     return {
@@ -157,6 +168,7 @@ beforeEach(() => {
   storeModule.throws = false;
   pipeline.calls.length = 0;
   pipeline.degradations.length = 0;
+  pipeline.throws = false;
 });
 
 describe('the pull request the panel is about', () => {
@@ -452,5 +464,38 @@ describe('running the check from the panel', () => {
 
     expect(answer.degradations).toHaveLength(1);
     expect(answer.degradations[0]?.reason).toBe('the store could not be read');
+  });
+
+  it('keeps the state when the run falls over', async () => {
+    // The run fell over in a way nobody planned for: the panel does not
+    // throw, the state the pull request had is still the state it has, and
+    // the sentence that says the run did not happen is said beside it.
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }));
+    pipeline.throws = true;
+
+    const answer = await runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
+
+    expect(answer.view.outcome).toBe('fail');
+    expect(answer.view.failures).toEqual(['No test file changed.']);
+    expect(answer.degradations).toEqual([
+      { status: 'unknown', reason: REASON_PANEL_RUN_FAILED },
+    ]);
+  });
+
+  it('runs the check under the uuid it reads the state under', async () => {
+    // The panel gives the run the uuid it reads under, and the run writes
+    // the state under the uuid it was given. The two agree because the
+    // stand-in for the pipeline echoes what it was given — a panel that ran
+    // the check under another uuid would find no state of the run and would
+    // show the state that was there before.
+    storeState(7, state());
+
+    const answer = await runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
+
+    expect(pipeline.calls[0]).toMatchObject({
+      repository: { uuid: BARE_REPO_UUID },
+      pr: { repoUuid: BARE_REPO_UUID, prId: 7 },
+    });
+    expect(answer.view.status).toBe('NEEDS_FIX');
   });
 });

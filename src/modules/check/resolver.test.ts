@@ -199,6 +199,26 @@ describe('reading the state of a pull request', () => {
     expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
   });
 
+  it('answers the card through the words of the page', async () => {
+    // The card's context is not measured, and it may name no pull request at
+    // all: the read answers through the words of the page — the same rule
+    // the panel's read follows — and nothing is written.
+    const answer = await answerOf(
+      'getCheckStatus',
+      { repositoryUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}', prId: 3 },
+      {
+        accountId: 'account-id-of-the-person-looking',
+        workspaceId: '{11111111-2222-4333-8444-555555555555}',
+        location: 'bitbucket.org',
+      },
+    );
+
+    expect(panelModule.reads).toEqual([
+      { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 3 },
+    ]);
+    expect(answer.view.outcome).toBe('pass');
+  });
+
   it('does not fall over when the read does', async () => {
     // The resolver's own doc says that neither definition throws, and a read
     // that falls over in a way nobody planned for is one of them: the panel

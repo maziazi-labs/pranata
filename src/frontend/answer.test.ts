@@ -127,6 +127,18 @@ describe('the answer of the server', () => {
     expect(answerOf({ ...ANSWER, degradations: [{ status: 'unknown' }] })).toBeNull();
   });
 
+  it('is nothing when what the run could not tell has no sentence', () => {
+    // A degradation without a sentence to show is a check that silently did
+    // nothing, and the **core** says so: the page reads the guard from the
+    // core rather than spelling it out, so a blank reason refuses the
+    // answer — an empty box would reach the screen otherwise.
+    expect(answerOf({ ...ANSWER, degradations: [{ status: 'unknown', reason: '' }] })).toBeNull();
+    expect(answerOf({ ...ANSWER, degradations: [{ status: 'unknown', reason: '   ' }] })).toBeNull();
+    expect(
+      answerOf({ ...ANSWER, degradations: [{ status: 'unknown', reason: 'the store could not be read' }] }),
+    ).not.toBeNull();
+  });
+
   it('takes the degradations the server really produces', () => {
     // The statuses of a degradation come from the core, and the page refuses
     // an answer whose degradation carries a status the core does not know: a

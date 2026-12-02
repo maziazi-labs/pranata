@@ -11,8 +11,9 @@
  */
 
 import type { PanelAnswer, PanelView } from '../core/checkPanel';
-import type { CheckOutcome, Degradation, DegradedStatus, PullRequestStatus } from '../core/types';
-import { CHECK_OUTCOMES, DEGRADED_STATUSES, PULL_REQUEST_STATUSES } from '../core/types';
+import { isDegradation } from '../core/guards';
+import type { CheckOutcome, Degradation, PullRequestStatus } from '../core/types';
+import { CHECK_OUTCOMES, PULL_REQUEST_STATUSES } from '../core/types';
 
 /**
  * The answer of the server, when there is one the page can show.
@@ -148,23 +149,6 @@ function isStatus(value: unknown): value is PullRequestStatus {
 }
 
 /**
- * Whether a value is a status of a degraded check.
- *
- * The list is the **core's own**: it is the same list the check writes its
- * degradations from, so a status that was added to the core is accepted here
- * as well — a page that refused it would turn every panel and every card
- * into "the app could not answer" the day the core grew.
- *
- * @param value the value to look at
- * @returns whether the core knows it
- */
-function isDegradedStatus(value: unknown): value is DegradedStatus {
-  return (
-    typeof value === 'string' && (DEGRADED_STATUSES as readonly string[]).includes(value)
-  );
-}
-
-/**
  * Whether a value is a list of sentences.
  *
  * @param value the value to look at
@@ -180,7 +164,8 @@ function isStringArray(value: unknown): value is string[] {
  * An absent list and a `null` list say the same thing — the run could not
  * tell nothing — so they are the empty list, the way an absent commit and an
  * absent status are nothing. A list that is not a list is a value the page
- * cannot read, and it is refused.
+ * cannot read, and it is refused — and so is an entry the core would not
+ * call a degradation.
  *
  * @param value the value to look at
  * @returns the list, or `null` when it is not one the page can read
@@ -194,13 +179,13 @@ function readDegradations(value: unknown): Degradation[] | null {
   }
   const degradations: Degradation[] = [];
   for (const entry of value) {
-    if (!isRecord(entry)) {
-      return null;
-    }
-    if (!isDegradedStatus(entry.status)) {
-      return null;
-    }
-    if (typeof entry.reason !== 'string') {
+    // The guard is the **core's own**: a degradation without a sentence to
+    // show is a check that silently did nothing, and the core says so. The
+    // page reads the rule from the core rather than spelling it out here —
+    // a page that were laxer than the core would let an empty box reach
+    // the screen, and the core's reason would be a sentence the page does
+    // not show.
+    if (!isDegradation(entry)) {
       return null;
     }
     degradations.push({ status: entry.status, reason: entry.reason });

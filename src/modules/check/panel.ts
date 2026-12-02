@@ -21,6 +21,7 @@ import type { PanelTarget } from '../../core/panelContext';
 import { pressScope, readPrState } from '../../data/kvsStore';
 import type { PressScope } from '../../data/kvsStore';
 import { runCheck } from './pipeline';
+import type { CheckRunResult } from './pipeline';
 import {
   PANEL_BADGE_BEHIND_MAIN,
   PANEL_BADGE_CLEARED,
@@ -92,6 +93,12 @@ export async function readPanelAnswer(target: PanelTarget): Promise<PanelAnswer>
  * index of the open pull requests is written by events alone, so a run from
  * the panel does not touch it.
  *
+ * A run that falls over is caught **here**: the state the pull request had is
+ * still the state it has, and the panel shows it beside the sentence that
+ * says the run did not happen. The resolver catches as well — it is the
+ * outer guard of the definition — but the panel is the one that knows what
+ * a failure of a run looks like.
+ *
  * @param target the pull request the panel is about
  * @param scope the scope the writes happen under
  * @returns what the panel shows, and what the run could not tell
@@ -100,12 +107,22 @@ export async function runCheckNow(
   target: PanelTarget,
   scope: PressScope,
 ): Promise<PanelAnswer> {
-  const result = await runCheck({
-    repository: { uuid: target.repoUuid },
-    pr: { repoUuid: target.repoUuid, prId: target.prId },
-    scope,
-    bypassCooldown: true,
-  });
+  let result: CheckRunResult;
+  try {
+    result = await runCheck({
+      repository: { uuid: target.repoUuid },
+      pr: { repoUuid: target.repoUuid, prId: target.prId },
+      scope,
+      bypassCooldown: true,
+    });
+  } catch (error) {
+    // The run fell over in a way nobody planned for. Nothing was written —
+    // the run never got that far — and the state the pull request had is
+    // still the state it has: the panel shows it beside the sentence that
+    // says the run did not happen.
+    console.warn(`pranata: the check panel could not run the check: ${messageOf(error)}`);
+    return failedRunAnswer(target);
+  }
 
   // The state is read again, because the run may have written it: the panel
   // shows what the store holds now, not what it held before.
