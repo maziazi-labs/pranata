@@ -71,6 +71,8 @@ const fake = vi.hoisted(() => {
     loseNextSetResponse: false,
     vanishOnGet: false,
   };
+  /** The keys the store refuses to write, one at a time. */
+  const refusedWrites = new Set<string>();
   const setOptions = new Map<string, { ttl?: { value: number; unit: string }; keyPolicy?: string }>();
   /** The keys the store cannot be reached for, one at a time. */
   const unreadableKeys = new Set<string>();
@@ -97,6 +99,9 @@ const fake = vi.hoisted(() => {
     ): Promise<void> {
       if (options?.ttl !== undefined && switches.failTtl) {
         throw new Error('this install refuses the expiry option');
+      }
+      if (refusedWrites.has(key)) {
+        throw new Error('the store refuses the write');
       }
       if (
         options?.keyPolicy === 'FAIL_IF_EXISTS' &&
@@ -157,7 +162,7 @@ const fake = vi.hoisted(() => {
     },
   };
 
-  return { store, counters, switches, setOptions, unreadableKeys, kvs };
+  return { store, counters, switches, setOptions, unreadableKeys, refusedWrites, kvs };
 });
 
 vi.mock('@forge/kvs', () => ({
@@ -204,6 +209,7 @@ beforeEach(() => {
   fake.store.clear();
   fake.setOptions.clear();
   fake.unreadableKeys.clear();
+  fake.refusedWrites.clear();
   fake.counters.reads = 0;
   fake.counters.writes = 0;
   fake.counters.deletes = 0;
@@ -944,6 +950,43 @@ describe('kvsStore — the burst debounce', () => {
 
     expect(press.allowed).toBe(true);
     expect(press.reason).toBe('bypassed');
+  });
+
+  it('releases the takeover when the claim could not be written', async () => {
+    // The press won the takeover and the store refused the claim: the
+    // takeover says that a press is taking the cold claim over right now,
+    // and this press is not taking it over any more. The takeover is
+    // released, so that the next press is not told that a run just ran.
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    fake.refusedWrites.add(prClaimKey(REPO, 7));
+
+    const failed = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      bypass: true,
+    });
+
+    expect(failed.allowed).toBe(false);
+    expect(failed.reason).toBe('unavailable');
+    expect(fake.store.has(prTakeoverKey(REPO, 7, 'cold-claim'))).toBe(false);
+
+    fake.refusedWrites.delete(prClaimKey(REPO, 7));
+
+    const next = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS + 1_000,
+      bypass: true,
+    });
+
+    expect(next.allowed).toBe(true);
+    expect(next.reason).toBe('bypassed');
   });
 
   it('does not let a press take a takeover it could not read', async () => {

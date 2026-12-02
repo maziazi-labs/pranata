@@ -372,6 +372,33 @@ describe('the reasoning layer', () => {
     expect(fake.chatCalls).toHaveLength(0);
   });
 
+  it('answers a press from the cache without asking the model at all', async () => {
+    // A person asking for a check of a diff that has not changed is not a
+    // credit: the answer is in the cache, and the press reads it there.
+    fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: {
+        kind: 'answered',
+        audit: readFixture('audit-answer.json'),
+        droppedPaths: [],
+        droppedFindings: 0,
+        movedCoverage: 0,
+        lostMixedClaim: false,
+      },
+      writtenAt: Date.now(),
+    });
+
+    const outcome = await auditDiff({
+      ...request(),
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    });
+
+    expect(outcome.kind).toBe('answered');
+    if (outcome.kind !== 'answered') return;
+    expect(outcome.fromCache).toBe(true);
+    expect(outcome.model).toBeNull();
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
   it('asks the model again when the cached answer is of a shape it cannot read', async () => {
     fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
       value: {
