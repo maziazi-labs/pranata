@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.0](https://github.com/maziazi-labs/pranata/compare/v1.2.0...v1.3.0) (2026-12-02)
+
+
+### Features
+
+* **data:** add the hardened Teamwork Graph client with the Jira REST fallback ([#65](https://github.com/maziazi-labs/pranata/issues/65)) ([53aa7db](https://github.com/maziazi-labs/pranata/commit/53aa7db450e111627517b3637bb9f7f5e3c23096))
+* **decide:** add the Decide action modal for the Lead ([#66](https://github.com/maziazi-labs/pranata/issues/66)) ([f7258e3](https://github.com/maziazi-labs/pranata/commit/f7258e3f3e856438116a5b2257060e1b8d3995f9))
+* **rovo:** implement the rovo:agent read-through KVS verdict actions ([#67](https://github.com/maziazi-labs/pranata/issues/67)) ([558e9e9](https://github.com/maziazi-labs/pranata/commit/558e9e97a64269e2bd60a7a9a1eba69c7d2f412e))
+* **trace:** implement the bug attribution pipeline and the file_bug_history closed loop ([#64](https://github.com/maziazi-labs/pranata/issues/64)) ([b553aa5](https://github.com/maziazi-labs/pranata/commit/b553aa54be176a8631af5d47e0067cf0d6fb87e2))
+
 ## [1.2.0](https://github.com/maziazi-labs/pranata/compare/v1.1.1...v1.2.0) (2026-12-02)
 
 
