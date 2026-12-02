@@ -110,6 +110,23 @@ describe('the page of the panel', () => {
     expect(press).not.toContain('setRead(');
   });
 
+  it('keeps the answer of the press when the read fails after it', () => {
+    // The read was asked before the press and failed after it: the failure
+    // is told to the page, but the slot of the press is left alone. The
+    // answer the press brought is what the page shows — the page does not
+    // fall back to the sentence of a failure — and the rule itself is held
+    // by `page.test.ts`.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+
+    expect(load).toContain('setFailed(true)');
+    expect(load).not.toContain('setPress(');
+    expect(source).toContain('answerToShow({ read, press })');
+    expect(source).toContain('stageOf({ answer, failed })');
+  });
+
   it('lets a later press replace the answer of an earlier one', () => {
     // A second press is a person asking again: its answer is written into
     // the press slot, and the slot is written and not merged — so the answer
