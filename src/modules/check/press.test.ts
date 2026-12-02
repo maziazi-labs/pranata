@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCheck } from './pipeline';
 import { DEFAULT_LLM_COOLDOWN_MS, eventScope, pressScope } from '../../data/kvsStore';
 import { REASON_CUT_OFF } from '../../llm/reasons';
+import { REASON_MODEL_HELD } from './reasons';
 
 /**
  * The press of the panel, through the pipeline.
@@ -348,6 +349,27 @@ describe('the press of the panel', () => {
     await pressTheCheck();
 
     expect(model.chatCalls).toHaveLength(2);
+  });
+
+  it('tells the press that the run is held while another run holds the claim', async () => {
+    // Another run is asking the model right now: its claim is warm, and the
+    // press does not take that claim away. The press is told that the run is
+    // held, and the model is not asked — the run that is in flight is the one
+    // that will write the answer.
+    store.entries.set('pr:repo-uuid:2:claim', {
+      id: 'the-run',
+      at: NOW,
+      diffHash: null,
+      contextDigest: null,
+    });
+
+    const pressed = await pressTheCheck();
+
+    expect(pressed.status).toBeNull();
+    expect(pressed.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_MODEL_HELD,
+    );
+    expect(model.chatCalls).toHaveLength(0);
   });
 
   it('marks an answer that was cut off, and the events do not pay for it again', async () => {
