@@ -4,6 +4,7 @@ import {
   answerToShow,
   appearanceOf,
   degradationsOf,
+  degradationsToShow,
   loadAnswer,
   noticeOf,
   slotsAfter,
@@ -130,6 +131,28 @@ describe('what the run could not tell', () => {
   it('is nothing when the answer carries none', () => {
     expect(degradationsOf(ANSWER)).toEqual([]);
     expect(degradationsOf(null)).toEqual([]);
+  });
+
+  it('is said once, and not twice', () => {
+    // One sentence is said once: a degradation that says the same words as
+    // the failure the page holds is not shown beside it — the reader would
+    // see the very same sentence in two boxes.
+    const answer: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
+      degradations: [
+        { status: 'unknown', reason: 'the run did not happen' },
+        { status: 'unknown', reason: 'the store could not be read' },
+      ],
+    };
+
+    expect(degradationsToShow(answer, 'the run did not happen')).toEqual([
+      { status: 'unknown', reason: 'the store could not be read' },
+    ]);
+    // And the other way round: a failure the page holds that the answer
+    // does not name leaves every degradation of the answer alone.
+    expect(degradationsToShow(answer, 'something else')).toEqual(answer.degradations);
+    // A page that holds no failure shows everything the answer names.
+    expect(degradationsToShow(answer, null)).toEqual(answer.degradations);
   });
 });
 

@@ -153,6 +153,25 @@ export function degradationsOf(answer: PanelAnswer | null): PanelAnswer['degrada
 }
 
 /**
+ * The degradations a page shows.
+ *
+ * The same rule as `degradationsOf()`, and one more: **one sentence is said
+ * once.** A degradation that says the same words as the failure the page
+ * holds is not shown beside it — the reader would see the very same sentence
+ * in two boxes, and the sentence is one.
+ *
+ * @param answer the answer the page shows
+ * @param failure the sentence of the failure the page holds, when it holds one
+ * @returns the things the run could not tell, in the order the server named them
+ */
+export function degradationsToShow(
+  answer: PanelAnswer | null,
+  failure: string | null,
+): PanelAnswer['degradations'] {
+  return degradationsOf(answer).filter((degradation) => degradation.reason !== failure);
+}
+
+/**
  * The stage a page is in.
  *
  * @param input what the page knows so far

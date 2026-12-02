@@ -48,7 +48,7 @@ import { clipboardOf, copyText, instructionsText } from './clipboard';
 import {
   answerToShow,
   appearanceOf,
-  degradationsOf,
+  degradationsToShow,
   loadAnswer,
   noticeOf,
   slotsAfter,
@@ -168,7 +168,7 @@ const App = () => {
             </Stack>
           )}
 
-          {degradationsOf(answer).map((degradation, index) => (
+          {degradationsToShow(answer, failure).map((degradation, index) => (
             <SectionMessage
               key={`${index}-${degradation.reason}`}
               appearance="information"

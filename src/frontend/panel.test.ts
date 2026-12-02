@@ -147,8 +147,29 @@ describe('the page of the panel', () => {
   });
 
   it('holds the button disabled while a run is in flight', () => {
-    expect(source).toContain('isDisabled={!isIdle}');
+    // The two buttons are disabled while a run is in flight, and the
+    // promise is about the **Run check** button — the one that spends a
+    // credit. A presence check over the whole file cannot tell the two
+    // buttons apart, so the Run check button's own element is sliced out
+    // and the expression is looked for in it.
+    const runButton = source.slice(
+      source.indexOf('<Button'),
+      source.indexOf('{PANEL_BUTTON_RUN_CHECK}'),
+    );
+
     expect(source).toContain('const isIdle = !running');
+    expect(source.match(/isDisabled=\{!isIdle\}/g)).toHaveLength(2);
+    expect(runButton).toContain('isDisabled={!isIdle}');
+  });
+
+  it('holds the copy button disabled while a run is in flight', () => {
+    // The copy is the other button, and it is disabled on the same terms: a
+    // copy taken while a run is in flight would copy the things to fix of a
+    // state that is about to change.
+    const copyStart = source.indexOf('<Button', source.indexOf('{PANEL_BUTTON_RUN_CHECK}'));
+    const copyButton = source.slice(copyStart, source.indexOf('</Button>', copyStart));
+
+    expect(copyButton).toContain('isDisabled={!isIdle}');
   });
 
   it('writes nothing when the panel is taken off the screen', () => {
@@ -208,10 +229,16 @@ describe('the page of the panel', () => {
 
     expect(press).toContain('setRunning(true);');
     expect(press).toContain('setRunning(false);');
-    // The run ends after the answer was written — the end of the run is
-    // after the branch that knows what to do with it, so a failed press
-    // ends the run as well.
-    expect(press.indexOf('setRunning(false);')).toBeGreaterThan(press.indexOf('} else {'));
+    // The run ends after the whole branch: the end of the run is after the
+    // closing brace of the if/else, so a failed press ends the run as well.
+    // The else body is sliced out and holds no `setRunning` of its own — a
+    // `setRunning(false)` inside it would leave a failed press running for
+    // ever, and a comparison of the two indices would still be green.
+    const otherwise = press.indexOf('} else {');
+    const end = press.indexOf('setRunning(false);');
+    expect(otherwise).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(otherwise);
+    expect(press.slice(otherwise, end)).not.toContain('setRunning');
   });
 
   it('clears the sentence of the last failure when a person presses again', () => {
@@ -377,7 +404,7 @@ describe('the page of the panel', () => {
     // degradation or the page said it because the answer did not come, the
     // reader sees one kind of notice and not two.
     const degradation = source.slice(
-      source.indexOf('degradationsOf(answer).map'),
+      source.indexOf('degradationsToShow(answer, failure).map'),
       source.indexOf('view.checkedAt'),
     );
     const failure = source.slice(
@@ -407,7 +434,10 @@ describe('the page of the panel', () => {
     // A run that could not tell says so out loud, beside the answer: the
     // degradations are read out of the answer that is shown — and the rule
     // itself is held by `page.test.ts`.
-    expect(source).toMatch(/degradationsOf\(answer\)\.map\(/);
+    // And the degradations the page shows are the ones of the answer that
+    // is shown, minus the sentence the page already says on its own: one
+    // sentence is said once.
+    expect(source).toMatch(/degradationsToShow\(answer, failure\)\.map\(/);
     expect(source).toContain('degradation.reason');
   });
 });
