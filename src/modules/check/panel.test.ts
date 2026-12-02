@@ -9,7 +9,6 @@ import {
   readPanelAnswer,
   runCheckNow,
   toPanelView,
-  unreadableStateAnswer,
 } from './panel';
 import {
   PANEL_BADGE_BEHIND_MAIN,
@@ -84,8 +83,17 @@ vi.mock('@forge/kvs', () => ({
  * that never settles is what such a read looks like. A store that throws
  * instead of answering is a store that could not be reached, and the panel
  * has to give up on that read as well.
+ *
+ * What it throws is a switch of its own: not every failure that reaches the
+ * panel is an `Error`, and a failure that carries no message is a failure
+ * all the same.
  */
-const storeModule = vi.hoisted(() => ({ hangs: false, throws: false, unreadable: false }));
+const storeModule = vi.hoisted(() => ({
+  hangs: false,
+  throws: false,
+  unreadable: false,
+  thrown: 'the store fell over' as unknown,
+}));
 
 vi.mock('../../data/kvsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof KvsStore>();
@@ -93,7 +101,7 @@ vi.mock('../../data/kvsStore', async (importOriginal) => {
     ...actual,
     readPrState: async (repoUuid: string, prId: number) => {
       if (storeModule.throws) {
-        throw new Error('the store fell over');
+        throw storeModule.thrown;
       }
       if (storeModule.unreadable) {
         // The store answers with a value of another shape: the panel read it
@@ -126,6 +134,7 @@ const pipeline = vi.hoisted(() => ({
   calls: [] as unknown[],
   degradations: [] as { status: 'unknown' | 'skipped'; reason: string }[],
   throws: false,
+  thrown: 'the pipeline fell over in a way nobody planned for' as unknown,
   writes: true,
 }));
 
@@ -133,7 +142,7 @@ vi.mock('./pipeline', () => ({
   runCheck: async (input: unknown) => {
     pipeline.calls.push(input);
     if (pipeline.throws) {
-      throw new Error('the pipeline fell over in a way nobody planned for');
+      throw pipeline.thrown;
     }
     const target = input as {
       repository: { uuid: string };
@@ -189,9 +198,11 @@ beforeEach(() => {
   storeModule.hangs = false;
   storeModule.throws = false;
   storeModule.unreadable = false;
+  storeModule.thrown = 'the store fell over';
   pipeline.calls.length = 0;
   pipeline.degradations.length = 0;
   pipeline.throws = false;
+  pipeline.thrown = 'the pipeline fell over in a way nobody planned for';
   pipeline.writes = true;
 });
 
@@ -293,6 +304,23 @@ describe('reading the panel', () => {
 
     expect(answer.view.outcome).toBe('unknown');
     expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+  });
+
+  it('gives up on a store that falls over with something that is not a message', async () => {
+    // Not every failure that reaches the panel is an `Error`: a number, a
+    // symbol and a plain object are failures all the same, and a failure
+    // that carries no message is not a reason for the panel to fall over
+    // with it.
+    for (const thrown of [42, Symbol('the store fell over'), { fell: 'over' }]) {
+      storeModule.throws = true;
+      storeModule.thrown = thrown;
+
+      const answer = await readPanelAnswer(TARGET);
+
+      expect(answer.view.outcome, String(thrown)).toBe('unknown');
+      expect(answer.view.badge, String(thrown)).toBe(PANEL_BADGE_UNKNOWN);
+      expect(answer.view.headline, String(thrown)).toBe(REASON_MERGE_STATE_UNREADABLE);
+    }
   });
 });
 
@@ -455,11 +483,14 @@ describe('the answers the panel owns', () => {
     expect(answer.degradations).toEqual([]);
   });
 
-  it('says that it could not read what it remembers', () => {
-    // The unreadable answer is the answer the panel shows for a store that
-    // could not be reached: the badge and the headline come from the rules
-    // of the panel and not from a second copy of them.
-    const answer = unreadableStateAnswer();
+  it('says that it could not read what it remembers', async () => {
+    // The answer of a store that could not be reached is the answer of an
+    // unreadable read: the badge and the headline come from the rules of the
+    // panel and not from a second copy of them. There is no second copy:
+    // the module owns the one answer of a state it could not read.
+    storeModule.throws = true;
+
+    const answer = await readPanelAnswer(TARGET);
     const view = toPanelView({ kind: 'unavailable', reason: 'the store did not answer' });
 
     expect(answer.view).toEqual(view);
@@ -607,6 +638,32 @@ describe('running the check from the panel', () => {
     expect(answer.degradations).toEqual([
       { status: 'unknown', reason: REASON_PANEL_RUN_FAILED },
     ]);
+  });
+
+  it('names the failure that carries no message', async () => {
+    // A run that fell over with something that is not an `Error` is a run
+    // that fell over all the same: the panel keeps the state the pull request
+    // had, and the log says that the failure carried no message rather than
+    // naming a message that is not there.
+    storeState(7, state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }));
+    pipeline.throws = true;
+    pipeline.thrown = 42;
+    const warnings: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((message?: unknown) => {
+      warnings.push(String(message));
+    });
+
+    try {
+      const answer = await runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
+
+      expect(answer.view.outcome).toBe('fail');
+      expect(answer.degradations).toEqual([
+        { status: 'unknown', reason: REASON_PANEL_RUN_FAILED },
+      ]);
+      expect(warnings.join('\n')).toContain('the failure was not a message');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('runs the check under the uuid it reads the state under', async () => {

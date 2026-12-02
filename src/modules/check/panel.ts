@@ -74,6 +74,9 @@ export function panelTargetOf(payload: unknown, context: unknown): PanelTarget |
  * The read is a read: nothing is written, and no model is asked. What the
  * panel shows is what the check wrote when it last decided something.
  *
+ * This function does not throw: a store that fell over is a read that could
+ * not be made, and the panel says that it could not read what it remembers.
+ *
  * @param target the pull request the panel is about
  * @returns what the panel shows
  */
@@ -102,23 +105,6 @@ export function noTargetAnswer(): PanelAnswer {
       checkedAt: null,
       status: null,
     },
-    degradations: [],
-  };
-}
-
-/**
- * What the panel shows when the state could not be read.
- *
- * The answer is the one the panel shows for a store that could not be
- * reached: it is built by the rules of the panel and not written out here,
- * so that the badge and the headline of an unreadable state are the ones the
- * panel shows everywhere else.
- *
- * @returns what the panel shows when the state could not be read
- */
-export function unreadableStateAnswer(): PanelAnswer {
-  return {
-    view: toPanelView({ kind: 'unavailable', reason: REASON_MERGE_STATE_UNREADABLE }),
     degradations: [],
   };
 }
@@ -153,11 +139,11 @@ export function failedPressWithoutTarget(): PanelAnswer {
  * index of the open pull requests is written by events alone, so a run from
  * the panel does not touch it.
  *
- * A run that falls over is caught **here**: the state the pull request had is
- * still the state it has, and the panel shows it beside the sentence that
- * says the run did not happen. The resolver catches as well — it is the
- * outer guard of the definition — but the panel is the one that knows what
- * a failure of a run looks like.
+ * A run that falls over is caught **here**, and only here: the state the
+ * pull request had is still the state it has, and the panel shows it beside
+ * the sentence that says the run did not happen. The resolver asks the
+ * module and holds no catch of its own — the panel is the one that knows
+ * what a failure of a run looks like.
  *
  * @param target the pull request the panel is about
  * @param scope the scope the writes happen under
@@ -229,8 +215,8 @@ export function pressScopeOf(request: unknown): PressScope {
  * A store that does not answer in time is given up on, and a store that
  * throws is given up on as well: a store that could not be reached is
  * `unavailable`, and the panel says that it could not read what it
- * remembers. Neither of them throws out of this function — the resolver's
- * own doc says that neither definition throws.
+ * remembers. Neither of them throws out of this function — the module holds
+ * the failures it knows about, and the resolver asks it for nothing else.
  *
  * @param repoUuid the repository the pull request belongs to
  * @param prId the number of the pull request

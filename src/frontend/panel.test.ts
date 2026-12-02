@@ -23,7 +23,7 @@ describe('the page of the panel', () => {
     // server that knows which pull request the panel was opened for: a page
     // that could not read its own context still asks.
     expect(source).toMatch(/askStatus\(/);
-    expect(source).toMatch(/await askRun\(/);
+    expect(source).toMatch(/loadAnswer\(\(\) => askRun\(payload\)\)/);
     // The question is asked for whatever the page could read of its own
     // context: the target is not checked before the question is asked. Every
     // way of writing that guard is refused — a guard spelled another way
@@ -50,7 +50,7 @@ describe('the page of the panel', () => {
       source.indexOf('const copyInstructions'),
     );
 
-    expect(press).toContain('await askRun(payload)');
+    expect(press).toContain('loadAnswer(() => askRun(payload))');
     expect(press).not.toMatch(/if\s*\([^)]*payload/);
     expect(press).not.toMatch(/payload\s*&&/);
     expect(press).not.toMatch(/payload\s*\?/);
@@ -194,16 +194,30 @@ describe('the page of the panel', () => {
 
   it('says that the run failed when the press brought nothing or fell over', () => {
     // Two ways of a press that did not happen: the server answered with
-    // something the page cannot show, and the bridge threw. Both say the
-    // same sentence, and both leave the answer of an earlier press alone.
+    // something the page cannot show, and the bridge threw. The load holds
+    // the two of them — a bridge that throws and an answer the page cannot
+    // show are the same thing — and the page says the one sentence of it.
     const press = source.slice(
       source.indexOf('const runCheck'),
       source.indexOf('const copyInstructions'),
     );
 
-    expect(press).toContain('if (answer === null)');
-    expect(press).toContain('catch {');
-    expect(press.match(/setFailure\(REASON_PANEL_RUN_FAILED\)/g)).toHaveLength(2);
+    expect(press).toContain('loadAnswer(() => askRun(payload))');
+    expect(press).toContain('if (loaded.answer === null) {');
+    // And the page has no catch of its own: the load holds the failure, and
+    // a catch that could never be reached would be held by a test that could
+    // never reach it.
+    expect(press).not.toContain('catch {');
+    expect(press).not.toContain('catch (');
+    // The sentence belongs to the branch that knows the run did not happen:
+    // the branch that brought an answer writes the answer and says nothing.
+    const branch = press.indexOf('if (loaded.answer === null) {');
+    const sentence = press.indexOf('setFailure(REASON_PANEL_RUN_FAILED)');
+    const otherwise = press.indexOf('} else {');
+    expect(branch).toBeGreaterThan(-1);
+    expect(sentence).toBeGreaterThan(branch);
+    expect(sentence).toBeLessThan(otherwise);
+    expect(press.match(/setFailure\(REASON_PANEL_RUN_FAILED\)/g)).toHaveLength(1);
   });
 
   it('keeps the answer of the first press when a later press fails', () => {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handler } from './resolver';
@@ -5,7 +6,6 @@ import {
   PANEL_BADGE_CLEARED,
   PANEL_BADGE_HOLDING,
   PANEL_BADGE_UNKNOWN,
-  REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
 } from './reasons';
@@ -65,8 +65,6 @@ vi.mock('./pipeline', () => ({
 const panelModule = vi.hoisted(() => ({
   reads: [] as unknown[],
   runs: [] as unknown[],
-  failRun: false,
-  failRead: false,
 }));
 
 vi.mock('./panel', async (importOriginal) => {
@@ -75,9 +73,6 @@ vi.mock('./panel', async (importOriginal) => {
     ...actual,
     readPanelAnswer: async (target: unknown) => {
       panelModule.reads.push(target);
-      if (panelModule.failRead) {
-        throw new Error('the store fell over in a way nobody planned for');
-      }
       return {
         view: {
           outcome: 'pass' as const,
@@ -92,9 +87,6 @@ vi.mock('./panel', async (importOriginal) => {
     },
     runCheckNow: async (target: unknown, scope: unknown) => {
       panelModule.runs.push({ target, scope });
-      if (panelModule.failRun) {
-        throw new Error('the run fell over');
-      }
       return {
         view: {
           outcome: 'fail' as const,
@@ -161,8 +153,6 @@ async function answerOf(
 beforeEach(() => {
   panelModule.reads.length = 0;
   panelModule.runs.length = 0;
-  panelModule.failRun = false;
-  panelModule.failRead = false;
 });
 
 describe('reading the state of a pull request', () => {
@@ -243,23 +233,6 @@ describe('reading the state of a pull request', () => {
       { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
     ]);
     expect(answer.view.outcome).toBe('pass');
-  });
-
-  it('does not fall over when the read does', async () => {
-    // The resolver's own doc says that neither definition throws, and a read
-    // that falls over in a way nobody planned for is one of them: the panel
-    // says that the app could not read what it remembers about this pull
-    // request, and nothing is written.
-    panelModule.failRead = true;
-
-    const answer = await answerOf('getCheckStatus', {}, context());
-
-    expect(answer.view.outcome).toBe('unknown');
-    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
-    // The sentence a person reads on that path is the one of the module:
-    // the resolver does not write a badge and a headline of its own.
-    expect(answer.view.headline).toBe(REASON_MERGE_STATE_UNREADABLE);
-    expect(answer.degradations).toEqual([]);
   });
 });
 
@@ -378,19 +351,18 @@ describe('running the check from the panel', () => {
   it('refuses an unknown function', async () => {
     await expect(handler(request('somethingElse', {}, context()))).rejects.toThrow();
   });
+});
 
-  it('does not fall over when the run does', async () => {
-    // A run that fell over does not take the state the pull request had with
-    // it: the state is read again, and the failure is said beside it.
-    panelModule.failRun = true;
+describe('the guard of a definition', () => {
+  it('is the module’s, and the resolver holds no catch of its own', () => {
+    // The module holds the failures it knows about — a store that fell over,
+    // a run that did not happen — and the resolver asks it for nothing else.
+    // A catch around a call that cannot fail is a path nobody walks, and the
+    // guards of the resolver already refuse every request the app may not
+    // answer.
+    const source = readFileSync(new URL('./resolver.ts', import.meta.url), 'utf8');
 
-    const answer = await answerOf(
-      'runCheckNow',
-      { [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK },
-      context(),
-    );
-
-    expect(panelModule.runs).toHaveLength(1);
-    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
+    expect(source).not.toContain('catch {');
+    expect(source).not.toContain('catch (');
   });
 });

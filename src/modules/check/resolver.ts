@@ -22,13 +22,24 @@
  *   that names another action is refused: the page names the action it
  *   pressed, and a name the app does not know is not a press of its button.
  *
- * Neither definition throws. A panel that cannot answer says so in a
- * sentence rather than showing an error to the developer, and a run that
- * falls over does not take the state the pull request had with it: the state
- * is read again, and the failure is said beside it. A press that could not
- * be attributed to a pull request the server knows does not take it either:
- * the state is read again through the same target the read path used, and
- * the sentence that says the run did not happen is said beside it.
+ * Neither definition throws, and neither of them holds a catch of its own:
+ * the **module** is the one that holds the failures it knows about. A store
+ * that fell over is a read that could not be made, and a run that fell over
+ * is said beside the state the pull request still has — so a panel that
+ * cannot answer says so in a sentence rather than showing an error to the
+ * developer, and a run that falls over does not take the state the pull
+ * request had with it: the state is read again, and the failure is said
+ * beside it. A press that could not be attributed to a pull request the
+ * server knows does not take it either: the state is read again through the
+ * same target the read path used, and the sentence that says the run did
+ * not happen is said beside it.
+ *
+ * A catch around a call that cannot fail is a path nobody walks, and the
+ * guards above already refuse every request the app may not answer: the
+ * action that was pressed is read with the core's own reader and refused
+ * against the core's own closed set — the very set the store that hands out
+ * the scope of a press reads — and the pull request of a write comes from the
+ * server's own context. What is left cannot fall over.
  */
 
 import Resolver from '@forge/resolver';
@@ -48,7 +59,6 @@ import {
   pressScopeOf,
   readPanelAnswer,
   runCheckNow,
-  unreadableStateAnswer,
 } from './panel';
 
 const resolver = new Resolver();
@@ -59,21 +69,17 @@ const resolver = new Resolver();
  * The pull request is the one the **server** knows: the context of the
  * platform names the pull request the panel was opened for, and the words
  * of the page are only a fallback.
+ *
+ * The read is held by the module: a store that fell over is a read that
+ * could not be made, and the module answers with the sentence that says the
+ * app could not read what it remembers.
  */
 resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, context }) => {
   const target = panelTargetOf(payload, context);
   if (target === null) {
     return noTargetAnswer();
   }
-  try {
-    return await readPanelAnswer(target);
-  } catch (error) {
-    // The read fell over in a way nobody planned for. Nothing is written —
-    // the read never writes — and the panel says that the app could not read
-    // what it remembers about this pull request.
-    console.warn(`pranata: the check panel could not read the state: ${messageOf(error)}`);
-    return unreadableStateAnswer();
-  }
+  return readPanelAnswer(target);
 });
 
 /**
@@ -88,6 +94,9 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, c
  * writes nothing, and it does not take the state of the pull request with
  * it: the state is read again and shown beside the sentence that says the
  * run did not happen.
+ *
+ * The run itself is held by the module: a run that fell over in a way
+ * nobody planned for is said beside the state the pull request still has.
  */
 resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
   // The action that was pressed has to be one of the panel's own buttons,
@@ -113,16 +122,8 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
     // says the run did not happen is said beside it.
     return failedPressAnswer(request.payload, request.context);
   }
-  try {
-    const scope = pressScopeOf(request);
-    return await runCheckNow(target, scope);
-  } catch (error) {
-    // The press was refused, or the run fell over in a way it did not plan
-    // for. Nothing is written, and the state the pull request had is still
-    // the state it has: it is read again and shown beside the failure.
-    console.warn(`pranata: the check panel could not run the check: ${messageOf(error)}`);
-    return failedPressAnswer(request.payload, request.context);
-  }
+  const scope = pressScopeOf(request);
+  return runCheckNow(target, scope);
 });
 
 export const handler = resolver.getDefinitions();
@@ -151,16 +152,4 @@ async function failedPressAnswer(payload: unknown, context: unknown): Promise<Pa
     return failedPressWithoutTarget();
   }
   return failedRunAnswer(target);
-}
-
-/**
- * The message of what was thrown.
- *
- * @param error what the platform threw
- * @returns the message, or a short line when there is none
- */
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
-  return 'the failure was not a message';
 }

@@ -106,20 +106,19 @@ const App = () => {
     // replaces it, and the sentence of the clipboard is the clipboard's.
     setFailure(null);
     try {
-      const answer = await askRun(payload);
-      if (answer === null) {
-        // The answer was not one the page can read: the run is not known to
-        // have happened, and the page says so. The slot of the press is left
-        // alone — a run that failed does not hide the state the pull
-        // request has.
+      // The bridge is asked through the load, the very load the read is
+      // asked through: a bridge that throws and an answer the page cannot
+      // show are the same thing — the run is not known to have happened —
+      // and the load holds the failure, so the page has no catch of its own.
+      const loaded = await loadAnswer(() => askRun(payload));
+      if (loaded.answer === null) {
+        // The run is not known to have happened, and the page says so. The
+        // slot of the press is left alone — a run that failed does not hide
+        // the state the pull request has.
         setFailure(REASON_PANEL_RUN_FAILED);
       } else {
-        setSlots((current) => slotsAfter(current, { kind: 'press', answer }));
+        setSlots((current) => slotsAfter(current, { kind: 'press', answer: loaded.answer }));
       }
-    } catch {
-      // The run did not happen. The state the pull request had is still the
-      // state it has, and the panel says that the run failed.
-      setFailure(REASON_PANEL_RUN_FAILED);
     } finally {
       setRunning(false);
     }
