@@ -37,6 +37,11 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 
 import { auditKey, cutOffKey, guideKey } from '../core/diffHash';
+import {
+  isLeadModalAction,
+  LEAD_ACTION_FIELD,
+  LEAD_MODAL_WRITE_ACTIONS,
+} from '../core/decideModal';
 import { isPullRequestStatus } from '../core/guards';
 import { isPanelPressAction, readPanelAction } from '../core/panelContext';
 import { type PullRequestStatus } from '../core/types';
@@ -518,6 +523,56 @@ function pressMarkerOf(request: unknown): string | null {
   }
   const payload = (request as { payload?: unknown }).payload;
   return readPanelAction(payload);
+}
+
+/**
+ * Take a press scope for a button of the **Decide modal**.
+ *
+ * The modal is a surface of its own, and its buttons press in its own
+ * words: the request names the action of the modal that was pressed. Only
+ * the action that **writes** gets a scope — a proposal, a saved draft and a
+ * cancel write nothing, and a scope for them would be a permission the
+ * store hands out for nothing.
+ *
+ * The set is the **core's own**: the resolver that refuses the request
+ * reads the same set, so a name the app does not know is refused here too.
+ *
+ * @param request the request the platform delivered
+ * @returns the scope, when the request names a pressed action of the modal
+ */
+export function leadPressScope(request: unknown): PressScope {
+  const marker = leadPressMarkerOf(request);
+  if (
+    marker === null ||
+    !isLeadModalAction(marker) ||
+    !LEAD_MODAL_WRITE_ACTIONS.includes(marker)
+  ) {
+    throw new KvsStoreError(
+      'This screen can only read — only a person asking may write.',
+      'not-a-pressed-action',
+    );
+  }
+  const scope: PressScope = { kind: 'press' };
+  issuedScopes.add(scope);
+  return scope;
+}
+
+/**
+ * The name of the action of the Decide modal that was pressed.
+ *
+ * @param request the request the platform delivered
+ * @returns the name of the action, or `null` when the request names none
+ */
+function leadPressMarkerOf(request: unknown): string | null {
+  if (typeof request !== 'object' || request === null) {
+    return null;
+  }
+  const payload = (request as { payload?: unknown }).payload;
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>)[LEAD_ACTION_FIELD];
+  return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
 /** What went wrong, in a shape a caller can branch on. */
