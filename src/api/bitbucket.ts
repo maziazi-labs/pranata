@@ -23,12 +23,13 @@
  */
 
 import api, { route } from '@forge/api';
-import type { Route } from '@forge/api';
+import type { APIResponse, Route } from '@forge/api';
 
 import { toChangedFileStatus } from '../core/guards';
 import { unwrapUuid } from '../core/uuid';
 import type { ChangedFileStatus } from '../core/types';
 import {
+  failureOfStatus,
   isPathName,
   isRecord,
   readArray,
@@ -282,6 +283,101 @@ export async function readPullRequest(
   if (!first.answer.ok) return first.answer;
 
   return readSummary(first.answer.value, first.answer.status);
+}
+
+/**
+ * Approves one pull request.
+ *
+ * The approval is the platform's own: the app approves the pull request, and
+ * the platform records it. The body of the answer is not read — for a write,
+ * the **status** is the fact, and a body that cannot be parsed does not
+ * unwrite what the platform already did.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns whether the pull request was approved, and the reason it was not
+ */
+export async function approvePullRequest(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const first = await firstAnswering(spellings, (root) =>
+    writeBitbucket(() =>
+      api
+        .asApp()
+        .requestBitbucket(route`${root}/pullrequests/${target}/approve`, { method: 'POST' }),
+    ),
+  );
+  return first.answer;
+}
+
+/**
+ * Posts a comment on one pull request.
+ *
+ * The body is the comment in the shape the platform documents it: the text
+ * under `content.raw`. The body of the answer is not read — for a write, the
+ * **status** is the fact.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @param body the text of the comment
+ * @returns whether the comment was posted, and the reason it was not
+ */
+export async function postPullRequestComment(
+  repository: RepositoryRef,
+  prId: number,
+  body: string,
+): Promise<ApiResult<null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const first = await firstAnswering(spellings, (root) =>
+    writeBitbucket(() =>
+      api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: { raw: body } }),
+      }),
+    ),
+  );
+  return first.answer;
+}
+
+/**
+ * Makes a write and reads nothing but its status.
+ *
+ * A write that failed is a value with a code, like every other call of this
+ * module — and a write that answered 404 is retried under the next spelling
+ * of the repository, because nothing was written under a path the platform
+ * does not know.
+ *
+ * @param call the write to make
+ * @returns whether the write happened, and the reason it did not
+ */
+async function writeBitbucket(call: () => Promise<APIResponse>): Promise<ApiResult<null>> {
+  let response: APIResponse;
+  try {
+    response = await call();
+  } catch {
+    // The call never arrived. The platform said nothing, so there is no
+    // status to report.
+    return { ok: false, failure: { code: 'unreachable', status: null } };
+  }
+
+  if (!response.ok) {
+    return { ok: false, failure: failureOfStatus(response.status) };
+  }
+
+  return { ok: true, value: null, status: response.status };
 }
 
 /**
