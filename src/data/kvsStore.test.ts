@@ -725,7 +725,7 @@ describe('kvsStore — the burst debounce', () => {
     expect(await completeLlmRun(eventScope(EVENT), REPO, 7, inFlight.claimId ?? '')).toBe(true);
   });
 
-  it('does not let a press take a claim that is not a claim at all', async () => {
+  it('takes over a value that is not a claim at all', async () => {
     // A value that is not a claim is not a claim: nothing is holding it, and
     // the press may take it over.
     fake.store.set(prClaimKey(REPO, 7), 'not a claim at all');
@@ -791,6 +791,144 @@ describe('kvsStore — the burst debounce', () => {
       contextDigest: null,
     });
     fake.store.set(prTakeoverKey(REPO, 7, 'cold-claim'), {
+      id: 'the-press-that-died',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(true);
+    expect(press.reason).toBe('bypassed');
+  });
+
+  it('lets only one of two presses take over a cold takeover', async () => {
+    // The takeover of a cold takeover is arbitrated under a key of its own,
+    // and it is one atomic step: two presses that read the same cold
+    // takeover do not both take it over. The loser is told that the run is
+    // held — the takeover is never a delete and a write.
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    fake.store.set(prTakeoverKey(REPO, 7, 'cold-claim'), {
+      id: 'the-press-that-died',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+
+    const [first, second] = await Promise.all([
+      claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+        repoUuid: REPO,
+        prId: 7,
+        now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+        bypass: true,
+      }),
+      claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+        repoUuid: REPO,
+        prId: 7,
+        now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+        bypass: true,
+      }),
+    ]);
+
+    const winners = [first, second].filter((claim) => claim.allowed);
+    const losers = [first, second].filter((claim) => !claim.allowed);
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0]?.reason).toBe('held');
+    expect(losers[0]?.claimId).toBeNull();
+    // The key of the takeover of the takeover is there, and the winner of
+    // the race is the one that holds it.
+    const takeover = fake.store.get(prTakeoverKey(REPO, 7, 'the-press-that-died')) as
+      | { id: string }
+      | undefined;
+    expect(takeover?.id).toBe(winners[0]?.claimId);
+  });
+
+  it('does not let a press take over a chain of takeovers that is too deep', async () => {
+    // Every takeover that has gone cold is arbitrated under a key of its
+    // own, and the chain is bounded: a store that cannot be trusted ends the
+    // chain rather than leading it in a circle, and the press says that the
+    // store could not be reached.
+    const cold = 1_000 + DEFAULT_LLM_COOLDOWN_MS;
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'c0',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    for (let depth = 0; depth < 5; depth += 1) {
+      fake.store.set(prTakeoverKey(REPO, 7, `c${depth}`), {
+        id: `c${depth + 1}`,
+        at: 1_000,
+        diffHash: null,
+        contextDigest: null,
+      });
+    }
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: cold,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(false);
+    expect(press.reason).toBe('unavailable');
+    expect(press.claimId).toBeNull();
+  });
+
+  it('lets only one of two runs take over a cold claim', async () => {
+    // The trigger path takes a cold claim over as well, and the takeover is
+    // arbitrated there too: two runs that read the same cold claim do not
+    // both take it over, and the loser is told that the run is held.
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+
+    const [first, second] = await Promise.all([
+      claimLlmRun(eventScope(EVENT), {
+        repoUuid: REPO,
+        prId: 7,
+        now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      }),
+      claimLlmRun(eventScope(EVENT), {
+        repoUuid: REPO,
+        prId: 7,
+        now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      }),
+    ]);
+
+    const winners = [first, second].filter((claim) => claim.allowed);
+    const losers = [first, second].filter((claim) => !claim.allowed);
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0]?.reason).toBe('held');
+    expect(losers[0]?.claimId).toBeNull();
+  });
+
+  it('takes over a takeover of a value that is not a claim', async () => {
+    // The value that is under the claim key is not a claim, and nobody holds
+    // it. Its takeover has a key of its own, and that key goes cold when the
+    // press that took it fell over: the next press may take it over rather
+    // than be locked out of the model for good.
+    fake.store.set(prClaimKey(REPO, 7), 'not a claim at all');
+    fake.store.set(prTakeoverKey(REPO, 7, 'not-a-claim'), {
       id: 'the-press-that-died',
       at: 1_000,
       diffHash: null,

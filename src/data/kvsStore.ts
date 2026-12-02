@@ -1648,6 +1648,16 @@ async function tryClaim(
 const UNREADABLE_CLAIM_ID = 'not-a-claim';
 
 /**
+ * How many takeovers deep the arbitration may go.
+ *
+ * Every takeover is arbitrated under a key of its own, and every one of
+ * them that has gone cold is arbitrated under another key: the chain grows
+ * by one for every press that fell over. The chain is bounded, because a
+ * store that cannot be trusted must not lead the arbitration in a circle.
+ */
+const MAX_TAKEOVER_DEPTH = 4;
+
+/**
  * Take the claim for a run a person asked for by hand.
  *
  * A manual run takes a claim that has gone **cold**: the person asking is
@@ -1697,6 +1707,7 @@ async function forceClaim(
         record,
         now,
         holdMs,
+        takeoverKeyFor,
       );
       if (arbitrated !== 'ours') {
         return arbitrated;
@@ -1715,6 +1726,7 @@ async function forceClaim(
         record,
         now,
         holdMs,
+        takeoverKeyFor,
       );
       if (arbitrated !== 'ours') {
         return arbitrated;
@@ -1744,6 +1756,7 @@ async function forceClaim(
             record,
             now,
             holdMs,
+            takeoverKeyFor,
           );
           if (second !== 'ours') {
             return second;
@@ -1821,12 +1834,21 @@ async function forceClaim(
  *
  * A takeover that has gone **cold** is taken over again: the press that took
  * it is gone, and a run that died must not lock the pull request out of the
- * model.
+ * model. That takeover is arbitrated under a key **of its own** — the key
+ * carries the id of the takeover that went cold — and it is never a delete
+ * and a write: a delete and a write are two steps, and two presses that read
+ * the same cold takeover could both delete it and both write their own, and
+ * both would believe they hold the claim. One atomic step is the whole
+ * point of the arbitration, and the chain of keys keeps it one step: every
+ * takeover is arbitrated under a key of its own, and the chain is bounded so
+ * that a store that cannot be trusted ends the chain instead of looping.
  *
  * @param key the key of the takeover
  * @param record the claim of this press
  * @param now the moment to judge from
  * @param holdMs how long a takeover is held before it goes cold
+ * @param takeoverKeyFor the key that arbitrates the takeover of a cold claim
+ * @param depth how many takeovers deep this arbitration already is
  * @returns `ours` when this press may take the claim over, and what
  * happened otherwise
  */
@@ -1835,6 +1857,8 @@ async function arbitrateTakeover(
   record: LlmRun,
   now: number,
   holdMs: number,
+  takeoverKeyFor: (coldClaimId: string) => string,
+  depth: number = 0,
 ): Promise<'ours' | ClaimOutcome> {
   const before = await readClaim(key);
   if (before.kind === 'unreadable') {
@@ -1856,12 +1880,23 @@ async function arbitrateTakeover(
         return { outcome: 'other', other, retryAfterMs: holdMs - age };
       }
       // The takeover that is there has gone cold: the press that took it is
-      // gone, and this press may take it over.
-      try {
-        await kvs.delete(key);
-      } catch {
+      // gone, and this press may take it over — under a key of its own, so
+      // that two presses that read the same cold takeover do not both take
+      // it over.
+      if (depth >= MAX_TAKEOVER_DEPTH) {
+        // The chain of takeovers is longer than a store that cannot be
+        // trusted may have: this press does not take the claim over, and it
+        // says that the store could not be reached.
         return { outcome: 'unavailable' };
       }
+      return arbitrateTakeover(
+        takeoverKeyFor(other.id),
+        record,
+        now,
+        holdMs,
+        takeoverKeyFor,
+        depth + 1,
+      );
     }
   }
   try {
@@ -1939,6 +1974,7 @@ async function takeOver(
       record,
       now,
       holdMs,
+      takeoverKeyFor,
     );
     if (arbitrated !== 'ours') {
       return arbitrated;
