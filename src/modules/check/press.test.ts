@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
-import { pressScope } from '../../data/kvsStore';
+import { DEFAULT_LLM_COOLDOWN_MS, eventScope, pressScope } from '../../data/kvsStore';
+import { REASON_CUT_OFF } from '../../llm/reasons';
 
 /**
  * The press of the panel, through the pipeline.
@@ -174,8 +175,48 @@ const CATALOGUE = [
   },
 ];
 
-/** The moment every press of this test judges from. */
-const NOW = 1_700_000_000_000;
+/** The answer that was cut off in the middle. */
+const CUT_OFF_RESPONSE = {
+  choices: [
+    {
+      finish_reason: 'max_tokens',
+      index: 0,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            index: 0,
+            function: {
+              name: 'submit_pr_audit',
+              arguments: '{"coveredCriteria": [{"criterion": "The export writes one file',
+            },
+          },
+        ],
+      },
+    },
+  ],
+};
+
+/**
+ * The moment every press of this test judges from.
+ *
+ * It is a clock of its own, and not the wall clock: the cache keeps the
+ * moment a value was written, and a run that judges from another moment
+ * would read its own answer as too old. The clock here is far ahead of the
+ * wall clock on purpose — a value written with the wall clock would look
+ * years old to a run that judges from here.
+ */
+const NOW = 4_000_000_000_000;
+
+/** The event the platform delivers when a pull request is opened. */
+const EVENT = {
+  eventType: 'avi:bitbucket:created:pullrequest',
+  repository: { uuid: '{repo-uuid}' },
+  pullrequest: { id: 2 },
+};
 
 /** Press the button of the panel. */
 async function pressTheCheck() {
@@ -307,5 +348,37 @@ describe('the press of the panel', () => {
     await pressTheCheck();
 
     expect(model.chatCalls).toHaveLength(2);
+  });
+
+  it('marks an answer that was cut off, and the events do not pay for it again', async () => {
+    // The answer was cut off: the marker says so under a key of its own, and
+    // the events read it — the next run answers "it was cut off" instead of
+    // paying for the same cut-off answer twice. A person asking is not held
+    // back by the marker, and the press is what marked it.
+    model.response = CUT_OFF_RESPONSE;
+
+    const pressed = await pressTheCheck();
+
+    expect(pressed.status).toBeNull();
+    expect(pressed.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CUT_OFF,
+    );
+    expect(model.chatCalls).toHaveLength(1);
+
+    // An event a moment later — after the cooldown, inside the hour the
+    // marker lives — asks nothing: the answer was cut off, and the marker
+    // says so.
+    const event = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: eventScope(EVENT),
+      now: NOW + DEFAULT_LLM_COOLDOWN_MS + 1_000,
+    });
+
+    expect(model.chatCalls).toHaveLength(1);
+    expect(event.status).toBeNull();
+    expect(event.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CUT_OFF,
+    );
   });
 });

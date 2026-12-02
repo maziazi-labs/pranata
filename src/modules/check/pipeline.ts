@@ -120,11 +120,10 @@ export interface CheckRunInput {
   /**
    * Whether a person asked for this run by hand.
    *
-   * A manual run ignores the cooldown of the burst of pushes and the answer
-   * that is already in the cache, because the person asking is waiting for a
-   * fresh answer. It does not ignore the cache of the audit itself: a diff
-   * that was already answered is answered, and the model is not asked for it
-   * again.
+   * A manual run ignores the **cooldown** of the burst of pushes, because the
+   * person asking is waiting for a fresh answer. It does not ignore the
+   * cache of the audit: a diff that was already answered is answered, and the
+   * model is not asked for it again.
    */
   bypassCooldown?: boolean | undefined;
 }

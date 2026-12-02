@@ -310,8 +310,11 @@ export interface LlmClaimOptions {
   /**
    * Whether a person asked for this run by hand. A manual run ignores the
    * cooldown and the "already audited" answer, because the person asking is
-   * waiting for a fresh answer, and it takes the claim even when somebody
-   * else holds it.
+   * waiting for a fresh answer.
+   *
+   * It does not take the claim of a run that is in flight: a claim that is
+   * still warm belongs to a run that is asking the model right now, and only
+   * a claim that has gone cold is taken over.
    */
   bypass?: boolean;
   /**

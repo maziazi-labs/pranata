@@ -62,6 +62,26 @@ describe('the page of the panel', () => {
     expect(load).not.toContain('setNotice');
   });
 
+  it('writes the read and the press into their own slots', () => {
+    // The race the page has to survive: the read was asked before the press
+    // and answers after it. The two answers live in two slots — the read in
+    // one, the press in the other — so a read that arrives late cannot land
+    // on the answer the press brought.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(load).toContain('setRead(answer)');
+    expect(load).not.toContain('setPress(');
+    expect(press).toContain('setPress(answer)');
+    expect(press).not.toContain('setRead(');
+  });
+
   it('holds the button disabled while a run is in flight', () => {
     expect(source).toContain('isDisabled={!isIdle}');
     expect(source).toContain('const isIdle = !running');
