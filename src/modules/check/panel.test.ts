@@ -182,6 +182,18 @@ describe('reading the panel', () => {
     expect(answer.view.badge).toBe(PANEL_BADGE_NOT_CHECKED);
   });
 
+  it('says that it could not read what it remembers when the store holds something that is not a state', async () => {
+    // The store answers, and what it holds is a value of another shape: the
+    // panel could not read what it remembers, and it says so rather than
+    // showing a state nobody wrote.
+    storeState(7, { not: 'a state' });
+
+    const answer = await readPanelAnswer(TARGET);
+
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+  });
+
   it('says that it could not read what it remembers when the store does not answer', async () => {
     vi.useFakeTimers();
     try {

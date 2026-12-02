@@ -608,6 +608,32 @@ export function prClaimKey(repoUuid: string, prId: number | string): string {
   return `${prKeyPrefix(repoUuid, prId)}claim`;
 }
 
+/**
+ * The key that arbitrates the takeover of a cold claim.
+ *
+ * A cold claim is taken over by **overwriting** it, and an overwrite cannot
+ * be atomic: two presses that read the same cold claim in the same instant
+ * could both take it over, and both would spend a credit for one answer. The
+ * takeover therefore has a key of its own, taken with the platform's "fail
+ * if the key is there" policy, and only one press may hold it.
+ *
+ * The key carries the id of the claim that has gone cold, so the takeover of
+ * the next cold claim is a key of its own and a claim that was taken over
+ * once cannot be taken over twice.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param coldClaimId the id of the claim that has gone cold
+ * @returns the key of the takeover
+ */
+export function prTakeoverKey(
+  repoUuid: string,
+  prId: number | string,
+  coldClaimId: string,
+): string {
+  return `${prKeyPrefix(repoUuid, prId)}takeover:${coldClaimId}`;
+}
+
 /** The key that holds the entry of one pull request in the open index. */
 export function openPrKey(repoUuid: string, prId: number | string): string {
   return `${OPEN_PR_KEY_PREFIX}${unwrapUuid(repoUuid)}:${normalizePrId(prId)}`;
@@ -828,11 +854,10 @@ export async function readLastLlmRun(
  * filtered diff, and the cache answers it for free.
  *
  * A claim that has gone cold — older than the cooldown — is taken over, and
- * a takeover is a plain overwrite: two handlers that take over the same cold
- * claim in the same instant can both be told they hold it. The window is
- * the one between the write and the read back, and it is far shorter than
- * the model run the claim replaces, so the residual race is stated here
- * rather than hidden.
+ * the takeover of it is **arbitrated** by a key of its own: two handlers
+ * that take over the same cold claim in the same instant do not both hold
+ * it — one of them takes it over, and the other is told that the run is
+ * held.
  *
  * A write that fails **after** the claim was taken releases the claim
  * again: the run that took it never learns that it holds one, so it can
@@ -936,9 +961,11 @@ export async function claimLlmRun(
 
   const claim: LlmRun = { id: newToken(), at: now, ...identity };
   const claimKey = prClaimKey(options.repoUuid, options.prId);
+  const takeoverKeyFor = (coldClaimId: string): string =>
+    prTakeoverKey(options.repoUuid, options.prId, coldClaimId);
   const taken = bypass
-    ? await forceClaim(claimKey, claim, now, Math.max(cooldown, MIN_CLAIM_HOLD_MS))
-    : await tryClaim(claimKey, claim, now, cooldown);
+    ? await forceClaim(claimKey, claim, now, Math.max(cooldown, MIN_CLAIM_HOLD_MS), takeoverKeyFor)
+    : await tryClaim(claimKey, claim, now, cooldown, takeoverKeyFor);
   if (taken.outcome === 'unavailable') {
     return { allowed: false, reason: 'unavailable', retryAfterMs: cooldown, ...about };
   }
@@ -1551,14 +1578,23 @@ type ClaimOutcome =
  *
  * A platform that does not know the option overwrites the claim instead;
  * the read back then tells this caller whether the claim that is stored is
- * the one it made — except in the moment between the write and the read
- * back, which is the residual race the module states rather than hides.
+ * the one it made. A cold claim is taken over, and the takeover is
+ * arbitrated by a key of its own, so that two callers that read the same
+ * cold claim do not both take it over.
+ *
+ * @param key the key of the claim
+ * @param record the claim to take
+ * @param now the moment to judge from
+ * @param cooldown how long a claim is held before it goes cold
+ * @param takeoverKeyFor the key that arbitrates the takeover of a cold claim
+ * @returns what happened to the claim
  */
 async function tryClaim(
   key: string,
   record: LlmRun,
   now: number,
   cooldown: number,
+  takeoverKeyFor: (coldClaimId: string) => string,
 ): Promise<ClaimOutcome> {
   const holdMs = Math.max(cooldown, MIN_CLAIM_HOLD_MS);
   try {
@@ -1575,13 +1611,13 @@ async function tryClaim(
     }
     if (other === null) {
       // Nobody holds the claim that is there: it is gone or unreadable.
-      return await takeOver(key, record, now, holdMs);
+      return await takeOver(key, record, now, holdMs, takeoverKeyFor);
     }
     const age = Math.max(0, now - other.at);
     if (age < holdMs) {
       return { outcome: 'other', other, retryAfterMs: holdMs - age };
     }
-    return await takeOver(key, record, now, holdMs);
+    return await takeOver(key, record, now, holdMs, takeoverKeyFor);
   }
   const stored = await readClaim(key);
   if (stored.kind === 'unreadable') {
@@ -1602,6 +1638,16 @@ async function tryClaim(
 }
 
 /**
+ * The id the takeover of a claim that is **not a claim** is arbitrated under.
+ *
+ * What is stored under the claim key is not always a claim: a value of
+ * another shape is there, and nobody is holding it. The takeover of that
+ * value is arbitrated under an id of its own, so that two presses that read
+ * it in the same instant do not both take it over.
+ */
+const UNREADABLE_CLAIM_ID = 'not-a-claim';
+
+/**
  * Take the claim for a run a person asked for by hand.
  *
  * A manual run takes a claim that has gone **cold**: the person asking is
@@ -1614,15 +1660,16 @@ async function tryClaim(
  * arrives while a run is in flight is told that the run is held, and the
  * panel shows what the run that is in flight concludes.
  *
- * The read and the write are not one step, so two manual runs that arrive in
- * the same instant may both find a cold claim and both write. The read back
- * tells the loser of it that the claim is not its own, and the run that lost
- * it says that the store could not be read.
+ * The takeover of a cold claim is **arbitrated** by a key of its own, taken
+ * with the platform's "fail if the key is there" policy: two presses that
+ * read the same cold claim in the same instant do not both take it over —
+ * one of them takes it over, and the other is told that the run is held.
  *
  * @param key the key of the claim
  * @param record the claim to take
  * @param now the moment to judge from
  * @param holdMs how long a claim is held before it goes cold
+ * @param takeoverKeyFor the key that arbitrates the takeover of a cold claim
  * @returns what happened to the claim
  */
 async function forceClaim(
@@ -1630,8 +1677,9 @@ async function forceClaim(
   record: LlmRun,
   now: number,
   holdMs: number,
+  takeoverKeyFor: (coldClaimId: string) => string,
 ): Promise<ClaimOutcome> {
-  const before = await readClaim(key);
+  let before = await readClaim(key);
   if (before.kind === 'unreadable') {
     // The claim could not be read: this caller does not know whether a run is
     // holding one, and it may not take a claim it could not see. Two runs
@@ -1640,12 +1688,67 @@ async function forceClaim(
   }
   if (before.kind === 'found') {
     const other = parseLlmRun(before.value);
-    if (other !== null && other.id !== record.id) {
+    if (other === null) {
+      // What is there is not a claim: nobody is holding it, and the press
+      // may take it over — but only one press may do so, so the takeover is
+      // arbitrated like any other.
+      const arbitrated = await arbitrateTakeover(
+        takeoverKeyFor(UNREADABLE_CLAIM_ID),
+        record,
+        now,
+        holdMs,
+      );
+      if (arbitrated !== 'ours') {
+        return arbitrated;
+      }
+    } else if (other.id !== record.id) {
       const age = Math.max(0, now - other.at);
       if (age < holdMs) {
         // The claim is in flight: it belongs to a run that is asking the
         // model right now.
         return { outcome: 'other', other, retryAfterMs: holdMs - age };
+      }
+      // The claim has gone cold. The takeover of it is arbitrated, so that
+      // two presses that read the same cold claim do not both take it over.
+      const arbitrated = await arbitrateTakeover(
+        takeoverKeyFor(other.id),
+        record,
+        now,
+        holdMs,
+      );
+      if (arbitrated !== 'ours') {
+        return arbitrated;
+      }
+      // The cold claim may still be the one that is there: a run that took
+      // the claim over in the meantime holds a claim of its own, and this
+      // press does not take that one away.
+      before = await readClaim(key);
+      if (before.kind === 'unreadable') {
+        return { outcome: 'unavailable' };
+      }
+      if (before.kind === 'found') {
+        const holder = parseLlmRun(before.value);
+        if (holder !== null && holder.id !== other.id) {
+          const holderAge = Math.max(0, now - holder.at);
+          if (holderAge < holdMs) {
+            return {
+              outcome: 'other',
+              other: holder,
+              retryAfterMs: holdMs - holderAge,
+            };
+          }
+          // The claim that is there has gone cold as well, and it is a claim
+          // of its own: its takeover is arbitrated by a key of its own.
+          const second = await arbitrateTakeover(
+            takeoverKeyFor(holder.id),
+            record,
+            now,
+            holdMs,
+          );
+          if (second !== 'ours') {
+            return second;
+          }
+        }
       }
     }
   }
@@ -1696,21 +1799,151 @@ async function forceClaim(
   if (mine !== null && mine.id === record.id) {
     return { outcome: 'taken' };
   }
-  return { outcome: 'unavailable' };
+  if (mine === null) {
+    return { outcome: 'unavailable' };
+  }
+  // The claim that is stored is not ours: another press took it over, and
+  // this one is told that the run is held.
+  return {
+    outcome: 'other',
+    other: mine,
+    retryAfterMs: Math.max(0, holdMs - Math.max(0, now - mine.at)),
+  };
+}
+
+/**
+ * Arbitrate the takeover of a cold claim.
+ *
+ * The takeover is taken with the platform's "fail if the key is there"
+ * policy, so that only one press takes over a given cold claim: the loser
+ * is told that the run is held, and the panel shows what the run that won
+ * concludes.
+ *
+ * A takeover that has gone **cold** is taken over again: the press that took
+ * it is gone, and a run that died must not lock the pull request out of the
+ * model.
+ *
+ * @param key the key of the takeover
+ * @param record the claim of this press
+ * @param now the moment to judge from
+ * @param holdMs how long a takeover is held before it goes cold
+ * @returns `ours` when this press may take the claim over, and what
+ * happened otherwise
+ */
+async function arbitrateTakeover(
+  key: string,
+  record: LlmRun,
+  now: number,
+  holdMs: number,
+): Promise<'ours' | ClaimOutcome> {
+  const before = await readClaim(key);
+  if (before.kind === 'unreadable') {
+    // The takeover could not be read: this press does not know whether
+    // another press is taking the cold claim over right now, and it may not
+    // take it over when it cannot see that.
+    return { outcome: 'unavailable' };
+  }
+  if (before.kind === 'found') {
+    const other = parseLlmRun(before.value);
+    if (other !== null && other.id === record.id) {
+      // Our own takeover is there: the answer of the write was lost.
+      return 'ours';
+    }
+    if (other !== null) {
+      const age = Math.max(0, now - other.at);
+      if (age < holdMs) {
+        // Another press is taking this cold claim over right now.
+        return { outcome: 'other', other, retryAfterMs: holdMs - age };
+      }
+      // The takeover that is there has gone cold: the press that took it is
+      // gone, and this press may take it over.
+      try {
+        await kvs.delete(key);
+      } catch {
+        return { outcome: 'unavailable' };
+      }
+    }
+  }
+  try {
+    await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
+  } catch {
+    // Somebody else took the takeover in the same instant. The read back
+    // says whose it is.
+    const stored = await readClaim(key);
+    if (stored.kind !== 'found') {
+      return { outcome: 'unavailable' };
+    }
+    const other = parseLlmRun(stored.value);
+    if (other === null) {
+      return { outcome: 'unavailable' };
+    }
+    if (other.id === record.id) {
+      return 'ours';
+    }
+    const age = Math.max(0, now - other.at);
+    return {
+      outcome: 'other',
+      other,
+      retryAfterMs: Math.max(0, holdMs - age),
+    };
+  }
+  // The write is said to have failed when the key is there, and a platform
+  // that does not know the option overwrites the takeover instead: the read
+  // back then tells this press whether the takeover that is stored is its
+  // own.
+  const stored = await readClaim(key);
+  if (stored.kind !== 'found') {
+    return { outcome: 'unavailable' };
+  }
+  const other = parseLlmRun(stored.value);
+  if (other !== null && other.id === record.id) {
+    return 'ours';
+  }
+  if (other === null) {
+    return { outcome: 'unavailable' };
+  }
+  const age = Math.max(0, now - other.at);
+  return {
+    outcome: 'other',
+    other,
+    retryAfterMs: Math.max(0, holdMs - age),
+  };
 }
 
 /**
  * Take a claim that has gone cold.
  *
  * The write overwrites the cold claim and the read back tells this caller
- * whether the claim that is stored is the one it made.
+ * whether the claim that is stored is the one it made. The takeover is
+ * arbitrated first, so that two callers that read the same cold claim do
+ * not both take it over.
  */
 async function takeOver(
   key: string,
   record: LlmRun,
   now: number,
   holdMs: number,
+  takeoverKeyFor: (coldClaimId: string) => string,
 ): Promise<ClaimOutcome> {
+  const before = await readClaim(key);
+  if (before.kind === 'unreadable') {
+    return { outcome: 'unavailable' };
+  }
+  if (before.kind === 'found') {
+    const other = parseLlmRun(before.value);
+    if (other !== null && other.id === record.id) {
+      return { outcome: 'taken' };
+    }
+    const arbitrated = await arbitrateTakeover(
+      takeoverKeyFor(other === null ? UNREADABLE_CLAIM_ID : other.id),
+      record,
+      now,
+      holdMs,
+    );
+    if (arbitrated !== 'ours') {
+      return arbitrated;
+    }
+  }
   try {
     await kvs.set(key, record);
   } catch {

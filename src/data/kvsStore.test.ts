@@ -26,6 +26,7 @@ import {
   prFilesKey,
   prLastLlmRunAtKey,
   prStateKey,
+  prTakeoverKey,
   pressScope,
   readAuditCache,
   readCutOffMarker,
@@ -738,6 +739,97 @@ describe('kvsStore — the burst debounce', () => {
 
     expect(press.allowed).toBe(true);
     expect(press.reason).toBe('bypassed');
+  });
+
+  it('lets only one of two presses take over a cold claim', async () => {
+    // The takeover of a cold claim is an overwrite, and an overwrite cannot
+    // be atomic: the takeover has a key of its own, taken with the policy
+    // that fails when the key is there, so that two presses that read the
+    // same cold claim do not both take it over. The loser is told that the
+    // run is held — not that the store could not be read.
+    await claimLlmRun(eventScope(EVENT), { repoUuid: REPO, prId: 7, now: 1_000 });
+    const cold = 1_000 + DEFAULT_LLM_COOLDOWN_MS;
+    const stored = fake.store.get(prClaimKey(REPO, 7)) as { id: string };
+    const takeoverKey = prTakeoverKey(REPO, 7, stored.id);
+
+    const [first, second] = await Promise.all([
+      claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+        repoUuid: REPO,
+        prId: 7,
+        now: cold,
+        bypass: true,
+      }),
+      claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+        repoUuid: REPO,
+        prId: 7,
+        now: cold,
+        bypass: true,
+      }),
+    ]);
+
+    const winners = [first, second].filter((claim) => claim.allowed);
+    const losers = [first, second].filter((claim) => !claim.allowed);
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0]?.reason).toBe('held');
+    expect(losers[0]?.claimId).toBeNull();
+    // The takeover was arbitrated: the key of the takeover is there, and the
+    // winner of the race is the one that holds it.
+    const takeover = fake.store.get(takeoverKey) as { id: string } | undefined;
+    expect(takeover?.id).toBe(winners[0]?.claimId);
+  });
+
+  it('takes over a takeover that has gone cold', async () => {
+    // A press that fell over leaves its takeover behind: the key that
+    // arbitrates the takeover is cold, and the next press may take it over.
+    // A run that died must not lock the pull request out of the model.
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    fake.store.set(prTakeoverKey(REPO, 7, 'cold-claim'), {
+      id: 'the-press-that-died',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(true);
+    expect(press.reason).toBe('bypassed');
+  });
+
+  it('does not let a press take a takeover it could not read', async () => {
+    // The takeover could not be read: this press does not know whether
+    // another press is taking the cold claim over right now, and it may not
+    // take it over when it cannot see that.
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    fake.unreadableKeys.add(prTakeoverKey(REPO, 7, 'cold-claim'));
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(false);
+    expect(press.reason).toBe('unavailable');
+    expect(press.claimId).toBeNull();
   });
 
   it('lets only one of two presses at the same instant win', async () => {

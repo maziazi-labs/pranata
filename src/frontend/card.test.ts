@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { cardContentOf } from './card';
+import { noticeOf, stageOf } from './page';
+import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 import type { PanelAnswer } from '../core/checkPanel';
 
 /**
@@ -49,6 +51,17 @@ describe('what the card shows', () => {
 });
 
 describe('the page of the card', () => {
+  it('says that it could not read what it remembers when the server does not answer', () => {
+    // The card that could not read says so in a sentence, and it does not
+    // blame the pull request for it.
+    expect(stageOf({ answer: null, failed: true })).toBe('failed');
+    expect(noticeOf('failed')).toBe(REASON_MERGE_STATE_UNREADABLE);
+
+    // And the page shows that sentence when it has nothing of its own.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+    expect(source).toContain('{stageNotice}');
+  });
+
   it('holds no button and lists nothing', () => {
     // The card is read in a list of pull requests: it has no button of its
     // own, and it does not list the things to fix.

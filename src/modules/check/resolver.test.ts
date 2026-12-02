@@ -223,6 +223,27 @@ describe('running the check from the panel', () => {
     expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
   });
 
+  it('runs the check for the pull request the server knows, not the one the page names', async () => {
+    // The write path names the pull request from the server's own context:
+    // the words of the page may name another pull request, and a write is
+    // not made for a pull request the page names.
+    const answer = await answerOf(
+      'runCheckNow',
+      {
+        panelAction: PANEL_ACTION_RUN_CHECK,
+        repositoryUuid: '{99999999-9999-4999-8999-999999999999}',
+        prId: 3,
+      },
+      context(7),
+    );
+
+    expect(panelModule.runs).toHaveLength(1);
+    expect(panelModule.runs[0]).toMatchObject({
+      target: { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
+    });
+    expect(answer.view.outcome).toBe('fail');
+  });
+
   it('refuses a request whose pull request the server does not know', async () => {
     // The write path names the pull request from the server's own context:
     // the words of the page may name another pull request, and a write is

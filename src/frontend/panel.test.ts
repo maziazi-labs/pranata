@@ -72,6 +72,23 @@ describe('the page of the panel', () => {
     expect(source).toContain('view.failures.join');
   });
 
+  it('keeps the answer of the first press when a later press fails', () => {
+    // A press that fails says so in the notice: the answer the first press
+    // brought is still the answer the page shows, and a failed press does
+    // not write over it.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(press).toContain('setNotice(REASON_PANEL_RUN_FAILED)');
+    // The answer of a press is written in one place only — the branch that
+    // brought one — so a press that brought nothing leaves the last answer
+    // alone.
+    expect(press.match(/setPress\(/g)).toHaveLength(1);
+    expect(press).not.toContain('setPress(null)');
+  });
+
   it('shows what the run could not tell', () => {
     // A run that could not tell says so out loud, beside the answer: the
     // degradations are read out of the answer that is shown.

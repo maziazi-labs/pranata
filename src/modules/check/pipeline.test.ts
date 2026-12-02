@@ -1431,4 +1431,29 @@ describe('a run a person asked for', () => {
     // pull request nobody may check.
     expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
   });
+
+  it('says that the model is held when a run is in flight', async () => {
+    // A press that arrives while a run is asking the model is told that the
+    // run is held: taking the claim would leave that run asking without
+    // holding one, and two runs would pay for one answer.
+    store.entries.set(prClaimKey('repo-uuid', 2), {
+      id: 'the-run-in-flight',
+      at: Date.now(),
+      diffHash: null,
+      contextDigest: null,
+    });
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+      bypassCooldown: true,
+    });
+
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_MODEL_HELD,
+    );
+    // The model was not asked: the press was held before it could ask.
+    expect(reasoning.requests).toHaveLength(0);
+  });
 });
