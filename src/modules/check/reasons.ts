@@ -200,6 +200,124 @@ export function checkedAtSentence(commitSha: string): string | null {
 export const REASON_MERGE_NOT_BLOCKING = 'Not blocking.';
 
 /**
+ * The labels of the buttons of the panel.
+ *
+ * They are fixed by the naming document, like every other string a person
+ * reads, and they live here so that the page and the document cannot drift
+ * apart.
+ */
+
+/** The button that runs the check again. */
+export const PANEL_BUTTON_RUN_CHECK = 'Run check';
+
+/** The button that takes the things to fix to the clipboard. */
+export const PANEL_BUTTON_COPY_FIX = 'Copy fix instructions';
+
+/**
+ * The panel says the check found nothing to fix.
+ *
+ * The panel and the merge gate say it in different words on purpose: the
+ * merge gate answers a person who is about to merge, and the panel answers a
+ * developer who is about to push again.
+ */
+export const REASON_PANEL_CLEARED = 'Cleared for review';
+
+/**
+ * The panel says the check is holding the pull request.
+ *
+ * The count is the count of the things that are **shown**: a finding that is
+ * blank is not a thing a person could act on, so it is not counted. A hold
+ * that names nothing to fix says so, rather than counting nothing and
+ * sending the reader away with no next step.
+ *
+ * @param fixCount how many things there are to fix
+ * @returns the sentence the panel shows
+ */
+export function panelHoldingHeadline(fixCount: number): string {
+  if (fixCount <= 0) {
+    return REASON_PANEL_HOLD_NO_FIX;
+  }
+  return fixCount === 1
+    ? 'Holding — 1 thing to fix first'
+    : `Holding — ${fixCount} things to fix first`;
+}
+
+/**
+ * The panel says the check is holding and named nothing to fix.
+ */
+export const REASON_PANEL_HOLD_NO_FIX = 'Holding — it did not say what to fix.';
+
+/**
+ * The panel says that the check is running.
+ *
+ * It is said while the button is pressed, so that a person who asked for a
+ * check knows that the app is answering.
+ */
+export const REASON_PANEL_RUNNING = 'Running the check…';
+
+/**
+ * The clipboard took the instructions.
+ */
+export const REASON_PANEL_COPIED = 'Copied to the clipboard.';
+
+/**
+ * The panel could not tell which pull request it is about.
+ *
+ * The context of the panel names the pull request, and a context that could
+ * not be read names none. The panel says so rather than asking about a pull
+ * request it does not know — and it says so only when the **page's** words
+ * name none either: a context that names none may still be answered by the
+ * words the page read.
+ */
+export const REASON_PANEL_NO_TARGET =
+  "Couldn't check this one — the panel could not tell which pull request it is about.";
+
+/**
+ * The run could not be answered.
+ *
+ * The button was pressed and the app could not answer. The state the pull
+ * request already has is still the state it has, and the panel says that
+ * the run did not happen.
+ */
+export const REASON_PANEL_RUN_FAILED = "Couldn't run the check — the app could not answer.";
+
+/**
+ * The clipboard was not reachable.
+ *
+ * The instructions are on the screen either way, so the person can take
+ * them by hand.
+ */
+export const REASON_PANEL_COPY_FAILED =
+  "Couldn't reach the clipboard — copy the text above.";
+
+/**
+ * The badges of the panel and of the card.
+ *
+ * They are the short words the naming document fixes for each state, and
+ * they are what a developer reads first: the panel says more, and the card
+ * says only this.
+ */
+export const PANEL_BADGE_CLEARED = 'Cleared';
+
+/** The badge of a pull request the check is holding. */
+export const PANEL_BADGE_HOLDING = 'Holding';
+
+/** The badge of a pull request the lead sent back. */
+export const PANEL_BADGE_SENT_BACK = 'Sent back';
+
+/** The badge of a pull request that is behind `main`. */
+export const PANEL_BADGE_BEHIND_MAIN = 'Behind main';
+
+/** The badge of a pull request that was merged. */
+export const PANEL_BADGE_MERGED = 'Merged';
+
+/** The badge of a pull request nobody has checked yet. */
+export const PANEL_BADGE_NOT_CHECKED = 'Not checked';
+
+/** The badge of a pull request the app could not read what it remembers about. */
+export const PANEL_BADGE_UNKNOWN = 'Unknown';
+
+/**
  * A sentence that names the thing it is about.
  *
  * The model usually names the criterion or the page in its own words, and the

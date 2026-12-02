@@ -7,6 +7,7 @@ import {
   CACHE_TTL_MS,
   cutOffMarkerKey,
   eventScope,
+  pressScope,
 } from '../data/kvsStore';
 import type { WriteScope } from '../data/kvsStore';
 import { CHAR_PER_TOKEN, DEFAULT_TOKEN_BUDGET, estimateTokens } from '../core/contextPacker';
@@ -371,6 +372,33 @@ describe('the reasoning layer', () => {
     expect(fake.chatCalls).toHaveLength(0);
   });
 
+  it('answers a press from the cache without asking the model at all', async () => {
+    // A person asking for a check of a diff that has not changed is not a
+    // credit: the answer is in the cache, and the press reads it there.
+    fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
+      value: {
+        kind: 'answered',
+        audit: readFixture('audit-answer.json'),
+        droppedPaths: [],
+        droppedFindings: 0,
+        movedCoverage: 0,
+        lostMixedClaim: false,
+      },
+      writtenAt: Date.now(),
+    });
+
+    const outcome = await auditDiff({
+      ...request(),
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    });
+
+    expect(outcome.kind).toBe('answered');
+    if (outcome.kind !== 'answered') return;
+    expect(outcome.fromCache).toBe(true);
+    expect(outcome.model).toBeNull();
+    expect(fake.chatCalls).toHaveLength(0);
+  });
+
   it('asks the model again when the cached answer is of a shape it cannot read', async () => {
     fake.store.set(auditCacheKey(DIFF_HASH, CONTEXT_DIGEST), {
       value: {
@@ -564,6 +592,23 @@ describe('the reasoning layer', () => {
     const manual = await auditDiff({ ...request(), scope: manualScope() });
 
     expect(manual.kind).toBe('answered');
+    expect(fake.chatCalls).toHaveLength(1);
+  });
+
+  it('asks again when the panel is pressed, even with a fresh marker of a cut-off there', async () => {
+    // The marker saves a call for the events. A press is a person asking,
+    // and the person is not held back by the marker.
+    fake.response = readFixture('chat-response-truncated.json');
+    await auditDiff(request());
+
+    fake.chatCalls.length = 0;
+    fake.response = readFixture('chat-response.json');
+    const pressed = await auditDiff({
+      ...request(),
+      scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    });
+
+    expect(pressed.kind).toBe('answered');
     expect(fake.chatCalls).toHaveLength(1);
   });
 

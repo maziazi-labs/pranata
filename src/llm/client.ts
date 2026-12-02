@@ -442,13 +442,19 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     };
   }
 
+  // The clock of the run: the cache is read with it and written with it, so
+  // that the moment a value was written is the moment the run happened. The
+  // wall clock would be a different moment, and a run that judges from
+  // another one would read its own answer as too old.
+  const now = request.now ?? Date.now();
+
   let cached: CacheRead<CachedAudit>;
   try {
     cached = await readAuditCache(
       request.diffHash,
       request.contextDigest,
       cachedAuditParser,
-      request.now ?? Date.now(),
+      now,
     );
   } catch {
     return {
@@ -487,12 +493,13 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
     };
   }
 
-  if (request.scope.kind !== 'action') {
+  if (request.scope.kind === 'event') {
     // The answer was cut off the last time and the marker of it is still
     // fresh. Asking again would pay for the same cut-off answer again, so
-    // the run answers what is known instead. A person pressing the button is
-    // not held back by a marker: the marker is for the events.
-    const marker = await readCutOffMarker(request.diffHash, request.contextDigest);
+    // the run answers what is known instead. A person asking is not held
+    // back by a marker: the marker is for the events, and both an action of
+    // the platform and a press of the panel are a person asking.
+    const marker = await readCutOffMarker(request.diffHash, request.contextDigest, now);
     if (marker.kind === 'fresh') {
       return {
         kind: 'unknown',
@@ -520,7 +527,7 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
       // without paying for the same cut-off answer twice. The marker lives
       // for an hour, and it never stands in for an answer.
       try {
-        await writeCutOffMarker(request.scope, request.diffHash, request.contextDigest);
+        await writeCutOffMarker(request.scope, request.diffHash, request.contextDigest, now);
       } catch {
         // The marker could not be stored. The reason still says what
         // happened, and the next run pays for the answer again.
@@ -537,14 +544,20 @@ export async function auditDiff(request: AuditRequest): Promise<LlmOutcome<PrAud
 
   let written = false;
   try {
-    await writeAuditCache(request.scope, request.diffHash, request.contextDigest, {
-      kind: 'answered',
-      audit: grounding.audit,
-      droppedPaths: grounding.droppedPaths,
-      droppedFindings: grounding.droppedFindings,
-      movedCoverage: grounding.movedCoverage,
-      lostMixedClaim: grounding.lostMixedClaim,
-    });
+    await writeAuditCache(
+      request.scope,
+      request.diffHash,
+      request.contextDigest,
+      {
+        kind: 'answered',
+        audit: grounding.audit,
+        droppedPaths: grounding.droppedPaths,
+        droppedFindings: grounding.droppedFindings,
+        movedCoverage: grounding.movedCoverage,
+        lostMixedClaim: grounding.lostMixedClaim,
+      },
+      now,
+    );
     written = true;
   } catch {
     // The answer stands even when it cannot be stored: the person waiting

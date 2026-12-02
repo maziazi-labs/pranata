@@ -10,8 +10,11 @@ import {
   isHeuristicOutcome,
   isHeuristicResult,
   isPrRef,
+  isPullRequestStatus,
+  isSentence,
   toChangedFileStatus,
 } from './guards';
+import { PULL_REQUEST_STATUSES } from './types';
 
 const ROVO_UNAVAILABLE = "Couldn't check this one — Rovo isn't enabled on this site.";
 
@@ -118,6 +121,40 @@ describe('isCheckOutcome', () => {
     expect(isCheckOutcome('clean')).toBe(false);
     expect(isCheckOutcome('')).toBe(false);
     expect(isCheckOutcome(undefined)).toBe(false);
+  });
+});
+
+describe('isSentence', () => {
+  it('accepts a sentence a person reads', () => {
+    expect(isSentence('Holding')).toBe(true);
+    expect(isSentence('No test file changed.')).toBe(true);
+  });
+
+  it('refuses a text that says nothing', () => {
+    // A sentence that is empty or only spaces is an empty box on the
+    // screen, and the failure this project cares about most is a box that
+    // reached the screen with nothing in it.
+    expect(isSentence('')).toBe(false);
+    expect(isSentence('   ')).toBe(false);
+    expect(isSentence(undefined)).toBe(false);
+    expect(isSentence(null)).toBe(false);
+    expect(isSentence(42)).toBe(false);
+  });
+});
+
+describe('isPullRequestStatus', () => {
+  it('accepts every status of a pull request', () => {
+    for (const status of PULL_REQUEST_STATUSES) {
+      expect(isPullRequestStatus(status)).toBe(true);
+    }
+  });
+
+  it('refuses anything else', () => {
+    expect(isPullRequestStatus('READY')).toBe(false);
+    expect(isPullRequestStatus('')).toBe(false);
+    expect(isPullRequestStatus(undefined)).toBe(false);
+    expect(isPullRequestStatus(null)).toBe(false);
+    expect(isPullRequestStatus(42)).toBe(false);
   });
 });
 

@@ -117,6 +117,15 @@ export interface CheckRunInput {
   now?: number;
   /** The fields the acceptance criteria may live in. */
   criteriaFields?: readonly string[];
+  /**
+   * Whether a person asked for this run by hand.
+   *
+   * A manual run ignores the **cooldown** of the burst of pushes, because the
+   * person asking is waiting for a fresh answer. It does not ignore the
+   * cache of the audit: a diff that was already answered is answered, and the
+   * model is not asked for it again.
+   */
+  bypassCooldown?: boolean | undefined;
 }
 
 /** What the pipeline concluded. */
@@ -300,6 +309,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     diffstat: auditedDiffstat,
     filteredDiff,
     prCreatedAt: pull.createdOn,
+    bypassCooldown: input.bypassCooldown,
   });
   heuristics.push(audit.result);
   ownDegradations.push(...audit.degradations);
@@ -420,6 +430,13 @@ interface AuditInput {
   filteredDiff: { diff: string; files: FilteredFile[] } | null;
   /** When the pull request was created, when the platform said. */
   prCreatedAt: string | null;
+  /**
+   * Whether a person asked for this run by hand.
+   *
+   * It is passed to the claim, and to nothing else: the cooldown of the
+   * burst of pushes is the one thing a manual run ignores.
+   */
+  bypassCooldown?: boolean | undefined;
 }
 
 /**
@@ -611,6 +628,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
       diffHash: hash,
       contextDigest: digest,
       parseCachedAnswer: cachedAuditParser,
+      bypass: input.bypassCooldown === true,
     });
   } catch {
     // The store refused the write. The run does not know what it remembers,

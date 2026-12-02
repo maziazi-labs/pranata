@@ -84,6 +84,8 @@ export {
   isHeuristicOutcome,
   isHeuristicResult,
   isPrRef,
+  isPullRequestStatus,
+  isSentence,
   toChangedFileStatus,
 } from './guards';
 export {
@@ -137,3 +139,22 @@ export type {
   PackerFile,
   PackerState,
 } from './contextPacker';
+export { decidePanel } from './checkPanel';
+export type {
+  PanelAnswer,
+  PanelDecision,
+  PanelOutcome,
+  PanelState,
+  PanelStateRead,
+  PanelView,
+} from './checkPanel';
+export {
+  isPanelPressAction,
+  PANEL_ACTION_FIELD,
+  PANEL_ACTION_RUN_CHECK,
+  PANEL_PRESS_ACTIONS,
+  readPanelAction,
+  readPanelContextTarget,
+  readPanelPayloadTarget,
+} from './panelContext';
+export type { PanelPayload, PanelTarget } from './panelContext';
