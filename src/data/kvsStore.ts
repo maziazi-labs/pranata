@@ -267,7 +267,10 @@ export interface LlmClaim {
    * `unavailable` is said of a store that could not be reached **and** of a
    * record of the last run that could not be read: in both cases this app
    * does not know what it remembers, and it will not spend a credit as if it
-   * did.
+   * did. The second case is the one that stops an **event**: a press ignores
+   * the record of the last run as it ignores the cooldown — the person asking
+   * is waiting for a fresh answer — and the cache of the audit is asked
+   * before the model, so a press of an unchanged diff is still free.
    */
   reason: 'claimed' | 'bypassed' | 'held' | 'already-audited' | 'unavailable';
   /**
@@ -315,6 +318,12 @@ export interface LlmClaimOptions {
    * It does not take the claim of a run that is in flight: a claim that is
    * still warm belongs to a run that is asking the model right now, and only
    * a claim that has gone cold is taken over.
+   *
+   * It ignores the record of the last run **as well**, even when that record
+   * cannot be read: the press ignores the whole clock of the last run, and
+   * the credit is not spent blindly — the cache of the audit is asked before
+   * the model. An event is not like that: it cannot spend a credit as if it
+   * knew when the model last ran, so a record that cannot be read stops it.
    */
   bypass?: boolean;
   /**
@@ -904,6 +913,9 @@ export async function claimLlmRun(
     // not know when the model last ran, and it will not spend a credit as if
     // it knew. The record is replaced by one that can be read, so that the
     // next run is judged by the clock and not by a record nobody can read.
+    // A **press** does not come here: it ignores the whole clock of the last
+    // run, and the cache of the audit is asked before the model — so a press
+    // of a diff that was already answered is still answered for free.
     await setValue(prLastLlmRunAtKey(options.repoUuid, options.prId), {
       id: newToken(),
       at: now,

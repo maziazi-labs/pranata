@@ -264,8 +264,10 @@ export const REASON_PANEL_COPIED = 'Copied to the clipboard.';
  * The panel could not tell which pull request it is about.
  *
  * The context of the panel names the pull request, and a context that could
- * not be read names none: the panel says so rather than asking about a
- * pull request it does not know.
+ * not be read names none. The panel says so rather than asking about a pull
+ * request it does not know — and it says so only when the **page's** words
+ * name none either: a context that names none may still be answered by the
+ * words the page read.
  */
 export const REASON_PANEL_NO_TARGET =
   "Couldn't check this one — the panel could not tell which pull request it is about.";

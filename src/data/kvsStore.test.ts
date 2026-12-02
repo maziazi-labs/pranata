@@ -1254,6 +1254,30 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.retryAfterMs).toBe(DEFAULT_LLM_COOLDOWN_MS);
   });
 
+  it('ignores a last-run record it could not read when a person asks', async () => {
+    // The press ignores the whole clock of the last run — the cooldown and
+    // the record alike — because the person asking is waiting for a fresh
+    // answer. The credit is not spent blindly: the cache of the audit is
+    // asked before the model, so a press of an unchanged diff is still free.
+    fake.store.set(prLastLlmRunAtKey(REPO, 7), { id: 'x', at: 'yesterday' });
+
+    const claim = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      bypass: true,
+    });
+
+    expect(claim.allowed).toBe(true);
+    expect(claim.reason).toBe('bypassed');
+    // The record is reported as unreadable — the app did not read it — and
+    // it is replaced by one that can be read, so that the next run is judged
+    // by the clock and not by a record nobody can read.
+    expect(claim.lastRunState).toBe('unreadable');
+    const last = await readLastLlmRun(REPO, 7);
+    expect(last.kind).toBe('found');
+  });
+
   it('holds the run back after a last-run record it could not read', async () => {
     fake.store.set(prLastLlmRunAtKey(REPO, 7), { id: 'x', at: 'yesterday' });
 

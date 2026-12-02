@@ -38,6 +38,25 @@ describe('the page of the panel', () => {
     expect(load).not.toMatch(/\?\s*target/);
   });
 
+  it('presses before the read has answered', () => {
+    // A person may press the button while the first read is still in flight:
+    // the page has no pull request of its own yet, and the press still goes
+    // out — the server names the pull request from its own context. Every way
+    // of writing a guard on the payload is refused, because a guard spelled
+    // another way would break the behaviour this test names and leave the
+    // test green.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(press).toContain('await askRun(payload)');
+    expect(press).not.toMatch(/if\s*\([^)]*payload/);
+    expect(press).not.toMatch(/payload\s*&&/);
+    expect(press).not.toMatch(/payload\s*\?/);
+    expect(press).not.toMatch(/\?\s*payload/);
+  });
+
   it('keeps the answer of a press apart from the answer of the read', () => {
     // A press is a person asking: the read that was asked before the press
     // must not overwrite what the press brought, and a read that arrives

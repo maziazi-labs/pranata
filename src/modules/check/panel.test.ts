@@ -168,6 +168,17 @@ describe('the pull request the panel is about', () => {
     expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 3 });
   });
 
+  it('falls back to the words of the page when the context names no repository', () => {
+    // The context names the pull request but no repository: a spelling that
+    // names nothing is not the end of the search, and the words of the page
+    // may still name the repository.
+    const target = panelTargetOf(
+      { repositoryUuid: `{${BARE_REPO_UUID}}`, prId: 3 },
+      { extension: { pullRequest: { id: 7 } } },
+    );
+    expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 3 });
+  });
+
   it('is nothing when neither names one', () => {
     expect(panelTargetOf({}, {})).toBeNull();
   });
@@ -250,6 +261,23 @@ describe('the view of a decision', () => {
 
   it('names no commit when there was no state to name', () => {
     expect(toPanelView({ kind: 'missing' }).checkedAt).toBeNull();
+  });
+
+  it('names no commit when the commit is not one', () => {
+    // The commit the state was reached at is named only when it looks like a
+    // commit: a state that carries something else names no commit, rather
+    // than a sentence about a commit that was never there.
+    const view = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'READY_FOR_LEAD',
+        commitSha: 'not a commit',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+
+    expect(view.checkedAt).toBeNull();
   });
 
   it('names the state the lead decided, and the state the platform decided', () => {
@@ -364,6 +392,24 @@ describe('running the check from the panel', () => {
     expect(answer.view.badge).toBe(PANEL_BADGE_HOLDING);
     expect(answer.view.outcome).toBe('fail');
     expect(answer.view.failures).toEqual(['No test file changed.']);
+  });
+
+  it('says that it could not read what it remembers when the state after the run never answers', async () => {
+    // The read after the run has the same deadline as the read before it: a
+    // store that never answers does not leave the panel waiting, and the
+    // panel says that it could not read what it remembers.
+    vi.useFakeTimers();
+    try {
+      storeModule.hangs = true;
+      const pending = runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      const answer = await pending;
+
+      expect(answer.view.outcome).toBe('unknown');
+      expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says what the run could not tell', async () => {
