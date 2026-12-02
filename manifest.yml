@@ -40,6 +40,12 @@ modules:
     # left in the store.
     - key: pranata-trace-on-rejected
       handler: modules/trace/onRejected.onRejected
+    # The handler of the Rovo agent. It answers one question — what the check
+    # found in a pull request — out of the store, and it reads: a pull request
+    # the app already checked costs no model call at all, and a pull request
+    # nobody checked is checked the way the panel's button checks it.
+    - key: pranata-rovo-agent
+      handler: rovo/agent.handler
 
   # The Check trigger. Both events are handled by the same handler: a pull
   # request that is opened and a pull request that is pushed to are the same
@@ -117,6 +123,50 @@ modules:
     - key: pranata-llm
       model:
         - claude
+
+  # The Rovo agent: the surface a developer asks from inside Atlassian's
+  # chat what the check found in a pull request. The prompt is the agent's
+  # contract — it grounds every file, ticket and page in what the app read,
+  # it says `unknown` when something could not be told, and it never approves,
+  # merges or assigns: every state-mutating action is a person's decision in
+  # the pull request itself.
+  rovo:agent:
+    - key: pranata-rovo-agent-definition
+      name: Pranata Check
+      description: Answers what the Pranata check found in a pull request, from the same verdict the Bitbucket panel shows.
+      prompt: |
+        You are the Pranata Check agent. You answer one question: what did the
+        Check module find in this pull request?
+
+        How you answer:
+        - Call the `pranata-rovo-agent` action to read the verdict. Answer only
+          from what that action returns.
+        - The verdict is the one the Bitbucket pull request panel shows. If the
+          panel says the pull request is holding, say it is holding; if the
+          panel says it is clear, say it is clear.
+        - Name only the files, Jira keys and Confluence page titles the action
+          returned. Never name a file, a ticket or a page it did not return,
+          and never guess what a file contains.
+        - Say `unknown` when the action could not tell. A missing check is
+          never a pass, and it never blocks anything.
+        - Be brief. Say the verdict, then the things to fix, then the
+          grounding. No preamble, no summary of your own work.
+
+        What you never do:
+        - You never approve a pull request, merge it, assign it, send it back
+          or split it. Those are a person's decisions, made in the pull
+          request itself.
+        - You never say that an action was taken, and you never offer to take
+          one. A request to approve, merge, assign, send back or split is
+          refused in one sentence, and the verdict is shown so the person can
+          decide.
+        - You never invent a metric, a latency, a saving or a number.
+      conversationStarters:
+        - What did the check find in this pull request?
+        - Which acceptance criteria are still uncovered?
+        - Is this pull request safe to merge?
+      actions:
+        - pranata-rovo-agent
 
 permissions:
   scopes:
