@@ -81,6 +81,22 @@ describe('the answer a page shows', () => {
     expect(answerToShow({ read: ANSWER, press: null })).toBe(ANSWER);
     expect(answerToShow({ read: null, press: null })).toBeNull();
   });
+
+  it('is the answer of the press when the read failed after it', () => {
+    // The read was asked before the press and failed after it: the press
+    // answered, and the answer of the press is what the page shows. A
+    // failure that came afterwards does not erase it, and the page does not
+    // fall back to the sentence of a failure.
+    const press: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
+      degradations: [],
+    };
+
+    const shown = answerToShow({ read: null, press });
+
+    expect(shown).toBe(press);
+    expect(stageOf({ answer: shown, failed: true })).toBe('showing');
+  });
 });
 
 describe('what the run could not tell', () => {

@@ -96,6 +96,23 @@ describe('the page of the card', () => {
     expect(load).toContain('setFailed(true)');
   });
 
+  it('says that it could not read when the server answers nothing', () => {
+    // The bridge answered with nothing at all: that is not an answer, and
+    // the card tells the page so — it does not spin for ever, and it does
+    // not blame the pull request for it.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+
+    expect(load).toContain('setFailed(read === null)');
+    // And the page says the sentence of a failure when there is no answer
+    // of its own to show.
+    expect(stageOf({ answer: null, failed: true })).toBe('failed');
+    expect(noticeOf('failed')).toBe(REASON_MERGE_STATE_UNREADABLE);
+  });
+
   it('holds no button and lists nothing', () => {
     // The card is read in a list of pull requests: it has no button of its
     // own, and it does not list the things to fix.

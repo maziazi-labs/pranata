@@ -25,7 +25,10 @@
  * Neither definition throws. A panel that cannot answer says so in a
  * sentence rather than showing an error to the developer, and a run that
  * falls over does not take the state the pull request had with it: the state
- * is read again, and the failure is said beside it.
+ * is read again, and the failure is said beside it. A press that could not
+ * be attributed to a pull request the server knows does not take it either:
+ * the state is read again through the same target the read path used, and
+ * the sentence that says the run did not happen is said beside it.
  */
 
 import Resolver from '@forge/resolver';
@@ -42,6 +45,7 @@ import {
   PANEL_BADGE_UNKNOWN,
   REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_NO_TARGET,
+  REASON_PANEL_RUN_FAILED,
 } from './reasons';
 
 const resolver = new Resolver();
@@ -75,15 +79,14 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, c
  * The scope comes from the request: a request that names no pressed action
  * is refused before anything is run, and the panel says that the run could
  * not be answered.
+ *
+ * A press that could not be made — a request that names no button, or a
+ * context that names no pull request the server knows — runs nothing and
+ * writes nothing, and it does not take the state of the pull request with
+ * it: the state is read again and shown beside the sentence that says the
+ * run did not happen.
  */
 resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
-  // The write path names the pull request from the server's own context.
-  // The words of the page may name another pull request, and a write is
-  // not made for a pull request the server does not know.
-  const target = readPanelContextTarget(request.context);
-  if (target === null) {
-    return noTargetAnswer();
-  }
   // The action that was pressed has to be one of the panel's own buttons,
   // and the closed set of them lives in the core — the store that hands out
   // the scope of a press reads the same set, so the two cannot drift apart:
@@ -93,7 +96,19 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
     // The request names no action of the panel: nothing was pressed, and
     // the run is not made. The state the pull request has is still the
     // state it has.
-    return failedRunAnswer(target);
+    return failedPressAnswer(request.payload, request.context);
+  }
+  // The write path names the pull request from the server's own context.
+  // The words of the page may name another pull request, and a write is
+  // not made for a pull request the server does not know.
+  const target = readPanelContextTarget(request.context);
+  if (target === null) {
+    // The press could not be attributed to a pull request the server knows:
+    // no run is made and nothing is written. The state the panel was
+    // showing is still the state the pull request has — it is read again
+    // through the same target the read path used — and the sentence that
+    // says the run did not happen is said beside it.
+    return failedPressAnswer(request.payload, request.context);
   }
   try {
     const scope = pressScopeOf(request);
@@ -103,11 +118,47 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
     // for. Nothing is written, and the state the pull request had is still
     // the state it has: it is read again and shown beside the failure.
     console.warn(`pranata: the check panel could not run the check: ${messageOf(error)}`);
-    return failedRunAnswer(target);
+    return failedPressAnswer(request.payload, request.context);
   }
 });
 
 export const handler = resolver.getDefinitions();
+
+/**
+ * What the panel shows when a press did not happen.
+ *
+ * The state the panel was showing is still the state the pull request has:
+ * it is read again through the **same target the read path used** — the
+ * server's own context first, the words of the page as a fallback — and the
+ * sentence that says the run did not happen is said beside it. A press that
+ * could not be made never takes the state of the pull request with it: the
+ * panel keeps what it had, and says that the run they asked for did not
+ * happen.
+ *
+ * @param payload what the page sent
+ * @param context the context the platform delivered
+ * @returns what the panel shows, and what the run could not tell
+ */
+async function failedPressAnswer(payload: unknown, context: unknown): Promise<PanelAnswer> {
+  const target = panelTargetOf(payload, context);
+  if (target === null) {
+    // Nothing names a pull request at all: there is no state to keep, and
+    // the panel says both things — that it could not tell which pull
+    // request it is about, and that the run did not happen.
+    return {
+      view: {
+        outcome: 'unknown',
+        badge: PANEL_BADGE_UNKNOWN,
+        headline: REASON_PANEL_NO_TARGET,
+        failures: [],
+        checkedAt: null,
+        status: null,
+      },
+      degradations: [{ status: 'unknown', reason: REASON_PANEL_RUN_FAILED }],
+    };
+  }
+  return failedRunAnswer(target);
+}
 
 /**
  * What the panel shows when it could not tell which pull request it is about.

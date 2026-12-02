@@ -17,7 +17,6 @@ import { REASON_MODEL_HELD } from './reasons';
 
 /** What the clients answer. */
 const clients = vi.hoisted(() => ({
-  repository: null as unknown,
   pullRequest: null as unknown,
   diffstat: null as unknown,
   diff: null as unknown,
@@ -44,7 +43,16 @@ const store = vi.hoisted(() => ({
 }));
 
 vi.mock('../../api/bitbucket', () => ({
-  resolveRepository: async () => clients.repository,
+  // The repository is answered with **the uuid it was given**, the way the
+  // real one does — it keeps that uuid and adds the spelling of its path.
+  // A stand-in that pinned one uuid would hold nothing: a run that wrote
+  // the state under another uuid would still be answered with the one the
+  // stand-in carries, and the test would stay green.
+  resolveRepository: async (repository: { uuid: string }) => ({
+    ok: true,
+    value: { uuid: repository.uuid, root: `/2.0/repositories/${repository.uuid}` },
+    status: 200,
+  }),
   readPullRequest: async () => clients.pullRequest,
   readPullRequestDiffstat: async () => clients.diffstat,
   readPullRequestDiff: async () => clients.diff,
@@ -239,11 +247,6 @@ function writtenState(): { status: string; failures: string[] } | null {
 }
 
 beforeEach(() => {
-  clients.repository = {
-    ok: true,
-    value: { uuid: 'repo-uuid', root: '/2.0/repositories/repo-uuid' },
-    status: 200,
-  };
   clients.pullRequest = {
     ok: true,
     value: {

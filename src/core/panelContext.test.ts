@@ -78,6 +78,18 @@ describe('the context of a panel', () => {
     ).toEqual({ repoUuid: BARE, prId: 7 });
   });
 
+  it('reads past a repository that is not a text', () => {
+    // The two spellings of the repository are read one after the other, and
+    // a spelling that holds something that is not a text names no
+    // repository: the other spelling is read, and it may name one.
+    expect(
+      readPanelContextTarget({
+        extension: { pullRequest: { id: 7 }, repository: { uuid: 42 } },
+        repository: { uuid: BARE },
+      }),
+    ).toEqual({ repoUuid: BARE, prId: 7 });
+  });
+
   it('names nothing when the context names no pull request', () => {
     expect(readPanelContextTarget({ extension: { repository: { uuid: BRACED } } })).toBeNull();
     expect(readPanelContextTarget({ extension: { pullRequest: { id: 7 } } })).toBeNull();

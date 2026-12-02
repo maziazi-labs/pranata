@@ -63,18 +63,24 @@ vi.mock('@forge/kvs', () => ({
 }));
 
 /**
- * The store module, with a switch for a read that never answers.
+ * The store module, with a switch for a read that never answers and for one
+ * that throws.
  *
  * The panel gives up on a read that does not answer in time, and a promise
- * that never settles is what such a read looks like.
+ * that never settles is what such a read looks like. A store that throws
+ * instead of answering is a store that could not be reached, and the panel
+ * has to give up on that read as well.
  */
-const storeModule = vi.hoisted(() => ({ hangs: false }));
+const storeModule = vi.hoisted(() => ({ hangs: false, throws: false }));
 
 vi.mock('../../data/kvsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof KvsStore>();
   return {
     ...actual,
     readPrState: async (repoUuid: string, prId: number) => {
+      if (storeModule.throws) {
+        throw new Error('the store fell over');
+      }
       if (storeModule.hangs) {
         return new Promise<never>(() => undefined);
       }
@@ -148,6 +154,7 @@ beforeEach(() => {
   fake.counters.writes = 0;
   fake.counters.deletes = 0;
   storeModule.hangs = false;
+  storeModule.throws = false;
   pipeline.calls.length = 0;
   pipeline.degradations.length = 0;
 });
@@ -238,6 +245,18 @@ describe('reading the panel', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('says that it could not read what it remembers when the store throws', async () => {
+    // A store that throws instead of answering is a store that could not be
+    // reached: the panel gives up on that read the same way it gives up on a
+    // read that never answers, and it does not fall over.
+    storeModule.throws = true;
+
+    const answer = await readPanelAnswer(TARGET);
+
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
   });
 });
 
@@ -358,6 +377,19 @@ describe('a run that could not be answered', () => {
     const answer = await failedRunAnswer(TARGET);
 
     expect(answer.view.outcome).toBe('skipped');
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
+  });
+
+  it('says that the run failed when the store throws rather than answers', async () => {
+    // The failure path reads the state again, and that read may fail too: the
+    // failure of the run is said beside what could not be read, and the
+    // answer is still an answer — the resolver's own doc says that neither
+    // definition throws.
+    storeModule.throws = true;
+
+    const answer = await failedRunAnswer(TARGET);
+
+    expect(answer.view.outcome).toBe('unknown');
     expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
   });
 });

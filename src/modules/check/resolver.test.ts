@@ -300,11 +300,30 @@ describe('running the check from the panel', () => {
     );
 
     expect(panelModule.runs).toHaveLength(0);
+    // The press that could not be made does not take the state the panel
+    // was showing away: the state is read again through the same target the
+    // read path used — the words of the page, here — and the sentence that
+    // says the run did not happen is said beside it.
+    expect(panelModule.reads).toEqual([
+      { repoUuid: '99999999-9999-4999-8999-999999999999', prId: 3 },
+    ]);
+    expect(answer.view.outcome).toBe('pass');
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
+  });
+
+  it('says that the run did not happen when nothing names a pull request at all', async () => {
+    // There is no state to keep — there is no pull request — and the panel
+    // says both things: that it could not tell which pull request it is
+    // about, and that the run they asked for did not happen.
+    const answer = await answerOf(
+      'runCheckNow',
+      { [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK },
+      {},
+    );
+
+    expect(panelModule.runs).toHaveLength(0);
     expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
-    // And there is no degradation beside it: there is no pull request to
-    // read a state from, so there is no state to show beside a failure —
-    // the sentence of the panel is the whole answer.
-    expect(answer.degradations).toEqual([]);
+    expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
   });
 
   it('refuses an unknown function', async () => {

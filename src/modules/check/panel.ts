@@ -149,9 +149,15 @@ export function pressScopeOf(request: unknown): PressScope {
 /**
  * The state of the pull request, read within a deadline.
  *
+ * A store that does not answer in time is given up on, and a store that
+ * throws is given up on as well: a store that could not be reached is
+ * `unavailable`, and the panel says that it could not read what it
+ * remembers. Neither of them throws out of this function — the resolver's
+ * own doc says that neither definition throws.
+ *
  * @param repoUuid the repository the pull request belongs to
  * @param prId the number of the pull request
- * @returns what the store answered, or `unavailable` when it did not answer in time
+ * @returns what the store answered, or `unavailable` when it did not answer in time or fell over
  */
 async function readStateWithDeadline(
   repoUuid: string,
@@ -165,9 +171,27 @@ async function readStateWithDeadline(
   });
   try {
     return await Promise.race([readPrState(repoUuid, prId), gaveUp]);
+  } catch (error) {
+    // The store threw instead of answering. The panel gives up on that read
+    // the same way it gives up on a read that never answers: the state
+    // could not be read, and the panel says so rather than falling over —
+    // a store that throws is a store that could not be reached.
+    return { kind: 'unavailable', reason: messageOf(error) };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/**
+ * The message of what was thrown.
+ *
+ * @param error what the platform threw
+ * @returns the message, or a short line when there is none
+ */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return 'the failure was not a message';
 }
 
 /**
