@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
+import { mergeCheck } from './mergeCheck';
 import { DEFAULT_LLM_COOLDOWN_MS, eventScope, pressScope } from '../../data/kvsStore';
 import { REASON_CUT_OFF } from '../../llm/reasons';
 import { REASON_MODEL_HELD } from './reasons';
@@ -349,6 +350,35 @@ describe('the press of the panel', () => {
     await pressTheCheck();
 
     expect(model.chatCalls).toHaveLength(2);
+  });
+
+  it('writes a state the merge gate holds the merge for', async () => {
+    // The press changes a source file and no test: the deterministic check
+    // fails, the state says so, and the merge gate — which reads the store
+    // and nothing else — holds the merge on that state. The state a press
+    // writes is the state the gate reads.
+    clients.diff = { ok: true, value: DIFF.split('diff --git a/src/export/report.test.ts')[0], status: 200 };
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: true,
+      },
+      status: 200,
+    };
+
+    const pressed = await pressTheCheck();
+
+    expect(pressed.status).toBe('NEEDS_FIX');
+    expect(writtenState()?.status).toBe('NEEDS_FIX');
+
+    const gate = await mergeCheck({
+      repository: { uuid: '{repo-uuid}' },
+      pullrequest: { id: 2 },
+    });
+
+    expect(gate.success).toBe(false);
+    expect(gate.message).toContain('Blocked by Pranata');
   });
 
   it('tells the press that the run is held while another run holds the claim', async () => {
