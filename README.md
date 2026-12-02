@@ -147,13 +147,15 @@ Two figures a reviewer may ask for. **Neither is recorded in this repository, be
 2. The merge gate is the one that has a deadline to meet: read that deadline from the code rather than from memory — it is stated in `src/modules/check/mergeCheck.ts`.
 3. Repeat each measurement a few times and keep the worst case, not the best.
 
+Only the hourly sweep may carry a timeout of its own: the platform allows a custom timeout on a function a scheduled trigger references, and rejects one on a function that a trigger, an action or a pull request surface reaches. Every other handler runs at the platform's default timeout, and the merge gate at the fixed one.
+
 ### Permission Scopes (`manifest.yml`)
 
 Pranata declares minimum scopes with **no `permissions.external`** block (`Runs on Atlassian`):
 
 - **Bitbucket (`read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`):** Read PR diffs/metadata, register `bitbucket:mergeCheck`, post Check/Watch comments, and execute two-click Lead approvals.
-- **Jira (`read:jira-work`, `write:jira-work`):** Read issue acceptance criteria/comments, create split tickets in **Decide**, and assign bug owners in **Trace**.
-- **Confluence (`read:confluence-content.summary`):** Read relevant architecture decision snippets via section-aware slicing.
+- **Jira (`read:jira-work`):** Read the acceptance criteria and the comments of the ticket a pull request is about. The app writes nothing to Jira: the split of a pull request is proposed in the pull request itself, and the bug attribution is the app's own verdict.
+- **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope.
 - **Forge Storage (`storage:app`):** Persist ephemeral state/caches in `@forge/kvs` and ownership/event history in `@forge/sql`.
 - **Teamwork Graph (`read:graph:issue:jira`, `read:graph:team:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 
