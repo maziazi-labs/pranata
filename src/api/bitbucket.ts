@@ -23,12 +23,13 @@
  */
 
 import api, { route } from '@forge/api';
-import type { Route } from '@forge/api';
+import type { APIResponse, Route } from '@forge/api';
 
 import { toChangedFileStatus } from '../core/guards';
 import { unwrapUuid } from '../core/uuid';
 import type { ChangedFileStatus } from '../core/types';
 import {
+  failureOfStatus,
   isPathName,
   isRecord,
   readArray,

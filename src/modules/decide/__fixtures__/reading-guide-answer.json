@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "path": "src/core/mergeGate.ts",
+      "lookFor": "the branch that reads a status other than NEEDS_FIX",
+      "question": "Can a status nobody knows about hold a merge?"
+    },
+    {
+      "path": "src/modules/check/pipeline.ts",
+      "lookFor": "the write of the status",
+      "question": "Does the run write a status when it decided nothing?"
+    },
+    {
+      "path": "src/does-not/exist.ts",
+      "lookFor": "the entry point",
+      "question": "Where does the module start?"
+    }
+  ],
+  "summary": "Start at the pipeline: it is the one that writes what the gate reads."
+}

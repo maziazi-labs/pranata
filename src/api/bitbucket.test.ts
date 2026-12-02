@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  approvePullRequest,
   listRepositoryPaths,
+  postPullRequestComment,
   readPullRequest,
   readPullRequestCommits,
   readPullRequestDiff,
@@ -26,7 +28,11 @@ import type { RepositoryRef } from './bitbucket';
  * unsafe path fails its own test.
  */
 const fake = vi.hoisted(() => {
-  const calls: { method: string; url: string }[] = [];
+  const calls: {
+    method: string;
+    url: string;
+    init: { method?: string; body?: unknown } | undefined;
+  }[] = [];
   const queues = new Map<string, { status: number; body: string }[]>();
   const handlers = new Map<string, (url: string) => { status: number; body: string }>();
   return { calls, queues, handlers };
@@ -76,8 +82,12 @@ vi.mock('@forge/api', () => {
     return { value: result };
   };
 
-  const respond = async (method: string, url: string) => {
-    fake.calls.push({ method, url });
+  const respond = async (
+    method: string,
+    url: string,
+    init?: { method?: string; body?: unknown },
+  ) => {
+    fake.calls.push({ method, url, init });
     const handler = fake.handlers.get(method);
     if (handler !== undefined) {
       const answer = handler(url);
@@ -107,7 +117,8 @@ vi.mock('@forge/api', () => {
   return {
     default: {
       asApp: () => ({
-        requestBitbucket: (path: { value: string } | string) => respond('bitbucket', urlOf(path)),
+        requestBitbucket: (path: { value: string } | string, init?: { method?: string; body?: unknown }) =>
+          respond('bitbucket', urlOf(path), init),
         requestJira: (path: { value: string } | string) => respond('jira', urlOf(path)),
         requestConfluence: (path: { value: string } | string) =>
           respond('confluence', urlOf(path)),
@@ -1460,6 +1471,55 @@ describe('the spelling of the repository the caller carries', () => {
       expect(fake.calls).toHaveLength(1);
       expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
     }
+  });
+  it('approves a pull request', async () => {
+    queue('bitbucket', 200, JSON.stringify({ id: 7 }));
+
+    const answer = await approvePullRequest(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7/approve');
+    expect(fake.calls[0]?.init?.method).toBe('POST');
+  });
+
+  it('says why a pull request could not be approved', async () => {
+    queue('bitbucket', 403, JSON.stringify({ error: 'forbidden' }));
+
+    const answer = await approvePullRequest(repository, 7);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('forbidden');
+  });
+
+  it('posts a comment on a pull request', async () => {
+    queue('bitbucket', 201, JSON.stringify({ id: 3 }));
+
+    const answer = await postPullRequestComment(repository, 7, 'Sent back — here is the plan.');
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7/comments');
+    expect(fake.calls[0]?.init?.method).toBe('POST');
+    expect(fake.calls[0]?.init?.body).toBe(
+      JSON.stringify({ content: { raw: 'Sent back — here is the plan.' } }),
+    );
+  });
+
+  it('says why a comment could not be posted', async () => {
+    queue('bitbucket', 500, JSON.stringify({ error: 'server' }));
+
+    const answer = await postPullRequestComment(repository, 7, 'A comment.');
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('server');
+  });
+
+  it('refuses a write to a pull request that has no number', async () => {
+    const answer = await approvePullRequest(repository, 0);
+
+    expect(answer.ok).toBe(false);
+    expect(fake.calls).toHaveLength(0);
   });
 });
 
