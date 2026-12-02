@@ -58,6 +58,11 @@ import {
  * cursor is an opaque token rather than a number, and a write with the "fail
  * if the key is there" policy fails when it is — unless the install ignores
  * the option, which the real platform may do.
+ *
+ * The hooks `onGet` and `onSet` are what another caller does in the window
+ * between a read and a write: the stand-in calls them after the read and
+ * after the write, so a test can put a claim of another run under the key
+ * while the caller that is reading it is halfway through.
  */
 const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
@@ -70,6 +75,10 @@ const fake = vi.hoisted(() => {
     ignoreFailIfExists: false,
     loseNextSetResponse: false,
     vanishOnGet: false,
+    /** What the store does when it is written to, after the write. */
+    onSet: null as ((key: string, value: unknown) => void) | null,
+    /** What the store does when it is read, after the read. */
+    onGet: null as ((key: string, value: unknown) => void) | null,
   };
   /** The keys the store refuses to write, one at a time. */
   const refusedWrites = new Set<string>();
@@ -90,7 +99,11 @@ const fake = vi.hoisted(() => {
         store.delete(key);
         return undefined;
       }
-      return store.get(key) as T | undefined;
+      const value = store.get(key) as T | undefined;
+      if (switches.onGet !== null) {
+        switches.onGet(key, value);
+      }
+      return value;
     },
     async set<T>(
       key: string,
@@ -113,6 +126,9 @@ const fake = vi.hoisted(() => {
       counters.writes += 1;
       store.set(key, value);
       setOptions.set(key, options ?? {});
+      if (switches.onSet !== null) {
+        switches.onSet(key, value);
+      }
       if (switches.loseNextSetResponse) {
         switches.loseNextSetResponse = false;
         throw new Error('the response was lost on the way back');
@@ -221,6 +237,8 @@ beforeEach(() => {
   fake.switches.ignoreFailIfExists = false;
   fake.switches.loseNextSetResponse = false;
   fake.switches.vanishOnGet = false;
+  fake.switches.onSet = null;
+  fake.switches.onGet = null;
 });
 
 describe('kvsStore — keys', () => {
@@ -926,6 +944,80 @@ describe('kvsStore — the burst debounce', () => {
     expect(losers).toHaveLength(1);
     expect(losers[0]?.reason).toBe('held');
     expect(losers[0]?.claimId).toBeNull();
+  });
+
+  it('does not let a run take the claim a press took in the same instant', async () => {
+    // The read and the write are not one step: a run may read an absent
+    // claim, and a press may take it before the run writes. The write of the
+    // run fails when the key is there, and the run steps aside — the claim of
+    // the press is never run over.
+    fake.switches.onGet = (key) => {
+      if (key !== prClaimKey(REPO, 7)) {
+        return;
+      }
+      fake.switches.onGet = null;
+      fake.store.set(prClaimKey(REPO, 7), {
+        id: 'the-press',
+        at: 2_000,
+        diffHash: null,
+        contextDigest: null,
+      });
+    };
+
+    const run = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 2_000,
+    });
+
+    expect(run.allowed).toBe(false);
+    expect(run.reason).toBe('held');
+    expect(run.claimId).toBeNull();
+    // The claim of the press is the one that is still there.
+    const claim = fake.store.get(prClaimKey(REPO, 7)) as { id: string };
+    expect(claim.id).toBe('the-press');
+  });
+
+  it('does not let a run take over a cold claim when a press holds a warm one', async () => {
+    // The run takes a cold claim over, and a press takes the claim of its
+    // own in the meantime: the run reads the claim again, finds a claim of
+    // another run that is warm, and steps aside. The takeover it took is
+    // released, and the claim of the press is not run over.
+    const now = 1_000 + DEFAULT_LLM_COOLDOWN_MS;
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    fake.switches.onSet = (key) => {
+      if (!key.startsWith(`pr:${BARE_REPO}:7:takeover:`)) {
+        return;
+      }
+      fake.switches.onSet = null;
+      fake.store.set(prClaimKey(REPO, 7), {
+        id: 'the-press',
+        at: now,
+        diffHash: null,
+        contextDigest: null,
+      });
+    };
+
+    const run = await claimLlmRun(eventScope(EVENT), {
+      repoUuid: REPO,
+      prId: 7,
+      now,
+    });
+
+    expect(run.allowed).toBe(false);
+    expect(run.reason).toBe('held');
+    expect(run.claimId).toBeNull();
+    // The claim of the press is the one that is still there.
+    const claim = fake.store.get(prClaimKey(REPO, 7)) as { id: string };
+    expect(claim.id).toBe('the-press');
+    // And the takeover the run took is released: it is not taking the cold
+    // claim over any more.
+    expect(fake.store.has(prTakeoverKey(REPO, 7, 'cold-claim'))).toBe(false);
   });
 
   it('takes over a takeover of a value that is not a claim', async () => {

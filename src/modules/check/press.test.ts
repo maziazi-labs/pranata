@@ -1,0 +1,311 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { runCheck } from './pipeline';
+import { pressScope } from '../../data/kvsStore';
+
+/**
+ * The press of the panel, through the pipeline.
+ *
+ * The store and the reasoning layer are used **as they are** — the claim,
+ * the cooldown and the cache of the audit are the behaviour this test is
+ * about, so they are not stood in for. The clients of the platform are stood
+ * in for, and so is the model: what it is asked is what this test reads.
+ */
+
+/** What the clients answer. */
+const clients = vi.hoisted(() => ({
+  repository: null as unknown,
+  pullRequest: null as unknown,
+  diffstat: null as unknown,
+  diff: null as unknown,
+  commits: null as unknown,
+  tree: null as unknown,
+  issue: null as unknown,
+  comments: null as unknown,
+  links: null as unknown,
+  page: null as unknown,
+  bugHistory: [] as unknown[],
+}));
+
+/** What the model answers, and what it was asked. */
+const model = vi.hoisted(() => ({
+  chatCalls: [] as unknown[],
+  response: null as unknown,
+  error: null as unknown,
+  models: [] as unknown[],
+}));
+
+/** The store of the app, as the tests see it. */
+const store = vi.hoisted(() => ({
+  entries: new Map<string, unknown>(),
+}));
+
+vi.mock('../../api/bitbucket', () => ({
+  resolveRepository: async () => clients.repository,
+  readPullRequest: async () => clients.pullRequest,
+  readPullRequestDiffstat: async () => clients.diffstat,
+  readPullRequestDiff: async () => clients.diff,
+  readPullRequestCommits: async () => clients.commits,
+  listRepositoryPaths: async () => clients.tree,
+}));
+
+vi.mock('../../api/jira', async () => {
+  const actual = await vi.importActual('../../api/jira');
+  return {
+    ...(actual as object),
+    readJiraIssue: async () => clients.issue,
+    readJiraComments: async () => clients.comments,
+    readJiraRemoteLinks: async () => clients.links,
+  };
+});
+
+vi.mock('../../api/confluence', () => ({
+  readConfluencePage: async () => clients.page,
+}));
+
+vi.mock('../../data/ownershipRepo', () => ({
+  readBugHistory: async () => clients.bugHistory,
+}));
+
+vi.mock('@forge/kvs', () => ({
+  kvs: {
+    async get(key: string) {
+      return store.entries.get(key);
+    },
+    async set(key: string, value: unknown, options?: { keyPolicy?: string }) {
+      // The platform fails a write that says "fail if the key is there" when
+      // the key is there, and the claim of a run is taken that way.
+      if (options?.keyPolicy === 'FAIL_IF_EXISTS' && store.entries.has(key)) {
+        throw new Error('the key is already there');
+      }
+      store.entries.set(key, value);
+    },
+    async delete(key: string) {
+      store.entries.delete(key);
+    },
+  },
+}));
+
+vi.mock('@forge/llm', () => ({
+  chat: async (prompt: unknown) => {
+    model.chatCalls.push(prompt);
+    if (model.error !== null) throw model.error;
+    return model.response;
+  },
+  list: async () => ({ models: model.models }),
+}));
+
+/** The diff the platform answers with. */
+const DIFF = [
+  'diff --git a/src/export/report.ts b/src/export/report.ts',
+  'index 1111111..2222222 100644',
+  '--- a/src/export/report.ts',
+  '+++ b/src/export/report.ts',
+  '@@ -1,3 +1,4 @@',
+  ' export function report() {',
+  '+  const timezone = "UTC";',
+  '   return timezone;',
+  ' }',
+  'diff --git a/src/export/report.test.ts b/src/export/report.test.ts',
+  'index 3333333..4444444 100644',
+  '--- a/src/export/report.test.ts',
+  '+++ b/src/export/report.test.ts',
+  '@@ -1,2 +1,4 @@',
+  ' import { report } from "./report";',
+  '+it("writes the timezone", () => {',
+  '+  expect(report()).toContain("UTC");',
+  '+});',
+  '',
+].join('\n');
+
+/** The answer the model gives. */
+const CHAT_RESPONSE = {
+  choices: [
+    {
+      finish_reason: 'tool_calls',
+      index: 0,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            index: 0,
+            function: {
+              name: 'submit_pr_audit',
+              arguments: {
+                coveredCriteria: [
+                  {
+                    criterion: 'The export writes one file per invoice.',
+                    evidence: 'report.ts writes one file per invoice.',
+                    files: ['src/export/report.ts'],
+                  },
+                ],
+                uncoveredCriteria: [
+                  {
+                    criterion: "The export respects the user's timezone.",
+                    reason: 'No timezone is read anywhere in the diff.',
+                  },
+                ],
+                mixedIntent: {
+                  mixed: false,
+                  reason: 'The diff only changes how the report is written.',
+                  files: [],
+                },
+                contradictions: [],
+                summary: 'The export writes one file per invoice.',
+              },
+            },
+          },
+        ],
+      },
+    },
+  ],
+};
+
+/** The models the platform offers. */
+const CATALOGUE = [
+  {
+    model: 'claude-haiku-4-5-20251001',
+    status: 'active',
+    class: 'haiku',
+    pricing: { inputCreditsPerMillionTokens: 10, outputCreditsPerMillionTokens: 5 },
+  },
+];
+
+/** The moment every press of this test judges from. */
+const NOW = 1_700_000_000_000;
+
+/** Press the button of the panel. */
+async function pressTheCheck() {
+  return runCheck({
+    repository: { uuid: 'repo-uuid' },
+    pr: { repoUuid: 'repo-uuid', prId: 2 },
+    scope: pressScope({ payload: { panelAction: 'runCheck' } }),
+    bypassCooldown: true,
+    now: NOW,
+  });
+}
+
+/** The state the check wrote, when it wrote one. */
+function writtenState(): { status: string; failures: string[] } | null {
+  const entry = [...store.entries.entries()].find(([key]) => key.endsWith(':state'));
+  if (entry === undefined) return null;
+  return entry[1] as { status: string; failures: string[] };
+}
+
+beforeEach(() => {
+  clients.repository = {
+    ok: true,
+    value: { uuid: 'repo-uuid', root: '/2.0/repositories/repo-uuid' },
+    status: 200,
+  };
+  clients.pullRequest = {
+    ok: true,
+    value: {
+      id: 2,
+      title: 'PROJ-114 export the invoice timezone',
+      description: 'The export must respect the timezone of the user.',
+      sourceBranch: 'feature/PROJ-114-export',
+      destinationBranch: 'main',
+      headCommit: 'abc1234',
+    },
+    status: 200,
+  };
+  clients.diffstat = {
+    ok: true,
+    value: {
+      files: [
+        { path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 },
+        { path: 'src/export/report.test.ts', status: 'modified', linesAdded: 3, linesRemoved: 0 },
+      ],
+      complete: true,
+    },
+    status: 200,
+  };
+  clients.diff = { ok: true, value: DIFF, status: 200 };
+  clients.commits = {
+    ok: true,
+    value: { commits: [{ hash: 'abc1234', title: 'fix: write the timezone of the user' }], complete: true },
+    status: 200,
+  };
+  clients.tree = {
+    ok: true,
+    value: {
+      paths: ['src/export/report.ts', 'src/export/report.test.ts'],
+      complete: true,
+      unreadDirectories: [],
+    },
+    status: 200,
+  };
+  clients.issue = {
+    ok: true,
+    value: {
+      issue: {
+        key: 'PROJ-114',
+        fields: {
+          summary: 'Export the invoice',
+          description: 'The export writes one file per invoice.',
+          acceptanceCriteria: ['The export writes one file per invoice.'],
+        },
+      },
+      refusedCriteriaFields: [],
+      unreadableCriteriaFields: [],
+      unreadableFields: [],
+      siteHost: 'pranata.atlassian.net',
+    },
+    status: 200,
+  };
+  clients.comments = { ok: true, value: { comments: [], complete: true }, status: 200 };
+  clients.links = { ok: true, value: { links: [], complete: true }, status: 200 };
+  clients.page = { ok: false, failure: { code: 'not_found', status: 404 } };
+  clients.bugHistory = [];
+
+  model.chatCalls.length = 0;
+  model.response = CHAT_RESPONSE;
+  model.error = null;
+  model.models = CATALOGUE;
+
+  store.entries.clear();
+});
+
+describe('the press of the panel', () => {
+  it('asks the model for an answer that is not there', async () => {
+    const result = await pressTheCheck();
+
+    expect(result.status).toBe('READY_FOR_LEAD');
+    expect(model.chatCalls).toHaveLength(1);
+    expect(writtenState()?.status).toBe('READY_FOR_LEAD');
+  });
+
+  it('asks the model nothing when the answer is already in the cache', async () => {
+    // The answer of the first press is in the cache of the audit, and the
+    // second press is the same diff: the model is not asked again, and the
+    // press answers from what the first press found.
+    await pressTheCheck();
+    expect(model.chatCalls).toHaveLength(1);
+
+    const second = await pressTheCheck();
+
+    expect(model.chatCalls).toHaveLength(1);
+    expect(second.status).toBe('READY_FOR_LEAD');
+    expect(writtenState()?.status).toBe('READY_FOR_LEAD');
+  });
+
+  it('asks the model again when the change is different', async () => {
+    // The cache is keyed by the change and not by the run: a change that the
+    // cache has never seen is asked for again, however soon the press was.
+    await pressTheCheck();
+    expect(model.chatCalls).toHaveLength(1);
+
+    clients.diff = {
+      ok: true,
+      value: DIFF.replace('+  const timezone = "UTC";', '+  const timezone = "Europe/Paris";'),
+      status: 200,
+    };
+    await pressTheCheck();
+
+    expect(model.chatCalls).toHaveLength(2);
+  });
+});
