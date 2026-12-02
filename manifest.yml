@@ -6,20 +6,25 @@ app:
     name: nodejs22.x
 
 modules:
+  # The handlers of the app. No function below carries a `timeoutSeconds`:
+  # the platform's own lint allows a custom timeout only on a function that a
+  # `consumer` or a `scheduledTrigger` references, and every function here is
+  # reached by a trigger, an action or a pull request surface — so each of
+  # them runs at the platform's default timeout. The timeout of a merge
+  # check is fixed by the platform in the same way.
   function:
     - key: pranata-resolver
       handler: index.handler
     # The trigger handler of the Check module. The platform calls it when a
     # pull request is opened or pushed to; the first thing it does is stop
-    # the events the app itself caused.
-    - key: pranata-check-on-pull-request
+    # the events the app itself caused. It is the one handler that reaches a
+    # model, and it runs at the platform's default timeout.
+    - key: pranata-check-trigger
       handler: modules/check/onPullRequest.onPullRequest
     # The merge gate: the one surface that may stop a merge. It reads the
     # state the check wrote and nothing else — no model, no API, no database
     # — because it runs on the merge path, where the answer has to be the
-    # same every time. `forge lint` rejects any `timeoutSeconds` on a merge
-    # check function (measured 2026-11-30), so the check runs at the
-    # platform's own default.
+    # same every time. It runs at the platform's fixed merge check timeout.
     - key: pranata-merge-check-fn
       handler: modules/check/mergeCheck.mergeCheck
     # The resolver of the Check panel and of the Check card. It defines two
@@ -29,6 +34,13 @@ modules:
     # action.
     - key: pranata-check-resolver
       handler: modules/check/resolver.handler
+    # The resolver of the Decide modal. It defines five things: one that
+    # reads the modal, two that propose a draft, one that saves the draft
+    # the Lead changed, one that cancels, and one that carries the decision
+    # out. Only the last one writes, and it writes only when a person
+    # confirmed.
+    - key: pranata-decide-resolver
+      handler: modules/decide/modalResolver.handler
     # The fan-out of the merge event. One event drives two modules — the
     # Trace index and the overlap radar of the Watch module — and the
     # fan-out happens inside this one handler: the platform is never
@@ -38,7 +50,7 @@ modules:
     # The handler of the declined event. A pull request that was declined
     # delivered nothing, so the handler only removes what the pull request
     # left in the store.
-    - key: pranata-trace-on-rejected
+    - key: pranata-trace-declined
       handler: modules/trace/onRejected.onRejected
     # The handler of the Rovo agent. It answers one question — what the check
     # found in a pull request — out of the store, and it reads: a pull request
@@ -71,7 +83,7 @@ modules:
   # check, and the push is only a new answer to an old question.
   trigger:
     - key: pranata-check-pull-request
-      function: pranata-check-on-pull-request
+      function: pranata-check-trigger
       events:
         - avi:bitbucket:created:pullrequest
         - avi:bitbucket:updated:pullrequest
@@ -83,7 +95,7 @@ modules:
       events:
         - avi:bitbucket:fulfilled:pullrequest
     - key: pranata-trace-rejected
-      function: pranata-trace-on-rejected
+      function: pranata-trace-declined
       events:
         - avi:bitbucket:rejected:pullrequest
 
