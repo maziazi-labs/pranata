@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/maziazi-labs/pranata/compare/v1.0.0...v1.1.0) (2026-12-02)
+
+
+### Features
+
+* **check:** add the Bitbucket PR overview panel and the sidebar status card ([#55](https://github.com/maziazi-labs/pranata/issues/55)) ([1120cb5](https://github.com/maziazi-labs/pranata/commit/1120cb5457a70fe0f6bef81e8406b3adf3d4a6c0))
+
 ## 1.0.0 (2026-12-01)
 
 
