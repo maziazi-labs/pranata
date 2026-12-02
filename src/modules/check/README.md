@@ -343,6 +343,15 @@ run is held — the other one wrote the record and read it back, and it knows
 the claim is its own. A press that wrote the record and lost the race
 releases nothing, because it never held a claim.
 
+**A press and an event take the claim the same way.** The press differs in
+the cooldown it ignores, and in nothing else. The claim is read **before** it
+is written, so a run that finds a claim that is warm is told that the run is
+held and never takes that claim away — the run that is asking the model right
+now keeps it. The claim is read **again** after the takeover is arbitrated,
+so a run that took a cold claim over never lands on a claim that another run
+took in the meantime, and a claim that appeared in the meantime is held
+rather than overwritten.
+
 **A cold claim is taken over by one press only.** The takeover of a claim
 that has gone cold is an overwrite, and an overwrite cannot be atomic — so
 the takeover has a key of its own, taken with the same `FAIL_IF_EXISTS`
@@ -356,7 +365,8 @@ a delete and a write: two presses that read the same cold takeover could both
 delete it and both write their own, and both would believe they hold the
 claim. Every takeover is therefore one atomic step, and the chain of keys is
 bounded — a chain that is too deep ends in "the store could not be reached"
-rather than in a circle.
+rather than in a circle: a chain that is too deep starts again under a key of
+its own, so the takeovers that went cold are never a lock-out for good.
 
 **A press that could not write the claim releases the takeover it took.** The
 takeover says that a press is taking a cold claim over **right now**, and a
@@ -496,14 +506,13 @@ cache when the cache has it.
 | The claim says | What happens | What a person reads |
 |---|---|---|
 | `claimed` | The model is asked | — |
-| `bypassed` | The cooldown was bypassed, the model is asked | — |
+| `bypassed` | The cooldown was bypassed; the model is asked unless the answer is in the cache | — |
 | `already-audited` | The answer is in the cache **and can be read**, so the model is not asked | — |
 | `held` | The run is held back: a check of this pull request just ran | "another check of this pull request just ran, so nothing was sent to the model" |
 | `unavailable` | The store could not be read, or the record of the last run could not be read | "the app could not read what it remembers, so nothing was sent to the model" |
 
 A **press** is the only path that returns `bypassed`: it is the one that
-ignores the cooldown of the pull request. Every other run is held back by that
-cooldown, and its claim says `claimed`.
+ignores the cooldown of the pull request.
 
 The burst of pushes holds the **model** back, and only the model: the
 deterministic checks run whatever the claim says, because they cost nothing
@@ -662,7 +671,7 @@ over in a way it did not plan for is said out loud in the log as well.
 | `../../core/mergeGate.test.ts` | The rules of the gate: one status holds a merge, one status clears it, and everything else is `unknown` — which holds nothing and is not a clearance. The status travels with the decision, so that a gate that blocked nothing may still name the state it found. A state that carries findings and a status that does not hold the pull request is read as it is, whichever status it carries. |
 | `../../core/checkPanel.test.ts` | The rules of what the panel says: a state that is missing is `skipped`, a state that cannot be read is `unknown`, a pull request that is holding is `fail`, and a pull request that is cleared is `pass`. A status that is neither — one the check did not decide — is `skipped` and never a pass. |
 | `../../core/panelContext.test.ts` | Where the pull request comes from: the context of the platform first, the words of the page as a fallback, the uuid unwrapped once, and a uuid that still carries braces after one unwrap is refused rather than guessed at. And the action a press names: a request that names none, or names an empty one, names no press. And the reading **past** a candidate that names nothing: a spelling of the repository that names none does not hide the other spelling. |
-| `../../data/kvsStore.test.ts` | The store the module writes through: the uuid unwrapped once at the boundary, the state written on a transition only, the findings and the paths bounded and cut, a scope refused that was written by hand, the claim and the cooldown of the model — and the **press**: a press does not steal a claim that is warm, does not take a claim it could not read, takes over a value that is not a claim at all, only one of two presses at the same instant wins, and a request that is not a request at all is refused a scope. The takeover of a cold claim: one press takes it over, the other is told that the run is held, one of two runs that read the same cold claim takes it over, a takeover that has gone cold is taken over again, a cold takeover is arbitrated under a key of its own so that two presses that read it do not both take it over, the takeover of a value that is not a claim goes cold as well, a chain of takeovers that is too deep ends in "the store could not be reached", a takeover that could not be read is not taken, and a press that could not write the claim releases the takeover it took. |
+| `../../data/kvsStore.test.ts` | The store the module writes through: the uuid unwrapped once at the boundary, the state written on a transition only, the findings and the paths bounded and cut, a scope refused that was written by hand, the claim and the cooldown of the model — and the **press**: a press does not steal a claim that is warm, does not take a claim it could not read, takes over a value that is not a claim at all, only one of two presses at the same instant wins, and a request that is not a request at all is refused a scope. The takeover of a cold claim: one press takes it over, the other is told that the run is held, one of two runs that read the same cold claim takes it over, a takeover that has gone cold is taken over again, a cold takeover is arbitrated under a key of its own so that two presses that read it do not both take it over, the takeover of a value that is not a claim goes cold as well, a chain of takeovers that is too deep starts again under a key of its own, a takeover that could not be read is not taken, and a press that could not write the claim releases the takeover it took. |
 | `panel.test.ts` | The panel of the module: the read writes nothing and asks no model, the state the check wrote is what the panel shows, a store that never answers is given up on and is `unknown`, the scope of a press is taken only for a request that names the pressed button, the run goes out under that scope with the cooldown bypassed, and a run that fell over does not take the state the pull request had with it. A state of another shape is `unknown`, and not a state nobody wrote. |
 | `resolver.test.ts` | The two definitions of the platform: `getCheckStatus` reads and writes nothing, `runCheckNow` runs only for a request that names the panel's own button **and** a pull request the server's own context names, a request that names another action is refused, a request that names no pull request is refused, a run that falls over does not fall over the resolver, and an unknown function is refused. The run is made for the pull request the server knows, and not for the one the page names. |
 | `../../frontend/page.test.ts` | What a page of the panel shows: the wait while it is still asking, the answer when the server answered, the failure when the server could not answer, and the sentence each of them says — a failure of the server is not blamed on the pull request. The colour of the badge: one rule for every page, so that the panel and the card cannot disagree about it. And the answer a page shows: the answer of a press is not overwritten by a read, whichever order the two arrived in, and a press that brought none leaves the read alone. |

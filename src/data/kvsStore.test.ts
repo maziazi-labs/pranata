@@ -862,11 +862,11 @@ describe('kvsStore — the burst debounce', () => {
     expect(takeover?.id).toBe(winners[0]?.claimId);
   });
 
-  it('does not let a press take over a chain of takeovers that is too deep', async () => {
+  it('takes over a cold claim whose chain of takeovers is too deep', async () => {
     // Every takeover that has gone cold is arbitrated under a key of its
-    // own, and the chain is bounded: a store that cannot be trusted ends the
-    // chain rather than leading it in a circle, and the press says that the
-    // store could not be reached.
+    // own, and the chain is bounded: a chain that is too deep starts again
+    // under a key of its own, so the takeovers that went cold are never a
+    // lock-out for good — the press takes the claim over.
     const cold = 1_000 + DEFAULT_LLM_COOLDOWN_MS;
     fake.store.set(prClaimKey(REPO, 7), {
       id: 'c0',
@@ -890,9 +890,9 @@ describe('kvsStore — the burst debounce', () => {
       bypass: true,
     });
 
-    expect(press.allowed).toBe(false);
-    expect(press.reason).toBe('unavailable');
-    expect(press.claimId).toBeNull();
+    expect(press.allowed).toBe(true);
+    expect(press.reason).toBe('bypassed');
+    expect(press.claimId).not.toBeNull();
   });
 
   it('lets only one of two runs take over a cold claim', async () => {
@@ -982,6 +982,64 @@ describe('kvsStore — the burst debounce', () => {
       repoUuid: REPO,
       prId: 7,
       now: 1_000 + DEFAULT_LLM_COOLDOWN_MS + 1_000,
+      bypass: true,
+    });
+
+    expect(next.allowed).toBe(true);
+    expect(next.reason).toBe('bypassed');
+  });
+
+  it('says that the store could not be read when the claim cannot be read back', async () => {
+    // The claim was written and the read back did not answer: the run does
+    // not know that it holds a claim, and it says that the store could not
+    // be read rather than asking the model as if it did.
+    fake.switches.vanishOnGet = true;
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(false);
+    expect(press.reason).toBe('unavailable');
+    expect(press.claimId).toBeNull();
+  });
+
+  it('keeps the takeover it could not release, and the takeover goes cold by itself', async () => {
+    // The takeover could not be released: the store refuses the delete. The
+    // takeover stays, and it goes cold by itself — the pull request is locked
+    // out of the model for one hold and no longer.
+    fake.store.set(prClaimKey(REPO, 7), {
+      id: 'cold-claim',
+      at: 1_000,
+      diffHash: null,
+      contextDigest: null,
+    });
+    fake.refusedWrites.add(prClaimKey(REPO, 7));
+    fake.switches.failDelete = true;
+
+    const press = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS,
+      bypass: true,
+    });
+
+    expect(press.allowed).toBe(false);
+    expect(press.reason).toBe('unavailable');
+    expect(fake.store.has(prTakeoverKey(REPO, 7, 'cold-claim'))).toBe(true);
+
+    // And the takeover that is left behind goes cold: a press that comes
+    // after the hold takes the claim over.
+    fake.switches.failDelete = false;
+    fake.refusedWrites.delete(prClaimKey(REPO, 7));
+
+    const next = await claimLlmRun(pressScope({ payload: { panelAction: 'runCheck' } }), {
+      repoUuid: REPO,
+      prId: 7,
+      now: 1_000 + DEFAULT_LLM_COOLDOWN_MS + DEFAULT_LLM_COOLDOWN_MS,
       bypass: true,
     });
 
@@ -1436,10 +1494,11 @@ describe('kvsStore — the burst debounce', () => {
     expect(claim.reason).toBe('claimed');
   });
 
-  it('lets a second claim through when the platform ignores the policy', async () => {
-    // The residual race the module states: a platform that does not know the
-    // "fail if the key is there" policy overwrites the claim, so two handlers
-    // can both be told they hold it.
+  it('holds a second claim even when the platform ignores the policy', async () => {
+    // A platform that does not know the "fail if the key is there" policy
+    // overwrites the claim. The claim is read before it is written, so a
+    // second run that finds a warm claim is held rather than taking it away
+    // from the run that is asking the model right now.
     fake.switches.ignoreFailIfExists = true;
 
     const first = await claimLlmRun(eventScope(EVENT), {
@@ -1456,7 +1515,8 @@ describe('kvsStore — the burst debounce', () => {
     });
 
     expect(first.allowed).toBe(true);
-    expect(second.allowed).toBe(true);
+    expect(second.allowed).toBe(false);
+    expect(second.reason).toBe('held');
   });
 
   it('releases the claim when the run is over', async () => {
