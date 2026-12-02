@@ -47,6 +47,25 @@ modules:
     - key: pranata-rovo-agent
       handler: rovo/agent.handler
 
+  # The action the Rovo agent calls. The agent module below may only name an
+  # action, so the handler of the function above is reachable from the agent
+  # through this one. It reads; it never writes.
+  action:
+    - key: pranata-rovo-action
+      function: pranata-rovo-agent
+      actionVerb: GET
+      name: Pranata Check
+      description: Reads the Check verdict of a pull request from the app's own cache. Use when asked what the check found, whether a pull request may merge, or which acceptance criteria are uncovered. Returns the status, the findings and their grounding. Read-only.
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to read the verdict of.
+          type: integer
+
   # The Check trigger. Both events are handled by the same handler: a pull
   # request that is opened and a pull request that is pushed to are the same
   # check, and the push is only a new answer to an old question.
@@ -166,7 +185,7 @@ modules:
         - Which acceptance criteria are still uncovered?
         - Is this pull request safe to merge?
       actions:
-        - pranata-rovo-agent
+        - pranata-rovo-action
 
 permissions:
   scopes:
