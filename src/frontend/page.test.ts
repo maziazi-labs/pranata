@@ -10,7 +10,10 @@ import {
   slotsAfter,
   stageOf,
 } from './page';
-import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
+import {
+  REASON_MERGE_STATE_UNREADABLE,
+  REASON_PANEL_RUN_FAILED,
+} from '../modules/check/reasons';
 import { instructionsText } from './clipboard';
 import type { PanelAnswer } from '../core/checkPanel';
 
@@ -136,16 +139,18 @@ describe('what the run could not tell', () => {
   it('is said once, and not twice', () => {
     // One sentence is said once: a degradation that says the same words as
     // the failure the page holds is not shown beside it — the reader would
-    // see the very same sentence in two boxes.
+    // see the very same sentence in two boxes. The words are the **real**
+    // ones — the sentence the page and the module both use — so a change
+    // of that sentence cannot leave the rule behind.
     const answer: PanelAnswer = {
       view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
       degradations: [
-        { status: 'unknown', reason: 'the run did not happen' },
+        { status: 'unknown', reason: REASON_PANEL_RUN_FAILED },
         { status: 'unknown', reason: 'the store could not be read' },
       ],
     };
 
-    expect(degradationsToShow(answer, 'the run did not happen')).toEqual([
+    expect(degradationsToShow(answer, REASON_PANEL_RUN_FAILED)).toEqual([
       { status: 'unknown', reason: 'the store could not be read' },
     ]);
     // And the other way round: a failure the page holds that the answer
@@ -220,6 +225,40 @@ describe('the slots of a page', () => {
     const second = slotsAfter(first, { kind: 'read', answer: ANSWER });
 
     expect(answerToShow(second)).toBe(press);
+  });
+
+  it('replaces the answer of an earlier press', () => {
+    // A second press is a person asking again: its answer is the answer the
+    // page shows, and the answer of the read is left alone.
+    const later: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'pass', badge: 'Cleared' },
+      degradations: [],
+    };
+    const slots = slotsAfter({ read: ANSWER, press }, { kind: 'press', answer: later });
+
+    expect(slots.press).toBe(later);
+    expect(slots.read).toBe(ANSWER);
+    expect(answerToShow(slots)).toBe(later);
+  });
+
+  it('writes a second read into the slot of the read', () => {
+    // The page may ask again — the effect of the mount runs twice in
+    // development, where React mounts it twice — and the second read
+    // writes the slot of the read: the answer on the screen is the one of
+    // the read that came last.
+    const later: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'pass', badge: 'Cleared' },
+      degradations: [],
+    };
+    const slots = slotsAfter({ read: ANSWER, press: null }, { kind: 'read', answer: later });
+
+    expect(slots.read).toBe(later);
+    expect(slots.press).toBeNull();
+    // And a read that brought nothing takes the slot with it: the page
+    // says that it could not read what it remembers.
+    const failed = slotsAfter(slots, { kind: 'read', answer: null });
+
+    expect(failed.read).toBeNull();
   });
 
   it('leaves the press alone when the press brought no answer', () => {

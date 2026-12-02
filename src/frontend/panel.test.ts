@@ -78,9 +78,14 @@ describe('the page of the panel', () => {
     expect(source.match(/<Button/g)).toHaveLength(2);
   });
 
-  it('reads the server once, and the late read does not erase the notice', () => {
-    // The page reads once, at the mount: a second read added later would be
-    // silently ignored in favour of an older press.
+  it('asks the server in one place, and the late read does not erase the notice', () => {
+    // The page asks the server in **one place**, at the mount: a second
+    // question added later would be silently ignored in favour of an older
+    // press. What this holds is the **source** — one question in the page,
+    // asked from the effect of the mount. The effect may run twice in
+    // development, where React mounts it twice; whether the reconciler of the
+    // platform does that is not measured, and the page writes the read slot
+    // again when it does.
     expect(source.match(/askStatus\(/g)).toHaveLength(1);
     // And the load never touches the notice: the sentence that says the
     // press could not tell is the press's own, and a read that arrives
@@ -359,9 +364,10 @@ describe('the page of the panel', () => {
   });
 
   it('keeps the answer of the first press when a later press fails', () => {
-    // A press that fails says so in the notice: the answer the first press
-    // brought is still the answer the page shows, and a failed press does
-    // not write over it.
+    // A press that fails says so in the **failure** slot — the sentence
+    // that says the run did not happen, not the notice of the clipboard: the
+    // answer the first press brought is still the answer the page shows, and
+    // a failed press does not write over it.
     const press = source.slice(
       source.indexOf('const runCheck'),
       source.indexOf('const copyInstructions'),

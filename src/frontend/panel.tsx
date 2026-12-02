@@ -162,8 +162,8 @@ const App = () => {
 
           {view.failures.length > 0 && (
             <Stack space="space.100">
-              {view.failures.map((failure, index) => (
-                <Text key={`${index}-${failure}`}>{failure}</Text>
+              {view.failures.map((finding, index) => (
+                <Text key={`${index}-${finding}`}>{finding}</Text>
               ))}
             </Stack>
           )}
