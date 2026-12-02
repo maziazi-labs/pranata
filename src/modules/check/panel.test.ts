@@ -77,6 +77,10 @@ vi.mock('../../data/kvsStore', async (importOriginal) => {
  *
  * The run of the panel is the pipeline's, and the panel's own rule is about
  * what it asks of it: a press scope, and the cooldown bypassed.
+ *
+ * The stand-in **writes the state** of the pull request, as the pipeline
+ * does when it decides something — otherwise a panel that never read the
+ * state again would look the same as one that did.
  */
 const pipeline = vi.hoisted(() => ({
   calls: [] as unknown[],
@@ -86,10 +90,15 @@ const pipeline = vi.hoisted(() => ({
 vi.mock('./pipeline', () => ({
   runCheck: async (input: unknown) => {
     pipeline.calls.push(input);
+    const target = input as { pr: { repoUuid: string; prId: number } };
+    fake.store.set(
+      prStateKey(target.pr.repoUuid, target.pr.prId),
+      state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }),
+    );
     return {
-      status: null,
+      status: 'NEEDS_FIX',
       verdict: { pr: { repoUuid: '', prId: 0 }, checks: [], heuristics: [] },
-      written: false,
+      written: true,
       degradations: pipeline.degradations,
     };
   },
@@ -288,12 +297,19 @@ describe('running the check from the panel', () => {
     expect(call.pr).toEqual(TARGET);
   });
 
-  it('shows what the store holds after the run', async () => {
+  it('shows what the run wrote, and not the state that was there before', async () => {
+    // The state that was there before the press said that the pull request
+    // was cleared. The run wrote a different state, and the panel reads the
+    // state **again** after the run: a panel that showed the state it read
+    // before the press would show a stale one, and this test would still be
+    // green.
     storeState(7, state());
 
     const answer = await runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
 
-    expect(answer.view.badge).toBe(PANEL_BADGE_CLEARED);
+    expect(answer.view.badge).toBe(PANEL_BADGE_HOLDING);
+    expect(answer.view.outcome).toBe('fail');
+    expect(answer.view.failures).toEqual(['No test file changed.']);
   });
 
   it('says what the run could not tell', async () => {

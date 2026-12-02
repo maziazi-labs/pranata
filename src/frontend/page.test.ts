@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { answerToShow, appearanceOf, noticeOf, stageOf } from './page';
+import { answerToShow, appearanceOf, degradationsOf, noticeOf, stageOf } from './page';
 import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 import type { PanelAnswer } from '../core/checkPanel';
 
@@ -80,6 +80,31 @@ describe('the answer a page shows', () => {
     // page shows the state and says beside it that the run failed.
     expect(answerToShow({ read: ANSWER, press: null })).toBe(ANSWER);
     expect(answerToShow({ read: null, press: null })).toBeNull();
+  });
+});
+
+describe('what the run could not tell', () => {
+  it('is said beside the state the page shows', () => {
+    // A run that could not tell something is said out loud next to the
+    // standing of the pull request — not instead of it.
+    const press: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
+      degradations: [{ status: 'unknown', reason: 'the store could not be read' }],
+    };
+
+    expect(degradationsOf(press)).toEqual([
+      { status: 'unknown', reason: 'the store could not be read' },
+    ]);
+    // The answer the page shows is the answer of the press, and the
+    // degradations are read out of **that** answer.
+    expect(degradationsOf(answerToShow({ read: ANSWER, press }))).toEqual([
+      { status: 'unknown', reason: 'the store could not be read' },
+    ]);
+  });
+
+  it('is nothing when the answer carries none', () => {
+    expect(degradationsOf(ANSWER)).toEqual([]);
+    expect(degradationsOf(null)).toEqual([]);
   });
 });
 

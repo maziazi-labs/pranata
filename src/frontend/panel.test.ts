@@ -109,10 +109,23 @@ describe('the page of the panel', () => {
     expect(press).not.toContain('setPress(null)');
   });
 
+  it('shows the notice of the clipboard', () => {
+    // The sentence the clipboard says reaches the screen: the notice is
+    // written from the copy itself, and a notice that is there is shown.
+    const press = source.slice(
+      source.indexOf('const copyInstructions'),
+      source.indexOf('const answer = answerToShow'),
+    );
+
+    expect(press).toContain('setNotice(await copyText(');
+    expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
+  });
+
   it('shows what the run could not tell', () => {
     // A run that could not tell says so out loud, beside the answer: the
-    // degradations are read out of the answer that is shown.
-    expect(source).toMatch(/\(answer\?\.degradations \?\? \[\]\)\.map\(/);
+    // degradations are read out of the answer that is shown — and the rule
+    // itself is held by `page.test.ts`.
+    expect(source).toMatch(/degradationsOf\(answer\)\.map\(/);
     expect(source).toContain('degradation.reason');
   });
 });

@@ -62,6 +62,24 @@ describe('the check panel', () => {
     expect(decision.fixCount).toBe(1);
   });
 
+  it('holds a pull request whose findings are all blank, and names nothing to fix', () => {
+    // Every finding is blank: there is nothing a person could act on, and
+    // the hold stands — it says so, and it counts nothing.
+    const decision = decidePanel({
+      kind: 'found',
+      state: {
+        status: 'NEEDS_FIX',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-02T10:00:00.000Z',
+        failures: ['  ', ''],
+      },
+    });
+
+    expect(decision.outcome).toBe('fail');
+    expect(decision.failures).toEqual([]);
+    expect(decision.fixCount).toBe(0);
+  });
+
   it('says the check found nothing to fix when the state cleared the pull request', () => {
     const decision = decidePanel({
       kind: 'found',

@@ -18,7 +18,7 @@ import { invoke } from '@forge/bridge';
 
 import type { PanelAnswer } from '../core/checkPanel';
 import type { PanelPayload } from '../core/panelContext';
-import { PANEL_ACTION_RUN_CHECK } from '../core/panelContext';
+import { PANEL_ACTION_FIELD, PANEL_ACTION_RUN_CHECK } from '../core/panelContext';
 import { answerOf } from './answer';
 
 /**
@@ -44,7 +44,9 @@ export async function askStatus(payload: PanelPayload | null): Promise<PanelAnsw
 export async function askRun(payload: PanelPayload | null): Promise<PanelAnswer | null> {
   const response = await invoke<PanelAnswer>('runCheckNow', {
     ...(payload ?? {}),
-    panelAction: PANEL_ACTION_RUN_CHECK,
+    // The field that names the pressed action is the **core's own**: the page
+    // and the store that reads the press have to name it the same way.
+    [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK,
   });
   return answerOf(response);
 }

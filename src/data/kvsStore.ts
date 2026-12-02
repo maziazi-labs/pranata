@@ -37,7 +37,7 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 
 import { auditKey, cutOffKey, guideKey } from '../core/diffHash';
-import { isPanelPressAction } from '../core/panelContext';
+import { isPanelPressAction, PANEL_ACTION_FIELD } from '../core/panelContext';
 import { PULL_REQUEST_STATUSES, type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
@@ -494,15 +494,8 @@ export function pressScope(request: unknown): PressScope {
 }
 
 /**
- * The field of a request that names the action a person pressed.
- *
- * It is the app's own name and not the platform's: the platform's markers
- * say that the platform ran an action, and this one says that the app's own
- * page was asked to do something.
+ * The name of the action that was pressed, when the request names one.
  */
-const PRESS_MARKER_FIELD = 'panelAction';
-
-/** The name of the action that was pressed, when the request names one. */
 function pressMarkerOf(request: unknown): string | null {
   if (typeof request !== 'object' || request === null) {
     return null;
@@ -511,7 +504,7 @@ function pressMarkerOf(request: unknown): string | null {
   if (typeof payload !== 'object' || payload === null) {
     return null;
   }
-  const value = (payload as Record<string, unknown>)[PRESS_MARKER_FIELD];
+  const value = (payload as Record<string, unknown>)[PANEL_ACTION_FIELD];
   if (typeof value !== 'string' || value.length === 0) {
     return null;
   }

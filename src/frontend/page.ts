@@ -71,6 +71,21 @@ export function answerToShow(answers: PageAnswers): PanelAnswer | null {
 }
 
 /**
+ * What the page says about what the run could not tell.
+ *
+ * The degradations are read out of the answer the page shows, and the page
+ * shows them **beside** the state: a run that could not tell something is
+ * said out loud next to the standing of the pull request, and not instead of
+ * it.
+ *
+ * @param answer the answer the page shows
+ * @returns the things the run could not tell, in the order the server named them
+ */
+export function degradationsOf(answer: PanelAnswer | null): PanelAnswer['degradations'] {
+  return answer?.degradations ?? [];
+}
+
+/**
  * The stage a page is in.
  *
  * @param input what the page knows so far

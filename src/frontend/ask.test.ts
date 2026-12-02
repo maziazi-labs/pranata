@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { askRun, askStatus } from './ask';
-import { PANEL_ACTION_RUN_CHECK } from '../core/panelContext';
+import { PANEL_ACTION_FIELD, PANEL_ACTION_RUN_CHECK, readPanelAction } from '../core/panelContext';
 
 /**
  * What the page asks the server.
@@ -88,8 +88,12 @@ describe('asking the server to run the check', () => {
     expect(bridge.calls[0]?.payload).toEqual({
       repositoryUuid: 'repo',
       prId: 7,
-      panelAction: PANEL_ACTION_RUN_CHECK,
+      [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK,
     });
+    // And the **core's own reader** finds it: the page and the server name
+    // the field the same way. Two spellings of it would refuse every press,
+    // and nothing would say why.
+    expect(readPanelAction(bridge.calls[0]?.payload)).toBe(PANEL_ACTION_RUN_CHECK);
   });
 
   it('names the action even when the page read nothing', async () => {
@@ -97,6 +101,9 @@ describe('asking the server to run the check', () => {
     // the only thing the page has to say is which button was pressed.
     await askRun(null);
 
-    expect(bridge.calls[0]?.payload).toEqual({ panelAction: PANEL_ACTION_RUN_CHECK });
+    expect(bridge.calls[0]?.payload).toEqual({
+      [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK,
+    });
+    expect(readPanelAction(bridge.calls[0]?.payload)).toBe(PANEL_ACTION_RUN_CHECK);
   });
 });

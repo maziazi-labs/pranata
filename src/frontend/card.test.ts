@@ -62,6 +62,17 @@ describe('the page of the card', () => {
     expect(source).toContain('{stageNotice}');
   });
 
+  it('asks the server even when it could not read its own context', () => {
+    // The server reads the context of the platform itself, and it is the
+    // server that knows which pull request the card was opened for: a card
+    // that could not read its own context still asks.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+
+    expect(source).toMatch(/await askStatus\(/);
+    // The payload is not checked before the question is asked.
+    expect(source).not.toMatch(/if \(payload !== null\)/);
+  });
+
   it('holds no button and lists nothing', () => {
     // The card is read in a list of pull requests: it has no button of its
     // own, and it does not list the things to fix.

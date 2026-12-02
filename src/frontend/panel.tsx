@@ -45,7 +45,7 @@ import {
 } from '../modules/check/reasons';
 import { askRun, askStatus } from './ask';
 import { clipboardOf, copyText } from './clipboard';
-import { answerToShow, appearanceOf, noticeOf, stageOf } from './page';
+import { answerToShow, appearanceOf, degradationsOf, noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
 
 /**
@@ -144,7 +144,7 @@ const App = () => {
             </Stack>
           )}
 
-          {(answer?.degradations ?? []).map((degradation, index) => (
+          {degradationsOf(answer).map((degradation, index) => (
             <SectionMessage
               key={`${index}-${degradation.reason}`}
               appearance="information"

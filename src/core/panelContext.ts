@@ -31,6 +31,20 @@ import { unwrapUuid } from './uuid';
 export type PanelTarget = PrRef;
 
 /**
+ * The field of a payload that names the action that was pressed.
+ *
+ * It is the app's own name and not the platform's: the platform's markers
+ * say that the platform ran an action, and this one says that the app's own
+ * page was asked to do something.
+ *
+ * It is **exported**, because the store that hands out the scope of a press
+ * and the resolver that refuses a foreign action have to name the same
+ * field: two spellings of it would refuse every press, and nothing would say
+ * why.
+ */
+export const PANEL_ACTION_FIELD = 'panelAction';
+
+/**
  * What the page of a panel sends to the server.
  *
  * Every field is optional and every field is checked: the page is not
@@ -39,6 +53,9 @@ export type PanelTarget = PrRef;
  *
  * It is a type and not an interface on purpose: the platform's own type for
  * a payload is an index signature, and only a type gets one implicitly.
+ *
+ * The field that names the pressed action is **computed**, so that the type
+ * and the reader name it the same way.
  */
 export type PanelPayload = {
   /** The UUID of the repository, with or without the braces it may carry. */
@@ -51,7 +68,7 @@ export type PanelPayload = {
    * It is there only when a person pressed a button, and it is what tells
    * the write path that a person asked.
    */
-  panelAction?: string | undefined;
+  [PANEL_ACTION_FIELD]?: string | undefined;
 };
 
 /**
@@ -93,15 +110,6 @@ export function readPanelAction(payload: unknown): string | null {
   const value = root[PANEL_ACTION_FIELD];
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
-
-/**
- * The field of a payload that names the action that was pressed.
- *
- * It is the app's own name and not the platform's: the platform's markers
- * say that the platform ran an action, and this one says that the app's own
- * page was asked to do something.
- */
-const PANEL_ACTION_FIELD = 'panelAction';
 
 /**
  * Reads the pull request out of the context of a panel.
