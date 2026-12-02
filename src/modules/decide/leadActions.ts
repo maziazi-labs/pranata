@@ -19,6 +19,10 @@
  *   proposal carries an id that is the digest of the plan, and the
  *   confirmation recomputes it: a plan that was changed between the two
  *   clicks is refused.
+ * - **The confirmation names the same pull request as the proposal.** The
+ *   repository of the confirmation is checked against the repository of the
+ *   proposal before anything is written: a decision about one pull request
+ *   never lands on another one.
  * - **A step that failed is named, and the steps that landed are named
  *   too.** A pull request that was approved and whose comment did not post
  *   is a partial outcome, and it is reported as one — never as a success.
@@ -35,6 +39,7 @@ import { approvePullRequest, postPullRequestComment } from '../../api/bitbucket'
 import type { RepositoryRef } from '../../api/bitbucket';
 import { canonicalJson } from '../../core/diffHash';
 import type { PullRequestStatus, PrRef } from '../../core/types';
+import { unwrapUuid } from '../../core/uuid';
 import { savePrState } from '../../data/kvsStore';
 import type { WriteScope } from '../../data/kvsStore';
 
@@ -188,6 +193,8 @@ export const REASON_LEAD_NOT_CONFIRMED =
   "Nothing was done — the Lead has not confirmed the decision yet.";
 export const REASON_LEAD_PLAN_CHANGED =
   "Nothing was done — the plan changed between the proposal and the confirmation.";
+export const REASON_LEAD_REPOSITORY_CHANGED =
+  "Nothing was done — the repository of the confirmation is not the repository of the proposal.";
 export const REASON_LEAD_APPROVE_FAILED =
   'The pull request could not be approved, so nothing was posted.';
 export const REASON_LEAD_COMMENT_FAILED =
@@ -395,6 +402,20 @@ export async function confirmLeadDecision(
     return {
       outcome: 'unknown',
       steps: [{ step: 'confirmation', ok: false, reason: REASON_LEAD_PLAN_CHANGED }],
+      status: null,
+      comment: null,
+    };
+  }
+
+  // The repository of the confirmation must be the repository of the proposal.
+  // The digest above proves the *plan* was not changed; the repository is a
+  // field beside it, and a caller that names another repository would approve
+  // and comment on a pull request the Lead never looked at.
+  const confirmed = unwrapUuid(input.repository.uuid);
+  if (confirmed !== unwrapUuid(input.proposal.pr.repoUuid)) {
+    return {
+      outcome: 'unknown',
+      steps: [{ step: 'confirmation', ok: false, reason: REASON_LEAD_REPOSITORY_CHANGED }],
       status: null,
       comment: null,
     };

@@ -7,6 +7,7 @@ import {
   REASON_LEAD_COMMENT_FAILED,
   REASON_LEAD_NOT_CONFIRMED,
   REASON_LEAD_PLAN_CHANGED,
+  REASON_LEAD_REPOSITORY_CHANGED,
 } from './leadActions';
 import type { LeadProposal, LeadProposalInput } from './leadActions';
 import { approvePullRequest, postPullRequestComment } from '../../api/bitbucket';
@@ -156,6 +157,47 @@ describe('confirmLeadDecision', () => {
     expect(approvePullRequest).not.toHaveBeenCalled();
     expect(postPullRequestComment).not.toHaveBeenCalled();
     expect(savePrState).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the confirmation names another repository', async () => {
+    const result = await confirmLeadDecision({
+      proposal: proposalOf(),
+      confirmed: true,
+      repository: { uuid: 'repo-uuid-2' },
+      scope,
+    });
+
+    expect(result.outcome).toBe('unknown');
+    expect(result.steps[0]?.reason).toBe(REASON_LEAD_REPOSITORY_CHANGED);
+    expect(approvePullRequest).not.toHaveBeenCalled();
+    expect(postPullRequestComment).not.toHaveBeenCalled();
+    expect(savePrState).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the confirmation names another repository for a send back', async () => {
+    const result = await confirmLeadDecision({
+      proposal: proposalOf({ intent: 'fix' }),
+      confirmed: true,
+      repository: { uuid: 'repo-uuid-2' },
+      scope,
+    });
+
+    expect(result.outcome).toBe('unknown');
+    expect(result.steps[0]?.reason).toBe(REASON_LEAD_REPOSITORY_CHANGED);
+    expect(savePrState).not.toHaveBeenCalled();
+    expect(postPullRequestComment).not.toHaveBeenCalled();
+  });
+
+  it('accepts a repository that spells the same uuid with braces', async () => {
+    const result = await confirmLeadDecision({
+      proposal: proposalOf(),
+      confirmed: true,
+      repository: { uuid: '{repo-uuid-1}' },
+      scope,
+    });
+
+    expect(result.outcome).toBe('approved-and-split');
+    expect(approvePullRequest).toHaveBeenCalledWith({ uuid: '{repo-uuid-1}' }, 7);
   });
 
   it('approves the pull request and posts the proposed split', async () => {
