@@ -1,6 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { failedRunAnswer, panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow, toPanelView } from './panel';
+import {
+  failedPressWithoutTarget,
+  failedRunAnswer,
+  noTargetAnswer,
+  panelTargetOf,
+  pressScopeOf,
+  readPanelAnswer,
+  runCheckNow,
+  toPanelView,
+  unreadableStateAnswer,
+} from './panel';
 import {
   PANEL_BADGE_BEHIND_MAIN,
   PANEL_BADGE_CLEARED,
@@ -12,8 +22,10 @@ import {
   REASON_MERGE_ALREADY_MERGED,
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_SENT_BACK,
+  REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_CLEARED,
   REASON_PANEL_HOLD_NO_FIX,
+  REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
 } from './reasons';
 import { prStateKey } from '../../data/kvsStore';
@@ -425,6 +437,48 @@ describe('the view of a decision', () => {
     });
     expect(merged.badge).toBe(PANEL_BADGE_MERGED);
     expect(merged.headline).toBe(REASON_MERGE_ALREADY_MERGED);
+  });
+});
+
+describe('the answers the panel owns', () => {
+  it('says that it could not tell which pull request it is about', () => {
+    // The module that shows the panel owns every word a person reads about a
+    // pull request: the answer of a panel that knows nothing is built here
+    // and not by the caller, so that no caller can hold a second copy of the
+    // badge of a state that is not there.
+    const answer = noTargetAnswer();
+
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
+    expect(answer.view.failures).toEqual([]);
+    expect(answer.degradations).toEqual([]);
+  });
+
+  it('says that it could not read what it remembers', () => {
+    // The unreadable answer is the answer the panel shows for a store that
+    // could not be reached: the badge and the headline come from the rules
+    // of the panel and not from a second copy of them.
+    const answer = unreadableStateAnswer();
+    const view = toPanelView({ kind: 'unavailable', reason: 'the store did not answer' });
+
+    expect(answer.view).toEqual(view);
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.view.headline).toBe(REASON_MERGE_STATE_UNREADABLE);
+    expect(answer.degradations).toEqual([]);
+  });
+
+  it('says both things when a press named no pull request', () => {
+    // There is no state to keep — there is no pull request — and the panel
+    // says both things: that it could not tell which pull request it is
+    // about, and that the run the person asked for did not happen.
+    const answer = failedPressWithoutTarget();
+    const withoutTarget = noTargetAnswer();
+
+    expect(answer.view).toEqual(withoutTarget.view);
+    expect(answer.degradations).toEqual([
+      { status: 'unknown', reason: REASON_PANEL_RUN_FAILED },
+    ]);
   });
 });
 

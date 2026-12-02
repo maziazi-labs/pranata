@@ -24,9 +24,15 @@ export interface CardContent {
 /**
  * What the card shows about a pull request.
  *
+ * The two shapes are the two things a caller may hold: an answer that came,
+ * and no answer at all. A caller that holds an answer gets the two words
+ * without a guard of its own, and a caller that holds nothing gets `null`.
+ *
  * @param answer the answer of the server, when it came
  * @returns the two words the card shows, or `null` when there is no answer
  */
+export function cardContentOf(answer: PanelAnswer): CardContent;
+export function cardContentOf(answer: PanelAnswer | null): CardContent | null;
 export function cardContentOf(answer: PanelAnswer | null): CardContent | null {
   if (answer === null) {
     return null;

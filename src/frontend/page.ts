@@ -71,6 +71,73 @@ export function answerToShow(answers: PageAnswers): PanelAnswer | null {
 }
 
 /**
+ * What a load of the server brought.
+ *
+ * The two fields are the two things a page knows after it asked: the answer
+ * of the server, and whether the load failed.
+ */
+export interface PageLoad {
+  /** The answer of the server, when it came. */
+  answer: PanelAnswer | null;
+  /** Whether the load failed. */
+  failed: boolean;
+}
+
+/**
+ * Loads the answer of the server for a page.
+ *
+ * A bridge that **throws** is a bridge that could not answer: the page says
+ * that it could not read what it remembers, and it shows nothing of its own.
+ * An answer that came back and is not one the page can show is the same
+ * thing, and nothing here throws: the page is told, and the page decides
+ * what it shows.
+ *
+ * @param ask the question the page asks the server
+ * @returns the answer of the server, and whether the load failed
+ */
+export async function loadAnswer(ask: () => Promise<PanelAnswer | null>): Promise<PageLoad> {
+  try {
+    const answer = await ask();
+    return { answer, failed: answer === null };
+  } catch {
+    return { answer: null, failed: true };
+  }
+}
+
+/** What arrived at a page. */
+export type PageArrival =
+  /** The answer of the read of the server. */
+  | { kind: 'read'; answer: PanelAnswer | null }
+  /** The answer a press brought. */
+  | { kind: 'press'; answer: PanelAnswer | null };
+
+/**
+ * The slots of a page after an answer arrived.
+ *
+ * The two answers live in two slots, and each arrival writes its own slot:
+ *
+ * - A **read** writes the slot of the read. A read that arrives after a
+ *   press does not erase the press — a press is a person asking, and the
+ *   read that was asked before it must not overwrite what it brought.
+ * - A **press** writes the slot of the press, and only when it brought an
+ *   answer of its own: a press that brought none leaves the slot alone, and
+ *   the state the pull request has is still the state it has.
+ *
+ * @param slots the slots the page holds
+ * @param arrival what arrived at the page
+ * @returns the slots the page holds now
+ */
+export function slotsAfter(slots: PageAnswers, arrival: PageArrival): PageAnswers {
+  if (arrival.kind === 'read') {
+    return { ...slots, read: arrival.answer };
+  }
+  if (arrival.answer === null) {
+    return slots;
+  }
+  return { ...slots, press: arrival.answer };
+}
+
+/**
  * What the page says about what the run could not tell.
  *
  * The degradations are read out of the answer the page shows, and the page

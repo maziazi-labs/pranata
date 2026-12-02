@@ -40,13 +40,16 @@ import {
   readPanelContextTarget,
 } from '../../core/panelContext';
 import type { PanelPayload } from '../../core/panelContext';
-import { failedRunAnswer, panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow } from './panel';
 import {
-  PANEL_BADGE_UNKNOWN,
-  REASON_MERGE_STATE_UNREADABLE,
-  REASON_PANEL_NO_TARGET,
-  REASON_PANEL_RUN_FAILED,
-} from './reasons';
+  failedPressWithoutTarget,
+  failedRunAnswer,
+  noTargetAnswer,
+  panelTargetOf,
+  pressScopeOf,
+  readPanelAnswer,
+  runCheckNow,
+  unreadableStateAnswer,
+} from './panel';
 
 const resolver = new Resolver();
 
@@ -142,60 +145,12 @@ export const handler = resolver.getDefinitions();
 async function failedPressAnswer(payload: unknown, context: unknown): Promise<PanelAnswer> {
   const target = panelTargetOf(payload, context);
   if (target === null) {
-    // Nothing names a pull request at all: there is no state to keep, and
-    // the panel says both things — that it could not tell which pull
+    // Nothing names a pull request at all: there is no state to keep, and the
+    // panel says both things — that it could not tell which pull
     // request it is about, and that the run did not happen.
-    return {
-      view: {
-        outcome: 'unknown',
-        badge: PANEL_BADGE_UNKNOWN,
-        headline: REASON_PANEL_NO_TARGET,
-        failures: [],
-        checkedAt: null,
-        status: null,
-      },
-      degradations: [{ status: 'unknown', reason: REASON_PANEL_RUN_FAILED }],
-    };
+    return failedPressWithoutTarget();
   }
   return failedRunAnswer(target);
-}
-
-/**
- * What the panel shows when it could not tell which pull request it is about.
- *
- * @returns the answer of a panel that knows nothing
- */
-function noTargetAnswer(): PanelAnswer {
-  return {
-    view: {
-      outcome: 'unknown',
-      badge: PANEL_BADGE_UNKNOWN,
-      headline: REASON_PANEL_NO_TARGET,
-      failures: [],
-      checkedAt: null,
-      status: null,
-    },
-    degradations: [],
-  };
-}
-
-/**
- * What the panel shows when the state could not be read.
- *
- * @returns the answer of a panel that could not read what it remembers
- */
-function unreadableStateAnswer(): PanelAnswer {
-  return {
-    view: {
-      outcome: 'unknown',
-      badge: PANEL_BADGE_UNKNOWN,
-      headline: REASON_MERGE_STATE_UNREADABLE,
-      failures: [],
-      checkedAt: null,
-      status: null,
-    },
-    degradations: [],
-  };
 }
 
 /**

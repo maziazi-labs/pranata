@@ -2,8 +2,16 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { cardContentOf } from './card';
-import { noticeOf, stageOf } from './page';
-import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
+import { appearanceOf, loadAnswer, noticeOf, stageOf } from './page';
+import {
+  PANEL_BADGE_BEHIND_MAIN,
+  PANEL_BADGE_MERGED,
+  PANEL_BADGE_SENT_BACK,
+  REASON_MERGE_ALREADY_MERGED,
+  REASON_MERGE_BEHIND_MAIN,
+  REASON_MERGE_SENT_BACK,
+  REASON_MERGE_STATE_UNREADABLE,
+} from '../modules/check/reasons';
 import type { PanelAnswer } from '../core/checkPanel';
 
 /**
@@ -68,7 +76,7 @@ describe('the page of the card', () => {
     // that could not read its own context still asks.
     const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
 
-    expect(source).toMatch(/await askStatus\(/);
+    expect(source).toMatch(/askStatus\(/);
     // The payload is not checked before the question is asked: every way of
     // writing that guard is refused, because a guard spelled another way
     // would break the behaviour this test names and leave the test green.
@@ -82,18 +90,25 @@ describe('the page of the card', () => {
     expect(load).not.toMatch(/\?\s*payload/);
   });
 
-  it('says that it could not read when the bridge throws', () => {
+  it('says that it could not read when the bridge throws', async () => {
     // The bridge can throw, and the card says so rather than showing an
-    // empty screen: the failure is caught and the page is told that the
-    // answer did not come.
+    // empty screen: the load holds the failure, the page is told that the
+    // answer did not come, and the page shows the sentence of a failure.
     const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
     const load = source.slice(
       source.indexOf('React.useEffect'),
       source.indexOf('}, []);'),
     );
 
-    expect(load).toContain('catch {');
-    expect(load).toContain('setFailed(true)');
+    expect(load).toContain('loadAnswer(');
+    expect(load).toContain('setFailed(loaded.failed)');
+    // The behaviour of the load itself is held by `page.test.ts`: a bridge
+    // that throws and an answer that is not one the page can show are the
+    // same thing, and the page is told.
+    const failed = await loadAnswer(async () => {
+      throw new Error('the bridge fell over');
+    });
+    expect(failed).toEqual({ answer: null, failed: true });
   });
 
   it('says that it could not read when the server answers nothing', () => {
@@ -106,7 +121,7 @@ describe('the page of the card', () => {
       source.indexOf('}, []);'),
     );
 
-    expect(load).toContain('setFailed(read === null)');
+    expect(load).toContain('setFailed(loaded.failed)');
     // And the page says the sentence of a failure when there is no answer
     // of its own to show.
     expect(stageOf({ answer: null, failed: true })).toBe('failed');
@@ -124,7 +139,7 @@ describe('the page of the card', () => {
     );
 
     const guard = load.indexOf('if (!live) return;');
-    const ask = load.indexOf('await askStatus(');
+    const ask = load.indexOf('askStatus(');
 
     expect(guard).toBeGreaterThan(-1);
     expect(ask).toBeGreaterThan(guard);
@@ -139,7 +154,65 @@ describe('the page of the card', () => {
     expect(source).not.toContain("'unknown'");
     expect(source).not.toContain('??');
     expect(source).toContain('appearanceOf(answer.view.outcome)');
-    expect(source).toContain('content === null || answer === null');
+  });
+
+  it('guards once, and it guards the answer itself', () => {
+    // One guard, and it is the answer: there is an answer, or there is
+    // nothing to show but the sentence of the stage the card is in. A guard
+    // that named two things would hide a change in one of them — the card
+    // would show the sentence of a failure where it should show the badge.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+
+    expect(source).toContain('if (answer === null) {');
+    expect(source).not.toContain('content === null');
+  });
+
+  it('shows the badge and the headline of a state the check did not decide', () => {
+    // The card of a pull request that was sent back, that is behind `main`,
+    // or that was merged says which of those it is — in the words of the
+    // module, and in the order the module names them.
+    const states = [
+      { badge: PANEL_BADGE_SENT_BACK, headline: REASON_MERGE_SENT_BACK },
+      { badge: PANEL_BADGE_BEHIND_MAIN, headline: REASON_MERGE_BEHIND_MAIN },
+      { badge: PANEL_BADGE_MERGED, headline: REASON_MERGE_ALREADY_MERGED },
+    ];
+
+    for (const state of states) {
+      const content = cardContentOf({
+        view: {
+          outcome: 'skipped',
+          badge: state.badge,
+          headline: state.headline,
+          failures: [],
+          checkedAt: null,
+          status: null,
+        },
+        degradations: [],
+      });
+
+      expect(content?.badge, state.badge).toBe(state.badge);
+      expect(content?.headline, state.badge).toBe(state.headline);
+    }
+  });
+
+  it('colours the badge by the outcome of the answer it holds', () => {
+    // A state the check did not decide is not a pass and not a failure, and
+    // the card says so with the colour of the core: `skipped` is the colour
+    // that says "the check decided nothing" without pretending otherwise.
+    const skipped = cardContentOf({
+      view: {
+        outcome: 'skipped',
+        badge: PANEL_BADGE_SENT_BACK,
+        headline: REASON_MERGE_SENT_BACK,
+        failures: [],
+        checkedAt: null,
+        status: 'RETURNED_FOR_FIX',
+      },
+      degradations: [],
+    });
+
+    expect(skipped?.badge).toBe(PANEL_BADGE_SENT_BACK);
+    expect(appearanceOf('skipped')).toBe('neutral');
   });
 
   it('holds no button and lists nothing', () => {

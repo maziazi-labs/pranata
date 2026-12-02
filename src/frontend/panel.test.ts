@@ -22,7 +22,7 @@ describe('the page of the panel', () => {
     // The server reads the context of the platform itself, and it is the
     // server that knows which pull request the panel was opened for: a page
     // that could not read its own context still asks.
-    expect(source).toMatch(/await askStatus\(/);
+    expect(source).toMatch(/askStatus\(/);
     expect(source).toMatch(/await askRun\(/);
     // The question is asked for whatever the page could read of its own
     // context: the target is not checked before the question is asked. Every
@@ -61,9 +61,8 @@ describe('the page of the panel', () => {
     // A press is a person asking: the read that was asked before the press
     // must not overwrite what the press brought, and a read that arrives
     // after the press must not erase it.
-    expect(source).toMatch(/answerToShow\(\{ read, press \}\)/);
-    expect(source).toMatch(/setPress\(/);
-    expect(source).toMatch(/setRead\(/);
+    expect(source).toMatch(/answerToShow\(slots\)/);
+    expect(source).toMatch(/slotsAfter\(/);
     expect(source).not.toMatch(/setAnswer\(/);
   });
 
@@ -79,7 +78,7 @@ describe('the page of the panel', () => {
   it('reads the server once, and the late read does not erase the notice', () => {
     // The page reads once, at the mount: a second read added later would be
     // silently ignored in favour of an older press.
-    expect(source.match(/await askStatus\(/g)).toHaveLength(1);
+    expect(source.match(/askStatus\(/g)).toHaveLength(1);
     // And the load never touches the notice: the sentence that says the
     // press could not tell is the press's own, and a read that arrives
     // after it may not erase it.
@@ -104,10 +103,10 @@ describe('the page of the panel', () => {
       source.indexOf('const copyInstructions'),
     );
 
-    expect(load).toContain('setRead(answer)');
-    expect(load).not.toContain('setPress(');
-    expect(press).toContain('setPress(answer)');
-    expect(press).not.toContain('setRead(');
+    expect(load).toContain("kind: 'read'");
+    expect(load).not.toContain("kind: 'press'");
+    expect(press).toContain("kind: 'press'");
+    expect(press).not.toContain("kind: 'read'");
   });
 
   it('keeps the answer of the press when the read fails after it', () => {
@@ -121,9 +120,9 @@ describe('the page of the panel', () => {
       source.indexOf('}, []);'),
     );
 
-    expect(load).toContain('setFailed(true)');
-    expect(load).not.toContain('setPress(');
-    expect(source).toContain('answerToShow({ read, press })');
+    expect(load).toContain('setFailed(');
+    expect(load).not.toContain("kind: 'press'");
+    expect(source).toContain('answerToShow(slots)');
     expect(source).toContain('stageOf({ answer, failed })');
   });
 
@@ -136,8 +135,8 @@ describe('the page of the panel', () => {
       source.indexOf('const copyInstructions'),
     );
 
-    expect(press.match(/setPress\(/g)).toHaveLength(1);
-    expect(press).toContain('setPress(answer)');
+    expect(press.match(/setSlots\(/g)).toHaveLength(1);
+    expect(press).toContain("kind: 'press'");
   });
 
   it('holds the button disabled while a run is in flight', () => {
@@ -160,11 +159,14 @@ describe('the page of the panel', () => {
     // The catch is not the same as the normal path: the failure is told to
     // the page in the catch and not where the answer is written.
     expect(load).toContain('if (live) setFailed(true)');
+    // And the bridge itself is asked through the load, which holds a bridge
+    // that throws: the behaviour of the load is held by `page.test.ts`.
+    expect(load).toContain('loadAnswer(');
   });
 
   it('takes the things to fix to the clipboard', () => {
     expect(source).toMatch(/await copyText\(/);
-    expect(source).toContain('view.failures.join');
+    expect(source).toContain('instructionsText(view)');
   });
 
   it('takes the things to fix from the view that is shown', () => {
@@ -178,7 +180,7 @@ describe('the page of the panel', () => {
     );
 
     expect(source).toContain('const view = answer?.view ?? null;');
-    expect(copy).toContain('copyText(view.failures.join');
+    expect(copy).toContain('copyText(instructionsText(view)');
     expect(source).toContain('void copyInstructions(view)');
   });
 
@@ -217,8 +219,8 @@ describe('the page of the panel', () => {
     // The answer of a press is written in one place only — the branch that
     // brought one — so a press that brought nothing leaves the last answer
     // alone.
-    expect(press.match(/setPress\(/g)).toHaveLength(1);
-    expect(press).not.toContain('setPress(null)');
+    expect(press.match(/setSlots\(/g)).toHaveLength(1);
+    expect(press.indexOf('setSlots(')).toBeGreaterThan(press.indexOf('else {'));
   });
 
   it('keeps the two sentences apart', () => {

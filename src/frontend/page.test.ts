@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { answerToShow, appearanceOf, degradationsOf, noticeOf, stageOf } from './page';
+import {
+  answerToShow,
+  appearanceOf,
+  degradationsOf,
+  loadAnswer,
+  noticeOf,
+  slotsAfter,
+  stageOf,
+} from './page';
 import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 import type { PanelAnswer } from '../core/checkPanel';
 
@@ -121,6 +129,82 @@ describe('what the run could not tell', () => {
   it('is nothing when the answer carries none', () => {
     expect(degradationsOf(ANSWER)).toEqual([]);
     expect(degradationsOf(null)).toEqual([]);
+  });
+});
+
+describe('the load of a page', () => {
+  it('brings the answer of the server when there is one', async () => {
+    const loaded = await loadAnswer(async () => ANSWER);
+
+    expect(loaded).toEqual({ answer: ANSWER, failed: false });
+  });
+
+  it('fails when the server answered nothing', async () => {
+    // The bridge answered with something the page cannot show: that is not
+    // an answer, and the page is told that it could not read what it
+    // remembers.
+    const loaded = await loadAnswer(async () => null);
+
+    expect(loaded).toEqual({ answer: null, failed: true });
+  });
+
+  it('fails when the bridge throws', async () => {
+    // The bridge fell over: the page is told, and nothing is thrown out of
+    // the load — a page that falls over shows nothing at all.
+    const loaded = await loadAnswer(async () => {
+      throw new Error('the bridge fell over');
+    });
+
+    expect(loaded).toEqual({ answer: null, failed: true });
+  });
+});
+
+describe('the slots of a page', () => {
+  /** An answer of a press: a person asking. */
+  const press: PanelAnswer = {
+    view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
+    degradations: [],
+  };
+
+  it('writes the read into the slot of the read', () => {
+    const slots = slotsAfter({ read: null, press: null }, { kind: 'read', answer: ANSWER });
+
+    expect(slots.read).toBe(ANSWER);
+    expect(slots.press).toBeNull();
+  });
+
+  it('writes the press into the slot of the press', () => {
+    const slots = slotsAfter({ read: ANSWER, press: null }, { kind: 'press', answer: press });
+
+    expect(slots.press).toBe(press);
+    expect(slots.read).toBe(ANSWER);
+  });
+
+  it('keeps the press when the read arrives after it', () => {
+    // The read was asked before the press and answered after it: the answer
+    // the press brought is still the answer the page shows.
+    const slots = slotsAfter({ read: null, press }, { kind: 'read', answer: ANSWER });
+
+    expect(slots.press).toBe(press);
+    expect(answerToShow(slots)).toBe(press);
+  });
+
+  it('shows the press when the press arrived first', () => {
+    // The order of the two arrivals does not matter: the press is a person
+    // asking, and the answer the page shows is the one of the press.
+    const first = slotsAfter({ read: null, press: null }, { kind: 'press', answer: press });
+    const second = slotsAfter(first, { kind: 'read', answer: ANSWER });
+
+    expect(answerToShow(second)).toBe(press);
+  });
+
+  it('leaves the press alone when the press brought no answer', () => {
+    // A run that failed does not hide the state the pull request has: the
+    // slot of the press is left as it was.
+    const slots = slotsAfter({ read: ANSWER, press }, { kind: 'press', answer: null });
+
+    expect(slots.press).toBe(press);
+    expect(slots.read).toBe(ANSWER);
   });
 });
 

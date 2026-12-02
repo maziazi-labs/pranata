@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { copyText } from './clipboard';
+import { copyText, instructionsText } from './clipboard';
 import { REASON_PANEL_COPIED, REASON_PANEL_COPY_FAILED } from '../modules/check/reasons';
+import type { PanelView } from '../core/checkPanel';
 
 /**
  * The clipboard of the browser, and what a copy of the things to fix says.
@@ -10,6 +11,42 @@ import { REASON_PANEL_COPIED, REASON_PANEL_COPY_FAILED } from '../modules/check/
  * screen either way, so a clipboard that is out of reach costs the person
  * nothing — they take the text by hand.
  */
+
+/** A view that holds two things to fix. */
+const VIEW: PanelView = {
+  outcome: 'fail',
+  badge: 'Holding',
+  headline: 'Holding — 2 things to fix first',
+  failures: ['No test file changed.', 'The reason of the change is not written down.'],
+  checkedAt: null,
+  status: 'NEEDS_FIX',
+};
+
+describe('the text of the things to fix', () => {
+  it('is one thing to fix per line', () => {
+    // The text is decided away from the page: one thing per line, so that
+    // the text that reaches the clipboard is the text the page showed.
+    expect(instructionsText(VIEW)).toBe(
+      'No test file changed.\nThe reason of the change is not written down.',
+    );
+  });
+
+  it('is empty when there is nothing to fix', () => {
+    expect(instructionsText({ ...VIEW, failures: [] })).toBe('');
+  });
+
+  it('is the text that reaches the clipboard', async () => {
+    const written: string[] = [];
+
+    await copyText(instructionsText(VIEW), {
+      writeText: async (text: string) => {
+        written.push(text);
+      },
+    });
+
+    expect(written).toEqual([instructionsText(VIEW)]);
+  });
+});
 
 describe('copying the things to fix', () => {
   it('says that the text reached the clipboard', async () => {

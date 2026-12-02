@@ -35,7 +35,7 @@ import ForgeReconciler, {
   Text,
 } from '@forge/react';
 
-import type { PanelAnswer, PanelView } from '../core/checkPanel';
+import type { PanelView } from '../core/checkPanel';
 import type { PanelPayload } from '../core/panelContext';
 import {
   PANEL_BUTTON_COPY_FIX,
@@ -44,8 +44,17 @@ import {
   REASON_PANEL_RUNNING,
 } from '../modules/check/reasons';
 import { askRun, askStatus } from './ask';
-import { clipboardOf, copyText } from './clipboard';
-import { answerToShow, appearanceOf, degradationsOf, noticeOf, stageOf } from './page';
+import { clipboardOf, copyText, instructionsText } from './clipboard';
+import {
+  answerToShow,
+  appearanceOf,
+  degradationsOf,
+  loadAnswer,
+  noticeOf,
+  slotsAfter,
+  stageOf,
+} from './page';
+import type { PageAnswers } from './page';
 import { readPanelPayload } from './target';
 
 /**
@@ -55,8 +64,7 @@ const App = () => {
   // The answer of the read and the answer of a press are two answers, and
   // they are kept apart: a press is a person asking, and the read that was
   // asked before it must not overwrite what the press brought.
-  const [read, setRead] = React.useState<PanelAnswer | null>(null);
-  const [press, setPress] = React.useState<PanelAnswer | null>(null);
+  const [slots, setSlots] = React.useState<PageAnswers>({ read: null, press: null });
   const [payload, setPayload] = React.useState<PanelPayload | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
@@ -77,10 +85,10 @@ const App = () => {
         // The page asks either way: the server reads the context of the
         // platform itself, and a page that could not read its own context
         // still has something to ask.
-        const answer = await askStatus(target);
+        const loaded = await loadAnswer(() => askStatus(target));
         if (!live) return;
-        setRead(answer);
-        setFailed(answer === null);
+        setSlots((current) => slotsAfter(current, { kind: 'read', answer: loaded.answer }));
+        setFailed(loaded.failed);
       } catch {
         // Nothing here throws: a page that cannot read its own state says so
         // rather than showing an empty screen.
@@ -103,10 +111,12 @@ const App = () => {
       const answer = await askRun(payload);
       if (answer === null) {
         // The answer was not one the page can read: the run is not known to
-        // have happened, and the page says so.
+        // have happened, and the page says so. The slot of the press is left
+        // alone — a run that failed does not hide the state the pull
+        // request has.
         setFailure(REASON_PANEL_RUN_FAILED);
       } else {
-        setPress(answer);
+        setSlots((current) => slotsAfter(current, { kind: 'press', answer }));
       }
     } catch {
       // The run did not happen. The state the pull request had is still the
@@ -119,10 +129,10 @@ const App = () => {
 
   /** Takes the things to fix to the clipboard. */
   const copyInstructions = async (view: PanelView): Promise<void> => {
-    setNotice(await copyText(view.failures.join('\n'), clipboardOf()));
+    setNotice(await copyText(instructionsText(view), clipboardOf()));
   };
 
-  const answer = answerToShow({ read, press });
+  const answer = answerToShow(slots);
   const view = answer?.view ?? null;
   const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);

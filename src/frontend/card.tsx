@@ -23,7 +23,7 @@ import ForgeReconciler, { Lozenge, Spinner, Stack, Text } from '@forge/react';
 import type { PanelAnswer } from '../core/checkPanel';
 import { askStatus } from './ask';
 import { cardContentOf } from './card';
-import { appearanceOf, noticeOf, stageOf } from './page';
+import { appearanceOf, loadAnswer, noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
 
 /**
@@ -43,10 +43,13 @@ const App = () => {
         // still has something to ask. A card that was taken off the screen
         // in the meantime asks nothing — there is nobody left to read it.
         if (!live) return;
-        const read = await askStatus(payload);
+        // The bridge may throw, and a card that cannot read says what it
+        // could not read: the load tells the page that the answer did not
+        // come, and the page shows the sentence of a failure.
+        const loaded = await loadAnswer(() => askStatus(payload));
         if (!live) return;
-        setAnswer(read);
-        setFailed(read === null);
+        setAnswer(loaded.answer);
+        setFailed(loaded.failed);
       } catch {
         // Nothing here throws: a card that cannot read says what it could not
         // read, and it does not blame the pull request for it.
@@ -59,24 +62,24 @@ const App = () => {
     };
   }, []);
 
-  const content = cardContentOf(answer);
   const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);
 
+  // One guard, and it is the answer itself: there is an answer, or there is
+  // nothing to show but the sentence of the stage the card is in.
+  if (answer === null) {
+    return (
+      <Stack space="space.100">
+        {stage === 'waiting' ? <Spinner size="small" /> : <Text>{stageNotice}</Text>}
+      </Stack>
+    );
+  }
+  const content = cardContentOf(answer);
+
   return (
     <Stack space="space.100">
-      {content === null || answer === null ? (
-        stage === 'waiting' ? (
-          <Spinner size="small" />
-        ) : (
-          <Text>{stageNotice}</Text>
-        )
-      ) : (
-        <>
-          <Lozenge appearance={appearanceOf(answer.view.outcome)}>{content.badge}</Lozenge>
-          <Text>{content.headline}</Text>
-        </>
-      )}
+      <Lozenge appearance={appearanceOf(answer.view.outcome)}>{content.badge}</Lozenge>
+      <Text>{content.headline}</Text>
     </Stack>
   );
 };

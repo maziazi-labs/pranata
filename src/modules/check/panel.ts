@@ -36,6 +36,7 @@ import {
   REASON_MERGE_SENT_BACK,
   REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_CLEARED,
+  REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
   checkedAtSentence,
   panelHoldingHeadline,
@@ -82,7 +83,66 @@ export async function readPanelAnswer(target: PanelTarget): Promise<PanelAnswer>
 }
 
 /**
- * Runs the check of one pull request, because a person asked for it.
+ * What the panel shows when it knows nothing about the pull request.
+ *
+ * The badge and the headline of this answer are chosen **here**, with the
+ * rest of them: the module that shows the panel owns every word a person
+ * reads about a pull request, so that no caller can hold a second copy of
+ * the badge of a state that is not there.
+ *
+ * @returns what the panel shows when nothing names a pull request
+ */
+export function noTargetAnswer(): PanelAnswer {
+  return {
+    view: {
+      outcome: 'unknown',
+      badge: PANEL_BADGE_UNKNOWN,
+      headline: REASON_PANEL_NO_TARGET,
+      failures: [],
+      checkedAt: null,
+      status: null,
+    },
+    degradations: [],
+  };
+}
+
+/**
+ * What the panel shows when the state could not be read.
+ *
+ * The answer is the one the panel shows for a store that could not be
+ * reached: it is built by the rules of the panel and not written out here,
+ * so that the badge and the headline of an unreadable state are the ones the
+ * panel shows everywhere else.
+ *
+ * @returns what the panel shows when the state could not be read
+ */
+export function unreadableStateAnswer(): PanelAnswer {
+  return {
+    view: toPanelView({ kind: 'unavailable', reason: REASON_MERGE_STATE_UNREADABLE }),
+    degradations: [],
+  };
+}
+
+/**
+ * What the panel shows when a press could not be made and nothing names a
+ * pull request.
+ *
+ * There is no state to keep — there is no pull request — and the panel says
+ * both things: that it could not tell which pull request it is about, and
+ * that the run the person asked for did not happen.
+ *
+ * @returns what the panel shows when a press named no pull request
+ */
+export function failedPressWithoutTarget(): PanelAnswer {
+  const answer = noTargetAnswer();
+  return {
+    view: answer.view,
+    degradations: [{ status: 'unknown', reason: REASON_PANEL_RUN_FAILED }],
+  };
+}
+
+/**
+ * Runs the check of a pull request, because a person asked for it.
  *
  * The run ignores the cooldown of the burst of pushes: the person asking is
  * waiting for a fresh answer. It does not ignore the cache of the audit — a

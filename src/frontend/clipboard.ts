@@ -10,6 +10,7 @@
  * person nothing — they take the text by hand.
  */
 
+import type { PanelView } from '../core/checkPanel';
 import { REASON_PANEL_COPIED, REASON_PANEL_COPY_FAILED } from '../modules/check/reasons';
 
 /** The clipboard of the browser. */
@@ -28,6 +29,19 @@ export function clipboardOf(): Clipboard | null {
     navigator?: { clipboard?: Clipboard };
   };
   return holder.navigator?.clipboard ?? null;
+}
+
+/**
+ * The text of the things to fix.
+ *
+ * The text is decided here, away from the page: one thing to fix per line,
+ * so that the text that reaches the clipboard is the text the page showed.
+ *
+ * @param view the view the page shows
+ * @returns the text of the things to fix
+ */
+export function instructionsText(view: PanelView): string {
+  return view.failures.join('\n');
 }
 
 /**

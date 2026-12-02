@@ -5,6 +5,7 @@ import {
   PANEL_BADGE_CLEARED,
   PANEL_BADGE_HOLDING,
   PANEL_BADGE_UNKNOWN,
+  REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
 } from './reasons';
@@ -255,6 +256,9 @@ describe('reading the state of a pull request', () => {
 
     expect(answer.view.outcome).toBe('unknown');
     expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    // The sentence a person reads on that path is the one of the module:
+    // the resolver does not write a badge and a headline of its own.
+    expect(answer.view.headline).toBe(REASON_MERGE_STATE_UNREADABLE);
     expect(answer.degradations).toEqual([]);
   });
 });
