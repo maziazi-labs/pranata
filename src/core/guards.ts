@@ -17,6 +17,7 @@ import {
   CHANGED_FILE_STATUSES,
   DEGRADED_STATUSES,
   HEURISTIC_OUTCOMES,
+  PULL_REQUEST_STATUSES,
 } from './types';
 import type {
   ChangedFile,
@@ -30,6 +31,7 @@ import type {
   HeuristicOutcome,
   HeuristicResult,
   PrRef,
+  PullRequestStatus,
 } from './types';
 
 /** Whether the value is a whole number of lines. */
@@ -127,6 +129,21 @@ export function isCheckOutcome(value: unknown): value is CheckOutcome {
 /** Whether the value is one of the outcomes a heuristic can answer with. */
 export function isHeuristicOutcome(value: unknown): value is HeuristicOutcome {
   return typeof value === 'string' && (HEURISTIC_OUTCOMES as readonly string[]).includes(value);
+}
+
+/**
+ * Whether the value is a status of a pull request.
+ *
+ * The status is a vocabulary the core owns, and this is the one guard that
+ * says whether a value belongs to it: the page that reads a status and the
+ * store that reads a stored status both ask here, so that the two cannot
+ * drift apart — a status the core tightened would be refused by both of them
+ * on the same day.
+ */
+export function isPullRequestStatus(value: unknown): value is PullRequestStatus {
+  return (
+    typeof value === 'string' && (PULL_REQUEST_STATUSES as readonly string[]).includes(value)
+  );
 }
 
 /**

@@ -37,8 +37,9 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 
 import { auditKey, cutOffKey, guideKey } from '../core/diffHash';
+import { isPullRequestStatus } from '../core/guards';
 import { isPanelPressAction, readPanelAction } from '../core/panelContext';
-import { PULL_REQUEST_STATUSES, type PullRequestStatus } from '../core/types';
+import { type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
 /** The prefix every key of one pull request shares. */
@@ -1429,14 +1430,6 @@ function parsePrState(stored: unknown): PrState | null {
       ? { assigneeHint: candidate.assigneeHint }
       : {}),
   };
-}
-
-/** Whether a stored status is one this app knows. */
-function isPullRequestStatus(value: unknown): value is PullRequestStatus {
-  return (
-    typeof value === 'string' &&
-    (PULL_REQUEST_STATUSES as readonly string[]).includes(value)
-  );
 }
 
 /**

@@ -12,6 +12,8 @@ import {
   REASON_MERGE_ALREADY_MERGED,
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_SENT_BACK,
+  REASON_PANEL_CLEARED,
+  REASON_PANEL_HOLD_NO_FIX,
   REASON_PANEL_RUN_FAILED,
 } from './reasons';
 import { prStateKey } from '../../data/kvsStore';
@@ -71,7 +73,7 @@ vi.mock('@forge/kvs', () => ({
  * instead of answering is a store that could not be reached, and the panel
  * has to give up on that read as well.
  */
-const storeModule = vi.hoisted(() => ({ hangs: false, throws: false }));
+const storeModule = vi.hoisted(() => ({ hangs: false, throws: false, unreadable: false }));
 
 vi.mock('../../data/kvsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof KvsStore>();
@@ -80,6 +82,11 @@ vi.mock('../../data/kvsStore', async (importOriginal) => {
     readPrState: async (repoUuid: string, prId: number) => {
       if (storeModule.throws) {
         throw new Error('the store fell over');
+      }
+      if (storeModule.unreadable) {
+        // The store answers with a value of another shape: the panel read it
+        // and could not make a state of it.
+        return { kind: 'unreadable', reason: 'the value stored is not a state' };
       }
       if (storeModule.hangs) {
         return new Promise<never>(() => undefined);
@@ -107,6 +114,7 @@ const pipeline = vi.hoisted(() => ({
   calls: [] as unknown[],
   degradations: [] as { status: 'unknown' | 'skipped'; reason: string }[],
   throws: false,
+  writes: true,
 }));
 
 vi.mock('./pipeline', () => ({
@@ -119,14 +127,16 @@ vi.mock('./pipeline', () => ({
       repository: { uuid: string };
       pr: { repoUuid: string; prId: number };
     };
-    fake.store.set(
-      prStateKey(target.repository.uuid, target.pr.prId),
-      state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }),
-    );
+    if (pipeline.writes) {
+      fake.store.set(
+        prStateKey(target.repository.uuid, target.pr.prId),
+        state({ status: 'NEEDS_FIX', failures: ['No test file changed.'] }),
+      );
+    }
     return {
-      status: 'NEEDS_FIX',
+      status: pipeline.writes ? 'NEEDS_FIX' : null,
       verdict: { pr: { repoUuid: '', prId: 0 }, checks: [], heuristics: [] },
-      written: true,
+      written: pipeline.writes,
       degradations: pipeline.degradations,
     };
   },
@@ -166,9 +176,11 @@ beforeEach(() => {
   fake.counters.deletes = 0;
   storeModule.hangs = false;
   storeModule.throws = false;
+  storeModule.unreadable = false;
   pipeline.calls.length = 0;
   pipeline.degradations.length = 0;
   pipeline.throws = false;
+  pipeline.writes = true;
 });
 
 describe('the pull request the panel is about', () => {
@@ -288,6 +300,67 @@ describe('the view of a decision', () => {
 
     expect(view.badge).toBe(PANEL_BADGE_CLEARED);
     expect(view.checkedAt).toBe('Checked at commit abc1234.');
+  });
+
+  it('names the cleared state in the headline', () => {
+    // The badge says where the pull request stands and the headline says it
+    // in a sentence: a cleared pull request has a sentence of its own, and
+    // it is the one the naming document fixes.
+    const view = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'READY_FOR_LEAD',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+
+    expect(view.headline).toBe(REASON_PANEL_CLEARED);
+  });
+
+  it('counts the things to fix in the headline of a hold', () => {
+    // The headline of a hold says how many things are to fix: the count is
+    // the count of the things that are **shown**, and a finding that is
+    // blank is not a thing a person could act on.
+    const one = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'NEEDS_FIX',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: ['No test file changed.'],
+      },
+    });
+    expect(one.headline).toBe('Holding — 1 thing to fix first');
+
+    const two = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'NEEDS_FIX',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: ['No test file changed.', 'No ticket was named.'],
+      },
+    });
+    expect(two.headline).toBe('Holding — 2 things to fix first');
+  });
+
+  it('says that the hold named nothing to fix', () => {
+    // Every finding is blank, so there is nothing to count: the headline
+    // says so rather than saying "0 things to fix first".
+    const view = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'NEEDS_FIX',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: ['   '],
+      },
+    });
+
+    expect(view.headline).toBe(REASON_PANEL_HOLD_NO_FIX);
+    expect(view.failures).toEqual([]);
   });
 
   it('names no commit when there was no state to name', () => {
@@ -497,5 +570,33 @@ describe('running the check from the panel', () => {
       pr: { repoUuid: BARE_REPO_UUID, prId: 7 },
     });
     expect(answer.view.status).toBe('NEEDS_FIX');
+  });
+
+  it('keeps the standing state when the run decided nothing', async () => {
+    // The run wrote nothing — it decided nothing about this pull request —
+    // and the state the pull request had is still the state it has. The
+    // panel reads the state again after the run, and the state it finds is
+    // the standing one: a run that decided nothing may not take the answer
+    // of the check away.
+    storeState(7, state({ status: 'READY_FOR_LEAD' }));
+    pipeline.writes = false;
+
+    const answer = await runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
+
+    expect(answer.view.outcome).toBe('pass');
+    expect(answer.view.badge).toBe(PANEL_BADGE_CLEARED);
+  });
+
+  it('says that it could not read what it remembers when the state after the run is of another shape', async () => {
+    // The read after the run reads the state again, and what it finds there
+    // is not the shape the app writes: the panel says that it could not read
+    // what it remembers, rather than showing a state nobody wrote.
+    pipeline.writes = false;
+    storeModule.unreadable = true;
+
+    const answer = await runCheckNow(TARGET, pressScopeOf({ payload: { panelAction: 'runCheck' } }));
+
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
   });
 });

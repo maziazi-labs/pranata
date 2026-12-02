@@ -219,6 +219,31 @@ describe('reading the state of a pull request', () => {
     expect(answer.view.outcome).toBe('pass');
   });
 
+  it('names the pull request of the context, not the one the page names', async () => {
+    // The card's context is not measured, and it may name a pull request all
+    // the same: what the server knows wins over the words of the page, for
+    // the read as well as for the write. The words of the page name another
+    // pull request here, and the read is made for the one of the context.
+    const answer = await answerOf(
+      'getCheckStatus',
+      { repositoryUuid: '{99999999-9999-4999-8999-999999999999}', prId: 3 },
+      {
+        accountId: 'account-id-of-the-person-looking',
+        workspaceId: '{11111111-2222-4333-8444-555555555555}',
+        location: 'bitbucket.org',
+        extension: {
+          pullRequest: { id: 7 },
+          repository: { uuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}' },
+        },
+      },
+    );
+
+    expect(panelModule.reads).toEqual([
+      { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
+    ]);
+    expect(answer.view.outcome).toBe('pass');
+  });
+
   it('does not fall over when the read does', async () => {
     // The resolver's own doc says that neither definition throws, and a read
     // that falls over in a way nobody planned for is one of them: the panel

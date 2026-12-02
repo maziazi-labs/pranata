@@ -150,6 +150,43 @@ describe('the page of the panel', () => {
     expect(source).toContain('view.failures.join');
   });
 
+  it('takes the things to fix from the view that is shown', () => {
+    // The copy is taken from the view the page shows — the view of the press
+    // when there is one, and the view of the read otherwise. A copy that
+    // took another view would paste the things to fix of a pull request the
+    // page is not showing.
+    const copy = source.slice(
+      source.indexOf('const copyInstructions'),
+      source.indexOf('const answer = answerToShow'),
+    );
+
+    expect(source).toContain('const view = answer?.view ?? null;');
+    expect(copy).toContain('copyText(view.failures.join');
+    expect(source).toContain('void copyInstructions(view)');
+  });
+
+  it('offers the copy only when there is something to copy', () => {
+    // The button for the clipboard is there only when there are things to
+    // fix: a button that copies nothing is a button that promises something
+    // the page does not have.
+    expect(source).toContain('view !== null && view.failures.length > 0 &&');
+    expect(source).toContain('{PANEL_BUTTON_COPY_FIX}');
+  });
+
+  it('says that the run failed when the press brought nothing or fell over', () => {
+    // Two ways of a press that did not happen: the server answered with
+    // something the page cannot show, and the bridge threw. Both say the
+    // same sentence, and both leave the answer of an earlier press alone.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(press).toContain('if (answer === null)');
+    expect(press).toContain('catch {');
+    expect(press.match(/setFailure\(REASON_PANEL_RUN_FAILED\)/g)).toHaveLength(2);
+  });
+
   it('keeps the answer of the first press when a later press fails', () => {
     // A press that fails says so in the notice: the answer the first press
     // brought is still the answer the page shows, and a failed press does

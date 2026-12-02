@@ -11,9 +11,8 @@
  */
 
 import type { PanelAnswer, PanelView } from '../core/checkPanel';
-import { isDegradation } from '../core/guards';
-import type { CheckOutcome, Degradation, PullRequestStatus } from '../core/types';
-import { CHECK_OUTCOMES, PULL_REQUEST_STATUSES } from '../core/types';
+import { isCheckOutcome, isDegradation, isPullRequestStatus } from '../core/guards';
+import type { Degradation, PullRequestStatus } from '../core/types';
 
 /**
  * The answer of the server, when there is one the page can show.
@@ -55,6 +54,11 @@ export function answerOf(response: unknown): PanelAnswer | null {
  * render — and a page that throws shows nothing at all, instead of the
  * sentence that says the app could not answer.
  *
+ * The guards it checks with are the **core's own**: the outcome and the
+ * status are vocabularies of the core, and the page asks the core whether a
+ * value belongs to one of them rather than spelling the rule out here — a
+ * page that were laxer than the core would show what the core refuses.
+ *
  * @param value the value to look at
  * @returns the view, or `null` when it is not one the page can show
  */
@@ -62,7 +66,7 @@ function readView(value: unknown): PanelView | null {
   if (!isRecord(value)) {
     return null;
   }
-  if (!isOutcome(value.outcome)) {
+  if (!isCheckOutcome(value.outcome)) {
     return null;
   }
   if (typeof value.badge !== 'string') {
@@ -123,29 +127,7 @@ function readNothingOrStatus(value: unknown): PullRequestStatus | null | undefin
   if (value === undefined || value === null) {
     return null;
   }
-  return isStatus(value) ? value : undefined;
-}
-
-/**
- * Whether a value is an outcome of the core.
- *
- * @param value the value to look at
- * @returns whether the core knows it
- */
-function isOutcome(value: unknown): value is CheckOutcome {
-  return typeof value === 'string' && (CHECK_OUTCOMES as readonly string[]).includes(value);
-}
-
-/**
- * Whether a value is a status of the core.
- *
- * @param value the value to look at
- * @returns whether the core knows it
- */
-function isStatus(value: unknown): value is PullRequestStatus {
-  return (
-    typeof value === 'string' && (PULL_REQUEST_STATUSES as readonly string[]).includes(value)
-  );
+  return isPullRequestStatus(value) ? value : undefined;
 }
 
 /**

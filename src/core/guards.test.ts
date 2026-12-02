@@ -10,8 +10,10 @@ import {
   isHeuristicOutcome,
   isHeuristicResult,
   isPrRef,
+  isPullRequestStatus,
   toChangedFileStatus,
 } from './guards';
+import { PULL_REQUEST_STATUSES } from './types';
 
 const ROVO_UNAVAILABLE = "Couldn't check this one — Rovo isn't enabled on this site.";
 
@@ -118,6 +120,22 @@ describe('isCheckOutcome', () => {
     expect(isCheckOutcome('clean')).toBe(false);
     expect(isCheckOutcome('')).toBe(false);
     expect(isCheckOutcome(undefined)).toBe(false);
+  });
+});
+
+describe('isPullRequestStatus', () => {
+  it('accepts every status of a pull request', () => {
+    for (const status of PULL_REQUEST_STATUSES) {
+      expect(isPullRequestStatus(status)).toBe(true);
+    }
+  });
+
+  it('refuses anything else', () => {
+    expect(isPullRequestStatus('READY')).toBe(false);
+    expect(isPullRequestStatus('')).toBe(false);
+    expect(isPullRequestStatus(undefined)).toBe(false);
+    expect(isPullRequestStatus(null)).toBe(false);
+    expect(isPullRequestStatus(42)).toBe(false);
   });
 });
 

@@ -147,6 +147,15 @@ describe('the payload of a panel', () => {
     expect(readPanelPayloadTarget({ repositoryUuid: BRACED, prId: 0 })).toBeNull();
     expect(readPanelPayloadTarget(null)).toBeNull();
   });
+
+  it('refuses a repository that carries the braces twice', () => {
+    // The braces are taken off **once**, and what is left still carries
+    // them: that is not a spelling of a uuid, and guessing at it would name
+    // a pull request that does not exist. The context path says the same,
+    // and the payload path has to say it as well.
+    expect(readPanelPayloadTarget({ repositoryUuid: `{${BRACED}}`, prId: 7 })).toBeNull();
+    expect(readPanelContextTarget(context(7, `{${BRACED}}`))).toBeNull();
+  });
 });
 
 describe('the action a request names', () => {
