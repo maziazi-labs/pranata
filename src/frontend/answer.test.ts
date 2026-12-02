@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { verdictDegradations } from '../core/checkVerdict';
 import { answerOf } from './answer';
 
 /**
@@ -108,5 +109,26 @@ describe('the answer of the server', () => {
     ).not.toBeNull();
     expect(answerOf({ ...ANSWER, degradations: [{ status: 'broken', reason: 'no reason' }] })).toBeNull();
     expect(answerOf({ ...ANSWER, degradations: [{ status: 'unknown' }] })).toBeNull();
+  });
+
+  it('takes the degradations the server really produces', () => {
+    // The statuses of a degradation come from the core, and the page refuses
+    // an answer whose degradation carries a status the core does not know: a
+    // third status added to the core would turn every panel into a failure,
+    // and this is the test that says so.
+    const degradations = verdictDegradations({
+      pr: { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
+      checks: [
+        {
+          check: 'test-evidence',
+          outcome: 'unknown',
+          findings: [],
+          degraded: { status: 'unknown', reason: 'the tests could not be read' },
+        },
+      ],
+      heuristics: [],
+    });
+    expect(degradations.length).toBe(1);
+    expect(answerOf({ ...ANSWER, degradations })).not.toBeNull();
   });
 });

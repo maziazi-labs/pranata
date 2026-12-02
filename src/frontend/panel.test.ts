@@ -9,6 +9,10 @@ import { describe, expect, it } from 'vitest';
  * card is held. What is held here is what a person would break by accident:
  * the panel asks the server always, it holds exactly the two buttons, and
  * the button is disabled while a run is in flight.
+ *
+ * The checks below look for the **call** and not for the name: a name that
+ * the import alone satisfies holds nothing. `askStatus` alone is satisfied
+ * by the import line; `await askStatus(` is not.
  */
 
 const source = readFileSync(new URL('./panel.tsx', import.meta.url), 'utf8');
@@ -18,8 +22,21 @@ describe('the page of the panel', () => {
     // The server reads the context of the platform itself, and it is the
     // server that knows which pull request the panel was opened for: a page
     // that could not read its own context still asks.
-    expect(source).toContain('askStatus');
-    expect(source).toContain('askRun');
+    expect(source).toMatch(/await askStatus\(/);
+    expect(source).toMatch(/await askRun\(/);
+    // The question is asked for whatever the page could read of its own
+    // context: the target is not checked before the question is asked.
+    expect(source).not.toMatch(/if \(target !== null\)/);
+  });
+
+  it('keeps the answer of a press apart from the answer of the read', () => {
+    // A press is a person asking: the read that was asked before the press
+    // must not overwrite what the press brought, and a read that arrives
+    // after the press must not erase it.
+    expect(source).toMatch(/answerToShow\(\{ read, press \}\)/);
+    expect(source).toMatch(/setPress\(/);
+    expect(source).toMatch(/setRead\(/);
+    expect(source).not.toMatch(/setAnswer\(/);
   });
 
   it('holds exactly the two buttons', () => {
@@ -36,12 +53,14 @@ describe('the page of the panel', () => {
   });
 
   it('takes the things to fix to the clipboard', () => {
-    expect(source).toContain('copyText');
+    expect(source).toMatch(/await copyText\(/);
     expect(source).toContain('view.failures.join');
   });
 
   it('shows what the run could not tell', () => {
-    // A run that could not tell says so out loud, beside the answer.
-    expect(source).toContain('degradations');
+    // A run that could not tell says so out loud, beside the answer: the
+    // degradations are read out of the answer that is shown.
+    expect(source).toMatch(/\(answer\?\.degradations \?\? \[\]\)\.map\(/);
+    expect(source).toContain('degradation.reason');
   });
 });

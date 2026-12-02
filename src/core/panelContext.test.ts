@@ -74,7 +74,6 @@ describe('the context of a panel', () => {
   });
 
   it('names nothing when the context names no pull request', () => {
-    expect(readPanelContextTarget(context())).not.toBeNull();
     expect(readPanelContextTarget({ extension: { repository: { uuid: BRACED } } })).toBeNull();
     expect(readPanelContextTarget({ extension: { pullRequest: { id: 7 } } })).toBeNull();
   });

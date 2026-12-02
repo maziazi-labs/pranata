@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { appearanceOf, noticeOf, stageOf } from './page';
+import { answerToShow, appearanceOf, noticeOf, stageOf } from './page';
 import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
 import type { PanelAnswer } from '../core/checkPanel';
 
@@ -55,6 +55,31 @@ describe('the sentence of a stage', () => {
   it('says nothing while it waits and while it shows an answer', () => {
     expect(noticeOf('waiting')).toBeNull();
     expect(noticeOf('showing')).toBeNull();
+  });
+});
+
+describe('the answer a page shows', () => {
+  it('is the answer of the read when nobody asked for one', () => {
+    expect(answerToShow({ read: ANSWER, press: null })).toBe(ANSWER);
+  });
+
+  it('is the answer of the press, whichever order the two arrived in', () => {
+    // A press is a person asking. The read that was asked before the press
+    // must not overwrite what the press brought, and a read that arrives
+    // after the press must not erase it either.
+    const press: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
+      degradations: [],
+    };
+    expect(answerToShow({ read: ANSWER, press })).toBe(press);
+    expect(answerToShow({ read: null, press })).toBe(press);
+  });
+
+  it('is the answer of the read when the press brought none', () => {
+    // A run that failed does not hide the state the pull request has: the
+    // page shows the state and says beside it that the run failed.
+    expect(answerToShow({ read: ANSWER, press: null })).toBe(ANSWER);
+    expect(answerToShow({ read: null, press: null })).toBeNull();
   });
 });
 

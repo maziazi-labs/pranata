@@ -45,6 +45,31 @@ export interface PageInput {
   failed: boolean;
 }
 
+/** The answers a page holds. */
+export interface PageAnswers {
+  /** The answer of the read of the server. */
+  read: PanelAnswer | null;
+  /** The answer a press brought, when a person asked for one. */
+  press: PanelAnswer | null;
+}
+
+/**
+ * The answer a page shows.
+ *
+ * A press is a person asking, and its answer is the **newer** one: the read
+ * that was asked before the press must not overwrite what the press brought,
+ * and a read that arrives after a press must not erase the sentence that says
+ * what the press could not tell. A press that brought no answer of its own
+ * leaves the read alone — a run that failed does not hide the state the
+ * pull request has.
+ *
+ * @param answers the answers the page holds
+ * @returns the answer the page shows
+ */
+export function answerToShow(answers: PageAnswers): PanelAnswer | null {
+  return answers.press ?? answers.read;
+}
+
 /**
  * The stage a page is in.
  *

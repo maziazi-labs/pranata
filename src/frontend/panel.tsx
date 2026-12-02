@@ -17,6 +17,11 @@
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
  * the server that knows which pull request the panel was opened for.
+ *
+ * The answer of a read and the answer of a press are kept apart: a press is
+ * a person asking, and the read that was asked before the press must not
+ * overwrite what the press brought — nor may a read that arrives after the
+ * press erase the sentence that says what the press could not tell.
  */
 
 import React from 'react';
@@ -40,14 +45,18 @@ import {
 } from '../modules/check/reasons';
 import { askRun, askStatus } from './ask';
 import { clipboardOf, copyText } from './clipboard';
-import { appearanceOf, noticeOf, stageOf } from './page';
+import { answerToShow, appearanceOf, noticeOf, stageOf } from './page';
 import { readPanelPayload } from './target';
 
 /**
  * The page of the panel.
  */
 const App = () => {
-  const [answer, setAnswer] = React.useState<PanelAnswer | null>(null);
+  // The answer of the read and the answer of a press are two answers, and
+  // they are kept apart: a press is a person asking, and the read that was
+  // asked before it must not overwrite what the press brought.
+  const [read, setRead] = React.useState<PanelAnswer | null>(null);
+  const [press, setPress] = React.useState<PanelAnswer | null>(null);
   const [payload, setPayload] = React.useState<PanelPayload | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
@@ -63,10 +72,10 @@ const App = () => {
         // The page asks either way: the server reads the context of the
         // platform itself, and a page that could not read its own context
         // still has something to ask.
-        const read = await askStatus(target);
+        const answer = await askStatus(target);
         if (!live) return;
-        setAnswer(read);
-        setFailed(read === null);
+        setRead(answer);
+        setFailed(answer === null);
       } catch {
         // Nothing here throws: a page that cannot read its own state says so
         // rather than showing an empty screen.
@@ -84,13 +93,13 @@ const App = () => {
     setRunning(true);
     setNotice(null);
     try {
-      const read = await askRun(payload);
-      if (read === null) {
+      const answer = await askRun(payload);
+      if (answer === null) {
         // The answer was not one the page can read: the run is not known to
         // have happened, and the page says so.
         setNotice(REASON_PANEL_RUN_FAILED);
       } else {
-        setAnswer(read);
+        setPress(answer);
       }
     } catch {
       // The run did not happen. The state the pull request had is still the
@@ -106,6 +115,7 @@ const App = () => {
     setNotice(await copyText(view.failures.join('\n'), clipboardOf()));
   };
 
+  const answer = answerToShow({ read, press });
   const view = answer?.view ?? null;
   const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);

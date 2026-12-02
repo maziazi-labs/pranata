@@ -562,6 +562,19 @@ describe('kvsStore — the scopes that allow a write', () => {
     expect(() => actionScope(undefined)).toThrow(KvsStoreError);
   });
 
+  it('refuses a press scope for a request that is not one', () => {
+    // A press scope is the one a person pressing the button of the panel
+    // gets. A request that is not a request at all, or a request whose
+    // payload is not an object, names no pressed action — and a scope is
+    // never handed out for one.
+    expect(() => pressScope(null)).toThrow(KvsStoreError);
+    expect(() => pressScope('the request')).toThrow(KvsStoreError);
+    expect(() => pressScope({})).toThrow(KvsStoreError);
+    expect(() => pressScope({ payload: 'the payload' })).toThrow(KvsStoreError);
+    expect(() => pressScope({ payload: { panelAction: 42 } })).toThrow(KvsStoreError);
+    expect(pressScope({ payload: { panelAction: 'runCheck' } }).kind).toBe('press');
+  });
+
   it('takes an action scope for a request that names the action', () => {
     expect(actionScope({ payload: { actionId: 'run-check' } }).kind).toBe('action');
     expect(actionScope({ payload: { actionToken: 'token' } }).kind).toBe('action');
