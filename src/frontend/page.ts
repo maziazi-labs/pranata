@@ -168,7 +168,19 @@ export function degradationsToShow(
   answer: PanelAnswer | null,
   failure: string | null,
 ): PanelAnswer['degradations'] {
-  return degradationsOf(answer).filter((degradation) => degradation.reason !== failure);
+  const said = new Set<string>();
+  return degradationsOf(answer).filter((degradation) => {
+    // The sentence the page already says on its own is not said beside it.
+    if (degradation.reason === failure) {
+      return false;
+    }
+    // And a sentence the answer names twice is said once.
+    if (said.has(degradation.reason)) {
+      return false;
+    }
+    said.add(degradation.reason);
+    return true;
+  });
 }
 
 /**

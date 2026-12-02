@@ -78,7 +78,7 @@ describe('the page of the panel', () => {
     expect(source.match(/<Button/g)).toHaveLength(2);
   });
 
-  it('asks the server in one place, and the late read does not erase the notice', () => {
+  it('asks the server in one place for the read and in one for the press', () => {
     // The page asks the server in **one place**, at the mount: a second
     // question added later would be silently ignored in favour of an older
     // press. What this holds is the **source** — one question in the page,
@@ -87,6 +87,10 @@ describe('the page of the panel', () => {
     // platform does that is not measured, and the page writes the read slot
     // again when it does.
     expect(source.match(/askStatus\(/g)).toHaveLength(1);
+    // And the press is asked in one place as well: the page asks the server
+    // twice — once for the read and once for the press — and each of the
+    // two questions is asked from one place only.
+    expect(source.match(/askRun\(/g)).toHaveLength(1);
     // And the load never touches the notice: the sentence that says the
     // press could not tell is the press's own, and a read that arrives
     // after it may not erase it.
@@ -218,7 +222,7 @@ describe('the page of the panel', () => {
     // has nobody to show it to.
     expect(copy.indexOf('if (!alive.current) return;')).toBeGreaterThan(-1);
     expect(copy.indexOf('if (!alive.current) return;')).toBeLessThan(
-      copy.indexOf('setNotice(notice)'),
+      copy.indexOf('setNotice(sentence)'),
     );
   });
 
@@ -423,6 +427,34 @@ describe('the page of the panel', () => {
     expect(failure).toContain('{failure}');
   });
 
+  it('shows the things to fix as findings', () => {
+    // The map of the things to fix names its **finding**, so that it does not
+    // shadow the sentence of a failed press — and it shows the finding, not
+    // another word of the page.
+    expect(source).toMatch(/view\.failures\.map\(\(finding, index\)/);
+    expect(source).toContain('{finding}');
+  });
+
+  it('says the failure of a press beside the view, and not inside it', () => {
+    // The sentence that says the run did not happen is said **beside** the
+    // state the page shows — and beside it even when there is no view to
+    // show, because a press that brought no answer leaves the page with the
+    // stage sentence alone. The box of the failure is therefore outside the
+    // branch of the view: inside it, a failed press with no view would say
+    // nothing at all.
+    const viewBranch = source.slice(
+      source.indexOf('<Lozenge'),
+      source.indexOf('{view.checkedAt !== null'),
+    );
+    const failureBox = source.slice(
+      source.indexOf('{failure !== null &&'),
+      source.indexOf('{notice !== null &&'),
+    );
+
+    expect(viewBranch).not.toContain('{failure !== null &&');
+    expect(failureBox).toContain('{failure}');
+  });
+
   it('shows the notice of the clipboard', () => {
     // The sentence the clipboard says reaches the screen: the notice is
     // written from the copy itself, and a notice that is there is shown.
@@ -432,7 +464,7 @@ describe('the page of the panel', () => {
     );
 
     expect(copy).toContain('copyText(instructionsText(view), clipboardOf())');
-    expect(copy).toContain('setNotice(notice);');
+    expect(copy).toContain('setNotice(sentence);');
     expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
   });
 

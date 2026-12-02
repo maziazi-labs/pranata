@@ -159,6 +159,25 @@ describe('what the run could not tell', () => {
     // A page that holds no failure shows everything the answer names.
     expect(degradationsToShow(answer, null)).toEqual(answer.degradations);
   });
+
+  it('is said once, even when the answer names it twice', () => {
+    // The answer may name the same sentence twice — two degradations with
+    // the same words — and the reader sees it once: one sentence is said
+    // once, whether the page says it on its own or the answer names it.
+    const answer: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding' },
+      degradations: [
+        { status: 'unknown', reason: 'the store could not be read' },
+        { status: 'unknown', reason: 'the store could not be read' },
+        { status: 'unknown', reason: 'the model was not available' },
+      ],
+    };
+
+    expect(degradationsToShow(answer, null)).toEqual([
+      { status: 'unknown', reason: 'the store could not be read' },
+      { status: 'unknown', reason: 'the model was not available' },
+    ]);
+  });
 });
 
 describe('the load of a page', () => {

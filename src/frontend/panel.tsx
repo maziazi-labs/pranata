@@ -132,11 +132,14 @@ const App = () => {
 
   /** Takes the things to fix to the clipboard. */
   const copyInstructions = async (view: PanelView): Promise<void> => {
-    const notice = await copyText(instructionsText(view), clipboardOf());
+    // The sentence the clipboard answered with is a **sentence**, not the
+    // notice of the page: the state that holds it is named `notice`, and a
+    // local of the same name would hide it.
+    const sentence = await copyText(instructionsText(view), clipboardOf());
     // The panel may have been taken off the screen while the copy was in
     // flight: the sentence of the clipboard has nobody to show it to.
     if (!alive.current) return;
-    setNotice(notice);
+    setNotice(sentence);
   };
 
   const answer = answerToShow(slots);
