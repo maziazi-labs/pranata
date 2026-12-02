@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/maziazi-labs/pranata/compare/v1.3.0...v1.4.0) (2026-12-02)
+
+
+### Features
+
+* **rovo:** add three rovo:mcp tools with compact progressive disclosure ([#71](https://github.com/maziazi-labs/pranata/issues/71)) ([e101dc3](https://github.com/maziazi-labs/pranata/commit/e101dc323442529a5aea79bed0aa02b652897961))
+
+
+### Bug Fixes
+
+* **manifest:** shorten two function keys and restore the Decide resolver ([#69](https://github.com/maziazi-labs/pranata/issues/69)) ([50cd0ed](https://github.com/maziazi-labs/pranata/commit/50cd0edfc063a6a0eafd784a2ef61e67cffdb39e))
+
 ## [1.3.0](https://github.com/maziazi-labs/pranata/compare/v1.2.0...v1.3.0) (2026-12-02)
 
 
