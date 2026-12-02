@@ -1,0 +1,474 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { eventScope } from '../../data/kvsStore';
+import type { PrState, WriteScope } from '../../data/kvsStore';
+import { runOverlapRadar } from './overlapRadar';
+import type { MergedPullRequest } from './overlap';
+
+/**
+ * The stand-ins for the platform.
+ *
+ * The store is a map, so the store module itself is under test: the keys it
+ * writes, the way it lists them and the way it refuses a write are the real
+ * ones. The Bitbucket stand-in answers one queued body per call, in the
+ * order the calls come, and a call that was not queued throws — a test that
+ * does not expect a call fails rather than reads an answer it never
+ * arranged.
+ *
+ * The model is not re-implemented: the catalogue reports one cheap model and
+ * the `chat` stand-in fills the overlap tool with whatever the test arranged.
+ */
+const fake = vi.hoisted(() => {
+  const store = new Map<string, unknown>();
+  const counters = { reads: 0, writes: 0 };
+  const apiCalls: {
+    method: string;
+    url: string;
+    init: { method?: string; body?: unknown } | undefined;
+  }[] = [];
+  const apiQueue: { status: number; body: string }[] = [];
+  const chatCalls: { messages: { role: string; content: string }[] }[] = [];
+
+  const kvs = {
+    async get<T>(key: string): Promise<T | undefined> {
+      counters.reads += 1;
+      return store.get(key) as T | undefined;
+    },
+    async set<T>(key: string, value: T): Promise<void> {
+      counters.writes += 1;
+      store.set(key, value);
+    },
+    async delete(key: string): Promise<void> {
+      store.delete(key);
+    },
+    query() {
+      const builder = {
+        prefix: '',
+        where(_property: 'key', clause: { condition: string; values: readonly string[] }) {
+          builder.prefix = clause.values[0] ?? '';
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        cursor() {
+          return builder;
+        },
+        async getMany<T>() {
+          const results = [...store.entries()]
+            .filter(([key]) => key.startsWith(builder.prefix))
+            .map(([key, value]) => ({ key, value: value as T }));
+          return { results };
+        },
+      };
+      return builder;
+    },
+  };
+
+  return {
+    store,
+    counters,
+    apiCalls,
+    apiQueue,
+    chatCalls,
+    kvs,
+    /** The arguments the model fills the overlap tool with. */
+    answer: null as unknown,
+    /** What the model throws, when it throws. */
+    chatError: null as unknown,
+    /** Whether the catalogue of models cannot be read. */
+    listFails: false,
+  };
+});
+
+vi.mock('@forge/kvs', () => ({
+  kvs: fake.kvs,
+  default: fake.kvs,
+  WhereConditions: {
+    beginsWith: (value: string) => ({ condition: 'BEGINS_WITH', values: [value] }),
+  },
+}));
+
+vi.mock('@forge/api', () => {
+  const asRoute = (value: unknown): { value: string } | null => {
+    if (typeof value !== 'object' || value === null) return null;
+    const candidate = value as { value?: unknown };
+    return typeof candidate.value === 'string' ? { value: candidate.value } : null;
+  };
+
+  const buildRoute = (
+    template: TemplateStringsArray,
+    ...parameters: unknown[]
+  ): { value: string } => {
+    let mode: 'path' | 'query' = 'path';
+    let result = '';
+    for (let index = 0; index < template.length; index += 1) {
+      const fragment = template[index] ?? '';
+      if (fragment.includes('?') || fragment.includes('#')) mode = 'query';
+      result += fragment;
+      if (index >= parameters.length) break;
+
+      const parameter = parameters[index];
+      if (parameter instanceof URLSearchParams) {
+        result += parameter.toString();
+        continue;
+      }
+      const route = asRoute(parameter);
+      if (mode === 'query') {
+        result += encodeURIComponent(route === null ? String(parameter) : route.value);
+        continue;
+      }
+      if (route !== null) {
+        result += route.value;
+        continue;
+      }
+      const text = String(parameter);
+      if (/[/?#\\]/.test(text) || text.includes('..')) {
+        throw new Error('Disallowing path manipulation attempt.');
+      }
+      result += text;
+    }
+    return { value: result };
+  };
+
+  const respond = async (
+    method: string,
+    url: string,
+    init?: { method?: string; body?: unknown },
+  ) => {
+    fake.apiCalls.push({ method, url, init });
+    const next = fake.apiQueue.shift();
+    if (next === undefined) {
+      throw new Error(`unexpected ${method} call: ${url}`);
+    }
+    return {
+      ok: next.status >= 200 && next.status < 300,
+      status: next.status,
+      text: async () => next.body,
+      headers: { get: () => null },
+    };
+  };
+
+  return {
+    default: {
+      asApp: () => ({
+        requestBitbucket: (
+          path: { value: string } | string,
+          init?: { method?: string; body?: unknown },
+        ) => respond('bitbucket', typeof path === 'string' ? path : path.value, init),
+        requestJira: (path: { value: string } | string) =>
+          respond('jira', typeof path === 'string' ? path : path.value),
+        requestConfluence: (path: { value: string } | string) =>
+          respond('confluence', typeof path === 'string' ? path : path.value),
+      }),
+    },
+    route: buildRoute,
+  };
+});
+
+vi.mock('@forge/llm', () => ({
+  chat: async (request: { messages: { role: string; content: string }[] }) => {
+    fake.chatCalls.push(request);
+    if (fake.chatError !== null) {
+      throw fake.chatError;
+    }
+    return {
+      choices: [
+        {
+          finish_reason: 'tool_calls',
+          message: {
+            tool_calls: [
+              {
+                type: 'function',
+                function: {
+                  name: 'submit_overlap_summary',
+                  arguments: JSON.stringify(fake.answer),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+  },
+  list: async () => {
+    if (fake.listFails) {
+      throw {
+        status: 503,
+        code: 'CATALOGUE_UNREADABLE',
+        message: 'the catalogue could not be read',
+      };
+    }
+    return {
+      models: [
+        {
+          model: 'cheap-model-1',
+          status: 'active',
+          class: 'haiku',
+          pricing: { inputCreditsPerMillionTokens: 1, outputCreditsPerMillionTokens: 2 },
+        },
+      ],
+    };
+  },
+}));
+
+const REPO = 'repo-uuid-1';
+
+/** The pull request that landed. */
+const merged: MergedPullRequest = {
+  repoUuid: REPO,
+  prId: 7,
+  files: ['src/gate.ts'],
+};
+
+const NOW = Date.parse('2026-12-03T10:00:00.000Z');
+
+/**
+ * The scope a run from a pull request event is made under.
+ *
+ * The store only accepts a scope it handed out itself, so the test takes one
+ * the same way an event handler does.
+ */
+function scope(): WriteScope {
+  return eventScope({
+    eventType: 'avi:bitbucket:created:pullrequest',
+    repository: { uuid: `{${REPO}}` },
+    pullrequest: { id: 7 },
+  });
+}
+
+/** The state a pull request that was checked holds. */
+function state(): PrState {
+  return {
+    status: 'NEEDS_FIX',
+    commitSha: 'abc123',
+    decidedAt: '2026-12-01T12:00:00.000Z',
+    failures: [],
+  };
+}
+
+/**
+ * Puts an open pull request in the store, with its files and its state.
+ *
+ * @param prId the pull request's number
+ * @param files the files it changed
+ * @param stored the state under its key, when it has one
+ */
+function seedOpenPr(prId: number, files: string[], stored: unknown = state()): void {
+  fake.store.set(`openpr:${REPO}:${prId}`, {
+    repoUuid: REPO,
+    prId,
+    updatedAt: '2026-12-02T10:00:00.000Z',
+  });
+  fake.store.set(`pr:${REPO}:${prId}:files`, files);
+  fake.store.set(`pr:${REPO}:${prId}:state`, stored);
+}
+
+/**
+ * The answer the model fills the overlap tool with.
+ *
+ * @param overlaps the overlaps the model speaks about
+ * @param summary the one sentence on the overlap
+ * @returns the arguments of the tool call
+ */
+function answerOf(
+  overlaps: { otherPrId: number; sharedFiles: string[]; advice: string }[],
+  summary: string,
+): unknown {
+  return { overlaps, summary };
+}
+
+/**
+ * The text of the comment that was posted on a pull request.
+ *
+ * @param prId the pull request's number
+ * @returns the text, when a comment was posted on it
+ */
+function commentOn(prId: number): string | null {
+  const call = fake.apiCalls.find((entry) => entry.url.endsWith(`/pullrequests/${prId}/comments`));
+  if (call === undefined) return null;
+  const body = call.init?.body;
+  if (typeof body !== 'string') return null;
+  const parsed = JSON.parse(body) as { content: { raw: string } };
+  return parsed.content.raw;
+}
+
+beforeEach(() => {
+  fake.store.clear();
+  fake.counters.reads = 0;
+  fake.counters.writes = 0;
+  fake.apiCalls.length = 0;
+  fake.apiQueue.length = 0;
+  fake.chatCalls.length = 0;
+  fake.answer = null;
+  fake.chatError = null;
+  fake.listFails = false;
+});
+
+describe('the overlap rebase radar', () => {
+  it('does nothing at all when nothing collided', async () => {
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.collisions).toEqual([]);
+    expect(result.transitioned).toBe(0);
+    expect(result.notified).toBe(0);
+    expect(result.summaryKnown).toBe(false);
+    expect(result.advice).toEqual([]);
+    // No credit is spent, nobody is told and nothing is written.
+    expect(fake.chatCalls).toHaveLength(0);
+    expect(fake.apiCalls).toHaveLength(0);
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('moves the state of the colliding pull request to behind main', async () => {
+    seedOpenPr(9, ['src/gate.ts', 'src/core/types.ts']);
+    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.transitioned).toBe(1);
+    const stored = fake.store.get(`pr:${REPO}:9:state`) as PrState;
+    expect(stored.status).toBe('OUTDATED_WITH_MAIN');
+  });
+
+  it('names the shared files and says that the overlap is not blocking', async () => {
+    seedOpenPr(9, ['src/gate.ts', 'src/core/types.ts']);
+    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    await runOverlapRadar(merged, scope(), NOW);
+
+    const comment = commentOn(9);
+    expect(comment).not.toBeNull();
+    if (comment === null) return;
+    const lines = comment.split('\n');
+    expect(lines[0]).toBe('**`main` moved under this pull request.**');
+    expect(comment).toContain('src/gate.ts');
+    expect(comment).toContain('rebase before you continue');
+    expect(comment).toContain('Not blocking.');
+    // A short comment: the author reads it on a screen.
+    expect(lines.length).toBeLessThan(5);
+  });
+
+  it('asks the model once for every collision and puts its sentence in the comments', async () => {
+    seedOpenPr(9, ['src/gate.ts']);
+    seedOpenPr(10, ['src/gate.ts', 'src/core/types.ts']);
+    fake.apiQueue.push({ status: 201, body: '{}' }, { status: 201, body: '{}' });
+    fake.answer = answerOf(
+      [
+        { otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Take the change from main first.' },
+        { otherPrId: 10, sharedFiles: ['src/gate.ts'], advice: 'Rebase and check the tests.' },
+      ],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    // One call, one credit, however many pull requests collided.
+    expect(fake.chatCalls).toHaveLength(1);
+    const prompt = fake.chatCalls[0]?.messages[1]?.content ?? '';
+    expect(prompt).toContain('#9');
+    expect(prompt).toContain('#10');
+    expect(commentOn(9)).toContain('Take the change from main first.');
+    expect(commentOn(10)).toContain('Rebase and check the tests.');
+    expect(result.notified).toBe(2);
+    expect(result.advice).toEqual([
+      { prId: 9, files: ['src/gate.ts'], advice: 'Take the change from main first.' },
+      { prId: 10, files: ['src/gate.ts'], advice: 'Rebase and check the tests.' },
+    ]);
+  });
+
+  it('says that the model could not answer when the model could not be reached', async () => {
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.chatError = { status: 500, code: 'SERVER', message: 'the model is not reachable' };
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.summaryKnown).toBe(false);
+    expect(result.summary).toBeNull();
+    expect(result.advice).toEqual([]);
+    // The author is still told, only without an advice sentence.
+    expect(result.notified).toBe(1);
+    expect(commentOn(9)).not.toContain('Rebase');
+    expect(result.reason).toContain('no advice was given');
+  });
+
+  it('refuses an answer that names a file the two pull requests do not share', async () => {
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/other.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    // The whole answer is refused: a half-grounded answer is read as if it
+    // were grounded.
+    expect(result.summaryKnown).toBe(false);
+    expect(result.summary).toBeNull();
+    expect(result.advice).toEqual([]);
+    expect(commentOn(9)).not.toContain('Rebase before you continue.');
+    expect(result.reason).toContain('named something that is not shared');
+  });
+
+  it('says that the state of a pull request could not be moved', async () => {
+    // The state is there, but it is not the shape the store writes.
+    seedOpenPr(9, ['src/gate.ts'], 'not a state');
+    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.transitioned).toBe(0);
+    expect(result.reason).toContain('could not be moved');
+    // The author is told all the same: the overlap is a fact about the two
+    // pull requests, whatever the state says.
+    expect(result.notified).toBe(1);
+  });
+
+  it('says that a comment could not be posted, without falling over', async () => {
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 500, body: JSON.stringify({ error: 'server' }) });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.notified).toBe(0);
+    expect(result.reason).toContain('could not be posted');
+    // The state move is not undone by a comment that did not go out.
+    expect(result.transitioned).toBe(1);
+  });
+
+  it('moves the state and posts the comment of one collision', async () => {
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.transitioned).toBe(1);
+    expect(result.notified).toBe(1);
+    const stored = fake.store.get(`pr:${REPO}:9:state`) as PrState;
+    expect(stored.status).toBe('OUTDATED_WITH_MAIN');
+    expect(fake.apiCalls[0]?.url).toBe(`/2.0/repositories/${REPO}/pullrequests/9/comments`);
+    expect(commentOn(9)).toContain('**`main` moved under this pull request.**');
+  });
+});

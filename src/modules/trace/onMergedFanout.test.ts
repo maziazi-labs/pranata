@@ -93,8 +93,8 @@ vi.mock('../../data/kvsStore', async () => {
   };
 });
 
-vi.mock('../watch/overlap', () => ({
-  findOverlaps: async (merged: unknown) => {
+vi.mock('../watch/overlapRadar', () => ({
+  runOverlapRadar: async (merged: unknown) => {
     radar.calls.push(merged);
     if (radar.error !== null) throw radar.error;
     return radar.result;
@@ -172,7 +172,16 @@ beforeEach(() => {
 
   radar.calls = [];
   radar.error = null;
-  radar.result = { collisions: [], complete: true, reason: null };
+  radar.result = {
+    collisions: [],
+    complete: true,
+    reason: null,
+    transitioned: 0,
+    notified: 0,
+    summary: null,
+    summaryKnown: true,
+    advice: [],
+  };
 
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
@@ -241,6 +250,11 @@ describe('the fan-out of the merge event', () => {
       ],
       complete: true,
       reason: null,
+      transitioned: 1,
+      notified: 1,
+      summary: null,
+      summaryKnown: true,
+      advice: [],
     };
 
     await onMergedFanout(event());

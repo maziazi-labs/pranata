@@ -58,6 +58,12 @@ modules:
     # nobody checked is checked the way the panel's button checks it.
     - key: pranata-rovo-agent
       handler: rovo/agent.handler
+    # The hourly sweep of the Watch module. It looks at the index of the open
+    # pull requests — never at a scan of the keys — and reminds a pull request
+    # that has been quiet for hours. It writes one key, the reminder of that
+    # pull request, and it may write nothing else.
+    - key: pranata-watch-sweep
+      handler: modules/watch/sweepStale.onScheduledSweep
     # The three handlers of the MCP server. They are readers of what the app
     # already decided: they never write, never run a model and never spend a
     # credit, and every one of them answers with the same verdict the panel
@@ -183,6 +189,14 @@ modules:
       function: pranata-trace-declined
       events:
         - avi:bitbucket:rejected:pullrequest
+
+  # The watchdog of the Watch module. The platform calls it every hour, and
+  # the sweep it runs looks at the index of the open pull requests and reminds
+  # the ones that have been quiet for hours — at most once per pull request.
+  scheduledTrigger:
+    - key: pranata-stale-sweep
+      function: pranata-watch-sweep
+      interval: hour
 
   # The panel of the Check module: the surface a developer reads about a
   # pull request. It reads the state the check wrote and it never writes it —
