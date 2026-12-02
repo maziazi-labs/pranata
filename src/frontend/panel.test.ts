@@ -123,12 +123,32 @@ describe('the page of the panel', () => {
       source.indexOf('const copyInstructions'),
     );
 
-    expect(press).toContain('setNotice(REASON_PANEL_RUN_FAILED)');
+    expect(press).toContain('setFailure(REASON_PANEL_RUN_FAILED)');
     // The answer of a press is written in one place only — the branch that
     // brought one — so a press that brought nothing leaves the last answer
     // alone.
     expect(press.match(/setPress\(/g)).toHaveLength(1);
     expect(press).not.toContain('setPress(null)');
+  });
+
+  it('keeps the two sentences apart', () => {
+    // The sentence that says the run could not be answered and the sentence
+    // that says the clipboard took the instructions are two sentences: one
+    // slot for both would let a copy erase the failure of a press, and the
+    // failure is the one a person has to know.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+    const copy = source.slice(
+      source.indexOf('const copyInstructions'),
+      source.indexOf('const answer = answerToShow'),
+    );
+
+    expect(copy).not.toContain('setFailure');
+    expect(press).not.toContain('setNotice');
+    expect(source).toContain('{failure !== null && <Text>{failure}</Text>}');
+    expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
   });
 
   it('shows the notice of the clipboard', () => {

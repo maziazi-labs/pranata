@@ -38,7 +38,11 @@ import {
 } from '../../core/panelContext';
 import type { PanelPayload } from '../../core/panelContext';
 import { failedRunAnswer, panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow } from './panel';
-import { PANEL_BADGE_UNKNOWN, REASON_PANEL_NO_TARGET } from './reasons';
+import {
+  PANEL_BADGE_UNKNOWN,
+  REASON_MERGE_STATE_UNREADABLE,
+  REASON_PANEL_NO_TARGET,
+} from './reasons';
 
 const resolver = new Resolver();
 
@@ -54,7 +58,15 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, c
   if (target === null) {
     return noTargetAnswer();
   }
-  return readPanelAnswer(target);
+  try {
+    return await readPanelAnswer(target);
+  } catch (error) {
+    // The read fell over in a way nobody planned for. Nothing is written —
+    // the read never writes — and the panel says that the app could not read
+    // what it remembers about this pull request.
+    console.warn(`pranata: the check panel could not read the state: ${messageOf(error)}`);
+    return unreadableStateAnswer();
+  }
 });
 
 /**
@@ -108,6 +120,25 @@ function noTargetAnswer(): PanelAnswer {
       outcome: 'unknown',
       badge: PANEL_BADGE_UNKNOWN,
       headline: REASON_PANEL_NO_TARGET,
+      failures: [],
+      checkedAt: null,
+      status: null,
+    },
+    degradations: [],
+  };
+}
+
+/**
+ * What the panel shows when the state could not be read.
+ *
+ * @returns the answer of a panel that could not read what it remembers
+ */
+function unreadableStateAnswer(): PanelAnswer {
+  return {
+    view: {
+      outcome: 'unknown',
+      badge: PANEL_BADGE_UNKNOWN,
+      headline: REASON_MERGE_STATE_UNREADABLE,
       failures: [],
       checkedAt: null,
       status: null,

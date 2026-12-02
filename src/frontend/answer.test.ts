@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { verdictDegradations } from '../core/checkVerdict';
+import { DEGRADED_STATUSES } from '../core/types';
 import { answerOf } from './answer';
 
 /**
@@ -145,5 +146,19 @@ describe('the answer of the server', () => {
     });
     expect(degradations.length).toBe(1);
     expect(answerOf({ ...ANSWER, degradations })).not.toBeNull();
+  });
+
+  it('takes every status the core knows', () => {
+    // The guard of the page is the **core's own** closed set, and the list is
+    // read from the core — not written down here: a status that was added to
+    // the core is accepted, and a status that is not in it is refused.
+    for (const status of DEGRADED_STATUSES) {
+      expect(
+        answerOf({ ...ANSWER, degradations: [{ status, reason: 'the run could not tell' }] }),
+      ).not.toBeNull();
+    }
+    expect(
+      answerOf({ ...ANSWER, degradations: [{ status: 'broken', reason: 'no reason' }] }),
+    ).toBeNull();
   });
 });

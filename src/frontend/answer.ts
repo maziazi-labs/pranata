@@ -11,8 +11,8 @@
  */
 
 import type { PanelAnswer, PanelView } from '../core/checkPanel';
-import type { CheckOutcome, Degradation, PullRequestStatus } from '../core/types';
-import { CHECK_OUTCOMES, PULL_REQUEST_STATUSES } from '../core/types';
+import type { CheckOutcome, Degradation, DegradedStatus, PullRequestStatus } from '../core/types';
+import { CHECK_OUTCOMES, DEGRADED_STATUSES, PULL_REQUEST_STATUSES } from '../core/types';
 
 /**
  * The answer of the server, when there is one the page can show.
@@ -148,6 +148,23 @@ function isStatus(value: unknown): value is PullRequestStatus {
 }
 
 /**
+ * Whether a value is a status of a degraded check.
+ *
+ * The list is the **core's own**: it is the same list the check writes its
+ * degradations from, so a status that was added to the core is accepted here
+ * as well — a page that refused it would turn every panel and every card
+ * into "the app could not answer" the day the core grew.
+ *
+ * @param value the value to look at
+ * @returns whether the core knows it
+ */
+function isDegradedStatus(value: unknown): value is DegradedStatus {
+  return (
+    typeof value === 'string' && (DEGRADED_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+/**
  * Whether a value is a list of sentences.
  *
  * @param value the value to look at
@@ -180,7 +197,7 @@ function readDegradations(value: unknown): Degradation[] | null {
     if (!isRecord(entry)) {
       return null;
     }
-    if (entry.status !== 'unknown' && entry.status !== 'skipped') {
+    if (!isDegradedStatus(entry.status)) {
       return null;
     }
     if (typeof entry.reason !== 'string') {

@@ -65,6 +65,7 @@ const panelModule = vi.hoisted(() => ({
   reads: [] as unknown[],
   runs: [] as unknown[],
   failRun: false,
+  failRead: false,
 }));
 
 vi.mock('./panel', async (importOriginal) => {
@@ -73,6 +74,9 @@ vi.mock('./panel', async (importOriginal) => {
     ...actual,
     readPanelAnswer: async (target: unknown) => {
       panelModule.reads.push(target);
+      if (panelModule.failRead) {
+        throw new Error('the store fell over in a way nobody planned for');
+      }
       return {
         view: {
           outcome: 'pass' as const,
@@ -157,6 +161,7 @@ beforeEach(() => {
   panelModule.reads.length = 0;
   panelModule.runs.length = 0;
   panelModule.failRun = false;
+  panelModule.failRead = false;
 });
 
 describe('reading the state of a pull request', () => {
@@ -192,6 +197,20 @@ describe('reading the state of a pull request', () => {
     expect(answer.view.outcome).toBe('unknown');
     expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
     expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
+  });
+
+  it('does not fall over when the read does', async () => {
+    // The resolver's own doc says that neither definition throws, and a read
+    // that falls over in a way nobody planned for is one of them: the panel
+    // says that the app could not read what it remembers about this pull
+    // request, and nothing is written.
+    panelModule.failRead = true;
+
+    const answer = await answerOf('getCheckStatus', {}, context());
+
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.degradations).toEqual([]);
   });
 });
 
@@ -282,6 +301,10 @@ describe('running the check from the panel', () => {
 
     expect(panelModule.runs).toHaveLength(0);
     expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
+    // And there is no degradation beside it: there is no pull request to
+    // read a state from, so there is no state to show beside a failure —
+    // the sentence of the panel is the whole answer.
+    expect(answer.degradations).toEqual([]);
   });
 
   it('refuses an unknown function', async () => {

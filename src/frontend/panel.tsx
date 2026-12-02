@@ -61,6 +61,11 @@ const App = () => {
   const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
+  // The two sentences the page has are kept apart: the sentence that says
+  // the run could not be answered and the sentence that says the clipboard
+  // took the instructions. One slot for both would let a copy erase the
+  // failure of a press — and the failure is the one a person has to know.
+  const [failure, setFailure] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     let live = true;
@@ -91,20 +96,22 @@ const App = () => {
   /** Asks the server to run the check again. */
   const runCheck = async (): Promise<void> => {
     setRunning(true);
-    setNotice(null);
+    // The sentence of the last failure is the press's own: a new press
+    // replaces it, and the sentence of the clipboard is the clipboard's.
+    setFailure(null);
     try {
       const answer = await askRun(payload);
       if (answer === null) {
         // The answer was not one the page can read: the run is not known to
         // have happened, and the page says so.
-        setNotice(REASON_PANEL_RUN_FAILED);
+        setFailure(REASON_PANEL_RUN_FAILED);
       } else {
         setPress(answer);
       }
     } catch {
       // The run did not happen. The state the pull request had is still the
       // state it has, and the panel says that the run failed.
-      setNotice(REASON_PANEL_RUN_FAILED);
+      setFailure(REASON_PANEL_RUN_FAILED);
     } finally {
       setRunning(false);
     }
@@ -174,6 +181,8 @@ const App = () => {
           <Text>{REASON_PANEL_RUNNING}</Text>
         </Inline>
       )}
+
+      {failure !== null && <Text>{failure}</Text>}
 
       {notice !== null && <Text>{notice}</Text>}
     </Stack>

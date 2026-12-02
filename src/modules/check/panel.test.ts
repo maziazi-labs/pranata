@@ -1,8 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { failedRunAnswer, panelTargetOf, pressScopeOf, readPanelAnswer, runCheckNow, toPanelView } from './panel';
-import { PANEL_BADGE_CLEARED, PANEL_BADGE_HOLDING, PANEL_BADGE_NOT_CHECKED, PANEL_BADGE_UNKNOWN } from './reasons';
-import { REASON_PANEL_RUN_FAILED } from './reasons';
+import {
+  PANEL_BADGE_BEHIND_MAIN,
+  PANEL_BADGE_CLEARED,
+  PANEL_BADGE_HOLDING,
+  PANEL_BADGE_MERGED,
+  PANEL_BADGE_NOT_CHECKED,
+  PANEL_BADGE_SENT_BACK,
+  PANEL_BADGE_UNKNOWN,
+  REASON_MERGE_ALREADY_MERGED,
+  REASON_MERGE_BEHIND_MAIN,
+  REASON_MERGE_SENT_BACK,
+  REASON_PANEL_RUN_FAILED,
+} from './reasons';
 import { prStateKey } from '../../data/kvsStore';
 import type { PanelStateRead } from '../../core/checkPanel';
 import type * as KvsStore from '../../data/kvsStore';
@@ -239,6 +250,49 @@ describe('the view of a decision', () => {
 
   it('names no commit when there was no state to name', () => {
     expect(toPanelView({ kind: 'missing' }).checkedAt).toBeNull();
+  });
+
+  it('names the state the lead decided, and the state the platform decided', () => {
+    // The states that are not the check's own verdict have a badge and a
+    // sentence of their own: a pull request the lead sent back, one that is
+    // behind `main` and one that was merged. A wrong badge or a wrong
+    // sentence there would ship green — the check's own verdict is the only
+    // one the tests of the core reach.
+    const sentBack = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'RETURNED_FOR_FIX',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+    expect(sentBack.badge).toBe(PANEL_BADGE_SENT_BACK);
+    expect(sentBack.headline).toBe(REASON_MERGE_SENT_BACK);
+
+    const behindMain = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'OUTDATED_WITH_MAIN',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+    expect(behindMain.badge).toBe(PANEL_BADGE_BEHIND_MAIN);
+    expect(behindMain.headline).toBe(REASON_MERGE_BEHIND_MAIN);
+
+    const merged = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'MERGED',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+    expect(merged.badge).toBe(PANEL_BADGE_MERGED);
+    expect(merged.headline).toBe(REASON_MERGE_ALREADY_MERGED);
   });
 });
 
