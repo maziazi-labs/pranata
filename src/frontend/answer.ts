@@ -11,7 +11,7 @@
  */
 
 import type { PanelAnswer, PanelView } from '../core/checkPanel';
-import { isCheckOutcome, isDegradation, isPullRequestStatus } from '../core/guards';
+import { isCheckOutcome, isDegradation, isPullRequestStatus, isSentence } from '../core/guards';
 import type { Degradation, PullRequestStatus } from '../core/types';
 
 /**
@@ -59,6 +59,11 @@ export function answerOf(response: unknown): PanelAnswer | null {
  * value belongs to one of them rather than spelling the rule out here — a
  * page that were laxer than the core would show what the core refuses.
  *
+ * The badge, the headline and every thing to fix are **sentences**, and the
+ * core's own `isSentence` says what a sentence is: a text that is empty or
+ * only spaces is refused like any other wrong field, because an empty box
+ * on the screen is the failure this project cares about most.
+ *
  * @param value the value to look at
  * @returns the view, or `null` when it is not one the page can show
  */
@@ -69,13 +74,13 @@ function readView(value: unknown): PanelView | null {
   if (!isCheckOutcome(value.outcome)) {
     return null;
   }
-  if (typeof value.badge !== 'string') {
+  if (!isSentence(value.badge)) {
     return null;
   }
-  if (typeof value.headline !== 'string') {
+  if (!isSentence(value.headline)) {
     return null;
   }
-  if (!isStringArray(value.failures)) {
+  if (!isSentenceList(value.failures)) {
     return null;
   }
   const checkedAt = readNothingOrText(value.checkedAt);
@@ -133,11 +138,15 @@ function readNothingOrStatus(value: unknown): PullRequestStatus | null | undefin
 /**
  * Whether a value is a list of sentences.
  *
+ * Every entry of it has to be a **sentence**: an entry that is empty or only
+ * spaces would render as an empty line, and the list of things to fix is
+ * what a person acts on.
+ *
  * @param value the value to look at
  * @returns whether every entry of it is a sentence
  */
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+function isSentenceList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => isSentence(entry));
 }
 
 /**

@@ -85,6 +85,7 @@ export {
   isHeuristicResult,
   isPrRef,
   isPullRequestStatus,
+  isSentence,
   toChangedFileStatus,
 } from './guards';
 export {

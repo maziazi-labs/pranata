@@ -11,6 +11,10 @@
  * it asks the server the same question the panel asks. It asks even when it
  * could not read its own context: the server reads the context of the
  * platform itself, and the words of the page are a fallback for it.
+ *
+ * The colour of the badge follows the outcome of the **answer the card
+ * holds**: the card never spells a word of the core's vocabulary of its own,
+ * and it never colours a badge it has no answer for.
  */
 
 import React from 'react';
@@ -61,7 +65,7 @@ const App = () => {
 
   return (
     <Stack space="space.100">
-      {content === null ? (
+      {content === null || answer === null ? (
         stage === 'waiting' ? (
           <Spinner size="small" />
         ) : (
@@ -69,9 +73,7 @@ const App = () => {
         )
       ) : (
         <>
-          <Lozenge appearance={appearanceOf(answer?.view.outcome ?? 'unknown')}>
-            {content.badge}
-          </Lozenge>
+          <Lozenge appearance={appearanceOf(answer.view.outcome)}>{content.badge}</Lozenge>
           <Text>{content.headline}</Text>
         </>
       )}

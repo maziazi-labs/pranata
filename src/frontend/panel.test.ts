@@ -145,6 +145,23 @@ describe('the page of the panel', () => {
     expect(source).toContain('const isIdle = !running');
   });
 
+  it('says that it could not read when the bridge throws', () => {
+    // The bridge can throw while the page is asking, and the page says so
+    // rather than showing an empty screen: the failure is caught and the
+    // page is told that the answer did not come. The card's own catch is
+    // held the same way.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+
+    expect(load).toContain('catch {');
+    expect(load).toContain('setFailed(true)');
+    // The catch is not the same as the normal path: the failure is told to
+    // the page in the catch and not where the answer is written.
+    expect(load).toContain('if (live) setFailed(true)');
+  });
+
   it('takes the things to fix to the clipboard', () => {
     expect(source).toMatch(/await copyText\(/);
     expect(source).toContain('view.failures.join');

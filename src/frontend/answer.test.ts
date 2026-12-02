@@ -59,6 +59,24 @@ describe('the answer of the server', () => {
     expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, failures: 'one thing' } })).toBeNull();
     expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, failures: [1, 2] } })).toBeNull();
     expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, failures: undefined } })).toBeNull();
+    // And an entry that is **blank** is not a sentence: it would render as
+    // an empty line, and an empty box on the screen is the failure this
+    // project cares about most.
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, failures: [''] } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, failures: ['   '] } })).toBeNull();
+  });
+
+  it('is nothing when the badge or the headline says nothing', () => {
+    // The two sentences of the panel are the whole value of the surface: a
+    // badge or a headline that is empty or only spaces is an empty box, and
+    // it is refused like any other wrong field.
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, badge: '' } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, badge: '   ' } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, headline: '' } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, headline: '   ' } })).toBeNull();
+    // And a badge or a headline that is not a text at all is refused as well.
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, badge: 42 } })).toBeNull();
+    expect(answerOf({ ...ANSWER, view: { ...ANSWER.view, headline: null } })).toBeNull();
   });
 
   it('is nothing when the outcome is not one the core knows', () => {

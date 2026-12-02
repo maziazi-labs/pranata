@@ -147,6 +147,19 @@ export function isPullRequestStatus(value: unknown): value is PullRequestStatus 
 }
 
 /**
+ * Whether the value is a sentence a person reads.
+ *
+ * A sentence has to **say** something: a text that is empty or only spaces
+ * is an empty box on the screen, and the failure this project cares about
+ * most is a box that reached the screen with nothing in it. The page that
+ * shows a badge, a headline or a thing to fix asks here, so that the panel
+ * and the card cannot disagree about what a sentence is.
+ */
+export function isSentence(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
  * Whether the value is a degradation.
  *
  * The reason has to be there: a degradation without a sentence to show is

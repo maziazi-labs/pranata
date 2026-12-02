@@ -62,6 +62,24 @@ describe('the check panel', () => {
     expect(decision.fixCount).toBe(1);
   });
 
+  it('trims the spaces around a finding', () => {
+    // A finding that is padded with spaces is a sentence with spaces around
+    // it: it is trimmed before it is shown, and it is still counted —
+    // trimming it is not the same as dropping it.
+    const decision = decidePanel({
+      kind: 'found',
+      state: {
+        status: 'NEEDS_FIX',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-02T10:00:00.000Z',
+        failures: [' No test file changed. '],
+      },
+    });
+
+    expect(decision.failures).toEqual(['No test file changed.']);
+    expect(decision.fixCount).toBe(1);
+  });
+
   it('holds a pull request whose findings are all blank, and names nothing to fix', () => {
     // Every finding is blank: there is nothing a person could act on, and
     // the hold stands — it says so, and it counts nothing.

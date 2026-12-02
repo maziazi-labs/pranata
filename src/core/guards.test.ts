@@ -11,6 +11,7 @@ import {
   isHeuristicResult,
   isPrRef,
   isPullRequestStatus,
+  isSentence,
   toChangedFileStatus,
 } from './guards';
 import { PULL_REQUEST_STATUSES } from './types';
@@ -120,6 +121,24 @@ describe('isCheckOutcome', () => {
     expect(isCheckOutcome('clean')).toBe(false);
     expect(isCheckOutcome('')).toBe(false);
     expect(isCheckOutcome(undefined)).toBe(false);
+  });
+});
+
+describe('isSentence', () => {
+  it('accepts a sentence a person reads', () => {
+    expect(isSentence('Holding')).toBe(true);
+    expect(isSentence('No test file changed.')).toBe(true);
+  });
+
+  it('refuses a text that says nothing', () => {
+    // A sentence that is empty or only spaces is an empty box on the
+    // screen, and the failure this project cares about most is a box that
+    // reached the screen with nothing in it.
+    expect(isSentence('')).toBe(false);
+    expect(isSentence('   ')).toBe(false);
+    expect(isSentence(undefined)).toBe(false);
+    expect(isSentence(null)).toBe(false);
+    expect(isSentence(42)).toBe(false);
   });
 });
 

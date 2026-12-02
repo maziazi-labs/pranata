@@ -130,6 +130,18 @@ describe('the page of the card', () => {
     expect(ask).toBeGreaterThan(guard);
   });
 
+  it('never spells a word of the core’s vocabulary of its own', () => {
+    // The colour of the badge follows the outcome of the **answer the card
+    // holds**: the card names no outcome of the core itself, and it never
+    // colours a badge it has no answer for.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+
+    expect(source).not.toContain("'unknown'");
+    expect(source).not.toContain('??');
+    expect(source).toContain('appearanceOf(answer.view.outcome)');
+    expect(source).toContain('content === null || answer === null');
+  });
+
   it('holds no button and lists nothing', () => {
     // The card is read in a list of pull requests: it has no button of its
     // own, and it does not list the things to fix.
