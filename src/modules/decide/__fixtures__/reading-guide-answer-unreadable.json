@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "src/core/mergeGate.ts",
+      "lookFor": "the branch that reads a status other than NEEDS_FIX",
+      "question": ""
+    }
+  ],
+  "summary": "Start at the gate: it is the one that decides what a merge waits for."
+}
