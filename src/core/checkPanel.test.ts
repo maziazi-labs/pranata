@@ -80,6 +80,24 @@ describe('the check panel', () => {
     expect(decision.fixCount).toBe(0);
   });
 
+  it('shows nothing to fix when the state cleared the pull request', () => {
+    // A cleared state holds no findings to show, and the ones it may carry
+    // are dropped: a pull request that was cleared has nothing to fix.
+    const decision = decidePanel({
+      kind: 'found',
+      state: {
+        status: 'READY_FOR_LEAD',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-02T10:00:00.000Z',
+        failures: ['Something that is not to fix.'],
+      },
+    });
+
+    expect(decision.outcome).toBe('pass');
+    expect(decision.failures).toEqual([]);
+    expect(decision.fixCount).toBe(0);
+  });
+
   it('says the check found nothing to fix when the state cleared the pull request', () => {
     const decision = decidePanel({
       kind: 'found',

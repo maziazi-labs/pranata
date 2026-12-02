@@ -381,6 +381,18 @@ describe('the press of the panel', () => {
     expect(gate.message).toContain('Blocked by Pranata');
   });
 
+  it('writes the changed paths, so that the Watch module learns them', async () => {
+    // The press runs the whole pipeline, and the pipeline writes down what
+    // the pull request changed: the Watch module reads that list, and a
+    // pull request that was checked by a press is watched like any other.
+    await pressTheCheck();
+
+    expect(store.entries.get('pr:repo-uuid:2:files')).toEqual([
+      'src/export/report.ts',
+      'src/export/report.test.ts',
+    ]);
+  });
+
   it('tells the press that the run is held while another run holds the claim', async () => {
     // Another run is asking the model right now: its claim is warm, and the
     // press does not take that claim away. The press is told that the run is

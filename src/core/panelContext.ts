@@ -116,7 +116,15 @@ export function readPanelAction(payload: unknown): string | null {
  *
  * The context carries the pull request and the repository under
  * `extension`, and the same two under their own names on some surfaces.
- * Both are read, and the first one that names a pull request wins.
+ *
+ * The two halves are read **independently**: the number comes from the
+ * first spelling that names one, and the repository from the first spelling
+ * that names one. They are not taken from one spelling together, because a
+ * context that names the pull request under `extension` and the repository
+ * only under its own name would then name no pull request at all — and a
+ * panel that could have named it would not. The pairing is the context's
+ * own: the platform delivers one context, and the two halves in it belong
+ * to the same pull request.
  *
  * @param context the context the platform delivered
  * @returns the pull request, or `null` when the context names none

@@ -44,6 +44,10 @@ describe('the answer of the server', () => {
     expect(answerOf(undefined)).toBeNull();
     expect(answerOf('the answer')).toBeNull();
     expect(answerOf({ body: 'the answer' })).toBeNull();
+    // An envelope whose body is **absent** carries no answer: the body is
+    // what the envelope is for, and a body that is not there is nothing.
+    expect(answerOf({ body: undefined })).toBeNull();
+    expect(answerOf({ body: undefined, metadata: { rateLimitProperties: {} } })).toBeNull();
     expect(answerOf({ view: 'not a view' })).toBeNull();
     expect(answerOf({})).toBeNull();
   });

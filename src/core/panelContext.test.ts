@@ -64,6 +64,11 @@ describe('the context of a panel', () => {
         repository: { uuid: BARE },
       }),
     ).toEqual({ repoUuid: BARE, prId: 12 });
+    // And the two halves are read **independently**: the number of the
+    // `extension` spelling and the repository of the other one are put
+    // together, because a context that named the pull request under one
+    // spelling and the repository under the other still names a pull
+    // request — and a panel that could name it must not stay nameless.
     expect(
       readPanelContextTarget({
         extension: { pullRequest: { id: 7 }, repository: {} },

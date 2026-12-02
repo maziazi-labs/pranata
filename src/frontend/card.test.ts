@@ -69,8 +69,31 @@ describe('the page of the card', () => {
     const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
 
     expect(source).toMatch(/await askStatus\(/);
-    // The payload is not checked before the question is asked.
-    expect(source).not.toMatch(/if \(payload !== null\)/);
+    // The payload is not checked before the question is asked: every way of
+    // writing that guard is refused, because a guard spelled another way
+    // would break the behaviour this test names and leave the test green.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    expect(load).not.toMatch(/if\s*\([^)]*payload/);
+    expect(load).not.toMatch(/payload\s*&&/);
+    expect(load).not.toMatch(/payload\s*\?/);
+    expect(load).not.toMatch(/\?\s*payload/);
+  });
+
+  it('says that it could not read when the bridge throws', () => {
+    // The bridge can throw, and the card says so rather than showing an
+    // empty screen: the failure is caught and the page is told that the
+    // answer did not come.
+    const source = readFileSync(new URL('./card.tsx', import.meta.url), 'utf8');
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+
+    expect(load).toContain('catch {');
+    expect(load).toContain('setFailed(true)');
   });
 
   it('holds no button and lists nothing', () => {

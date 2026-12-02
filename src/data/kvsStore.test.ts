@@ -600,6 +600,16 @@ describe('kvsStore — the scopes that allow a write', () => {
     expect(pressScope({ payload: { panelAction: 'runCheck' } }).kind).toBe('press');
   });
 
+  it('refuses a press scope for an action that is not the panel’s own', () => {
+    // The store keeps the closed set of the pressed actions as well as the
+    // resolver does: a request that names another action is not a press of
+    // this panel, and it is refused **here** — before a run has started.
+    expect(() => pressScope({ payload: { panelAction: 'somethingElse' } })).toThrow(
+      KvsStoreError,
+    );
+    expect(() => pressScope({ payload: { panelAction: 'run-check' } })).toThrow(KvsStoreError);
+  });
+
   it('takes an action scope for a request that names the action', () => {
     expect(actionScope({ payload: { actionId: 'run-check' } }).kind).toBe('action');
     expect(actionScope({ payload: { actionToken: 'token' } }).kind).toBe('action');

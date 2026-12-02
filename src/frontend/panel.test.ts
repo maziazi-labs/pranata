@@ -25,8 +25,17 @@ describe('the page of the panel', () => {
     expect(source).toMatch(/await askStatus\(/);
     expect(source).toMatch(/await askRun\(/);
     // The question is asked for whatever the page could read of its own
-    // context: the target is not checked before the question is asked.
-    expect(source).not.toMatch(/if \(target !== null\)/);
+    // context: the target is not checked before the question is asked. Every
+    // way of writing that guard is refused — a guard spelled another way
+    // would break the behaviour this test names and leave the test green.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    expect(load).not.toMatch(/if\s*\([^)]*target/);
+    expect(load).not.toMatch(/target\s*&&/);
+    expect(load).not.toMatch(/target\s*\?/);
+    expect(load).not.toMatch(/\?\s*target/);
   });
 
   it('keeps the answer of a press apart from the answer of the read', () => {
@@ -80,6 +89,19 @@ describe('the page of the panel', () => {
     expect(load).not.toContain('setPress(');
     expect(press).toContain('setPress(answer)');
     expect(press).not.toContain('setRead(');
+  });
+
+  it('lets a later press replace the answer of an earlier one', () => {
+    // A second press is a person asking again: its answer is written into
+    // the press slot, and the slot is written and not merged — so the answer
+    // on the screen is the one of the press that came last.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(press.match(/setPress\(/g)).toHaveLength(1);
+    expect(press).toContain('setPress(answer)');
   });
 
   it('holds the button disabled while a run is in flight', () => {
