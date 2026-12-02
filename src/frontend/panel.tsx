@@ -74,10 +74,11 @@ const App = () => {
   // took the instructions. One slot for both would let a copy erase the
   // failure of a press — and the failure is the one a person has to know.
   const [failure, setFailure] = React.useState<string | null>(null);
-  // The panel may be taken off the screen while it is asking, and while a
-  // press is in flight: an answer that comes back then has nobody to show it
-  // to, and the state it would write is nobody's. The flag is the same for
-  // the load and for the press, so the two cannot drift apart.
+  // The panel may be taken off the screen while it is asking, while a press
+  // is in flight, and while a copy is in flight: an answer that comes back
+  // then has nobody to show it to, and the state it would write is nobody's.
+  // The flag is the same for the load, for the press and for the copy, so
+  // the three cannot drift apart.
   const alive = React.useRef(true);
 
   React.useEffect(() => {
@@ -131,7 +132,11 @@ const App = () => {
 
   /** Takes the things to fix to the clipboard. */
   const copyInstructions = async (view: PanelView): Promise<void> => {
-    setNotice(await copyText(instructionsText(view), clipboardOf()));
+    const notice = await copyText(instructionsText(view), clipboardOf());
+    // The panel may have been taken off the screen while the copy was in
+    // flight: the sentence of the clipboard has nobody to show it to.
+    if (!alive.current) return;
+    setNotice(notice);
   };
 
   const answer = answerToShow(slots);

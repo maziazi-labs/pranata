@@ -60,10 +60,13 @@ describe('the page of the panel', () => {
   it('keeps the answer of a press apart from the answer of the read', () => {
     // A press is a person asking: the read that was asked before the press
     // must not overwrite what the press brought, and a read that arrives
-    // after the press must not erase it.
+    // after the press must not erase it. The page holds **two** slots and
+    // not one answer — the state is a pair of answers, one of the read and
+    // one of the press — and the rules that write them are `slotsAfter()`
+    // and `answerToShow()`.
     expect(source).toMatch(/answerToShow\(slots\)/);
     expect(source).toMatch(/slotsAfter\(/);
-    expect(source).not.toMatch(/setAnswer\(/);
+    expect(source).toContain('useState<PageAnswers>({ read: null, press: null })');
   });
 
   it('holds exactly the two buttons', () => {
@@ -149,10 +152,88 @@ describe('the page of the panel', () => {
   });
 
   it('writes nothing when the panel is taken off the screen', () => {
-    // The panel may be taken off the screen while it is asking, and while a
-    // press is in flight: an answer that comes back then has nobody to show
-    // it to, and the state it would write is nobody's. The flag is the same
-    // for the load and for the press, so the two cannot drift apart.
+    // The panel may be taken off the screen while it is asking, while a
+    // press is in flight, and while a copy is in flight: an answer that
+    // comes back then has nobody to show it to, and the state it would
+    // write is nobody's. The flag is the same for the load, for the press
+    // and for the copy, so the three cannot drift apart.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+    const copy = source.slice(
+      source.indexOf('const copyInstructions'),
+      source.indexOf('const answer = answerToShow'),
+    );
+
+    expect(source).toContain('const alive = React.useRef(true);');
+    // The flag is set when the page is mounted and cleared when it is taken
+    // off the screen.
+    expect(load).toContain('alive.current = true;');
+    expect(load).toContain('alive.current = false;');
+    // And all three writers ask it before they write: the load after it has
+    // read its target, the press after it has its answer, and the copy after
+    // the clipboard has answered.
+    expect(load).toContain('if (!alive.current) return;');
+    expect(press).toContain('if (!alive.current) return;');
+    expect(copy).toContain('if (!alive.current) return;');
+    // The press returns before it writes: the answer that came back is
+    // nobody's, and the sentence that says the run did not happen is not
+    // said either — there is nobody to say it to.
+    const guard = press.indexOf('if (!alive.current) return;');
+    const sentence = press.indexOf('setFailure(REASON_PANEL_RUN_FAILED)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(sentence).toBeGreaterThan(guard);
+    // And the copy returns before it writes: the sentence of the clipboard
+    // has nobody to show it to.
+    expect(copy.indexOf('if (!alive.current) return;')).toBeGreaterThan(-1);
+    expect(copy.indexOf('if (!alive.current) return;')).toBeLessThan(
+      copy.indexOf('setNotice(notice)'),
+    );
+  });
+
+  it('ends every run, the failed one too', () => {
+    // The button is disabled while a run is in flight, and it is enabled
+    // again when the run ends — a run that failed included. A `setRunning`
+    // that stayed on would leave the button disabled for ever after the
+    // first press, and no test would say so.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(press).toContain('setRunning(true);');
+    expect(press).toContain('setRunning(false);');
+    // The run ends after the answer was written — the end of the run is
+    // after the branch that knows what to do with it, so a failed press
+    // ends the run as well.
+    expect(press.indexOf('setRunning(false);')).toBeGreaterThan(press.indexOf('} else {'));
+  });
+
+  it('clears the sentence of the last failure when a person presses again', () => {
+    // A new press replaces the sentence of the last failure: a person who
+    // presses again after a failed run must not see the sentence of that
+    // failure above the answer of the new run.
+    const press = source.slice(
+      source.indexOf('const runCheck'),
+      source.indexOf('const copyInstructions'),
+    );
+
+    expect(press).toContain('setFailure(null);');
+    // The sentence is cleared **before** the press goes out: a press that
+    // fails again writes the sentence again, and one that succeeds leaves
+    // no sentence of a failure behind.
+    expect(press.indexOf('setFailure(null);')).toBeLessThan(press.indexOf('loadAnswer('));
+  });
+
+  it('sends the pull request the page read to the press', () => {
+    // The page keeps the target it read, and the press sends it: the words
+    // of the page are the fallback of the server's failed-press path, and a
+    // page that stopped keeping them would lose it.
     const load = source.slice(
       source.indexOf('React.useEffect'),
       source.indexOf('}, []);'),
@@ -162,22 +243,15 @@ describe('the page of the panel', () => {
       source.indexOf('const copyInstructions'),
     );
 
-    expect(source).toContain('const alive = React.useRef(true);');
-    // The flag is set when the page is mounted and cleared when it is taken
-    // off the screen.
-    expect(load).toContain('alive.current = true;');
-    expect(load).toContain('alive.current = false;');
-    // And both the load and the press ask it before they write: the load
-    // after it has read its target, and the press after it has its answer.
-    expect(load).toContain('if (!alive.current) return;');
-    expect(press).toContain('if (!alive.current) return;');
-    // The press returns before it writes: the answer that came back is
-    // nobody's, and the sentence that says the run did not happen is not
-    // said either — there is nobody to say it to.
-    const guard = press.indexOf('if (!alive.current) return;');
-    const sentence = press.indexOf('setFailure(REASON_PANEL_RUN_FAILED)');
-    expect(guard).toBeGreaterThan(-1);
-    expect(sentence).toBeGreaterThan(guard);
+    expect(load).toContain('setPayload(target);');
+    expect(press).toContain('askRun(payload)');
+  });
+
+  it('shows the commit the state was reached at', () => {
+    // The panel names the commit the state was reached at, when there is
+    // one: the module and the answer's guard hold the value, and the page
+    // is the one that shows it.
+    expect(source).toContain('{view.checkedAt}');
   });
 
   it('says that it could not read when the bridge throws', () => {
@@ -319,12 +393,13 @@ describe('the page of the panel', () => {
   it('shows the notice of the clipboard', () => {
     // The sentence the clipboard says reaches the screen: the notice is
     // written from the copy itself, and a notice that is there is shown.
-    const press = source.slice(
+    const copy = source.slice(
       source.indexOf('const copyInstructions'),
       source.indexOf('const answer = answerToShow'),
     );
 
-    expect(press).toContain('setNotice(await copyText(');
+    expect(copy).toContain('copyText(instructionsText(view), clipboardOf())');
+    expect(copy).toContain('setNotice(notice);');
     expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
   });
 
