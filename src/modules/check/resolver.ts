@@ -32,7 +32,7 @@ import Resolver from '@forge/resolver';
 
 import type { PanelAnswer } from '../../core/checkPanel';
 import {
-  PANEL_ACTION_RUN_CHECK,
+  isPanelPressAction,
   readPanelAction,
   readPanelContextTarget,
 } from '../../core/panelContext';
@@ -72,7 +72,12 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
   if (target === null) {
     return noTargetAnswer();
   }
-  if (readPanelAction(request.payload) !== PANEL_ACTION_RUN_CHECK) {
+  // The action that was pressed has to be one of the panel's own buttons,
+  // and the closed set of them lives in the core — the store that hands out
+  // the scope of a press reads the same set, so the two cannot drift apart:
+  // a button that was added to the set is accepted here as well.
+  const action = readPanelAction(request.payload);
+  if (action === null || !isPanelPressAction(action)) {
     // The request names no action of the panel: nothing was pressed, and
     // the run is not made. The state the pull request has is still the
     // state it has.

@@ -7,9 +7,9 @@ import { PANEL_ACTION_FIELD, PANEL_ACTION_RUN_CHECK, readPanelAction } from '../
  * What the page asks the server.
  *
  * The page asks the server **always**: a page that could not read its own
- * context has nothing to send, and a page that sends nothing asks nothing
- * — while the server reads the context of the platform itself and would
- * have answered.
+ * context has nothing of its own to send, so it sends an empty payload and
+ * asks anyway — while the server reads the context of the platform itself
+ * and answers from it.
  */
 
 /** An answer the page can show. */

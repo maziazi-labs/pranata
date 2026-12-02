@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
 import { mergeCheck } from './mergeCheck';
-import { DEFAULT_LLM_COOLDOWN_MS, eventScope, pressScope } from '../../data/kvsStore';
+import { DEFAULT_LLM_COOLDOWN_MS, eventScope, pressScope, readPrState } from '../../data/kvsStore';
 import { REASON_CUT_OFF } from '../../llm/reasons';
 import { REASON_MODEL_HELD } from './reasons';
 
@@ -379,6 +379,29 @@ describe('the press of the panel', () => {
 
     expect(gate.success).toBe(false);
     expect(gate.message).toContain('Blocked by Pranata');
+  });
+
+  it('writes the state under the uuid the panel reads', async () => {
+    // The panel reads the state under the uuid it knows, and the run writes
+    // it under the uuid the repository answers with. `resolveRepository`
+    // keeps the uuid it was given, so the two cannot drift apart — and the
+    // panel's own read finds the state the run wrote, under that key.
+    clients.diff = { ok: true, value: DIFF.split('diff --git a/src/export/report.test.ts')[0], status: 200 };
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: true,
+      },
+      status: 200,
+    };
+
+    await pressTheCheck();
+
+    expect(store.entries.has('pr:repo-uuid:2:state')).toBe(true);
+    const read = await readPrState('repo-uuid', 2);
+    expect(read.kind).toBe('found');
+    expect(read.kind === 'found' && read.state.status).toBe('NEEDS_FIX');
   });
 
   it('writes the changed paths, so that the Watch module learns them', async () => {

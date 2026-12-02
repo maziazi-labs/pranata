@@ -4,9 +4,9 @@
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
  * the server that knows which pull request the panel was opened for. A page
- * that could not read its context is a page that has nothing to send — and
- * a page that sends nothing is a page that asks nothing, while the server
- * would have answered.
+ * that could not read its context has nothing of its own to send — so it
+ * sends an empty payload and asks anyway, and the sentence about a pull
+ * request the panel could not tell comes back in the answer of the server.
  *
  * The words of the page are a **fallback** for the server, and they are sent
  * when the page has them. The write path is different: the server takes the

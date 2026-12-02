@@ -30,8 +30,9 @@ export async function readPanelPayload(): Promise<PanelPayload | null> {
     }
     return { repositoryUuid: target.repoUuid, prId: target.prId };
   } catch {
-    // The context could not be read. The page shows that it could not tell,
-    // and it asks nothing.
+    // The context could not be read. The page has nothing of its own to
+    // send — and it asks anyway: the server names the pull request from its
+    // own context, and the sentence comes back in that answer.
     return null;
   }
 }

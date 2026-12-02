@@ -8,7 +8,7 @@ import {
   REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
 } from './reasons';
-import { PANEL_ACTION_RUN_CHECK } from '../../core/panelContext';
+import { PANEL_ACTION_FIELD, PANEL_ACTION_RUN_CHECK, PANEL_PRESS_ACTIONS } from '../../core/panelContext';
 import type * as PanelModule from './panel';
 
 /**
@@ -199,7 +199,7 @@ describe('running the check from the panel', () => {
   it('runs the check when the request names the button that was pressed', async () => {
     const answer = await answerOf(
       'runCheckNow',
-      { panelAction: PANEL_ACTION_RUN_CHECK },
+      { [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK },
       context(),
     );
 
@@ -217,10 +217,32 @@ describe('running the check from the panel', () => {
   });
 
   it('refuses a request that names another action', async () => {
-    const answer = await answerOf('runCheckNow', { panelAction: 'somethingElse' }, context());
+    const answer = await answerOf(
+      'runCheckNow',
+      { [PANEL_ACTION_FIELD]: 'somethingElse' },
+      context(),
+    );
 
     expect(panelModule.runs).toHaveLength(0);
     expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
+  });
+
+  it('serves every action of the core’s closed set', async () => {
+    // The rule of the write path is the **core’s** closed set — the same set
+    // the store reads when it hands out the scope of a press. A resolver
+    // that compared against a literal of its own would refuse a button the
+    // store accepts, and the press would die without saying why.
+    for (const action of PANEL_PRESS_ACTIONS) {
+      const answer = await answerOf(
+        'runCheckNow',
+        { [PANEL_ACTION_FIELD]: action },
+        context(),
+      );
+
+      expect(panelModule.runs).toHaveLength(1);
+      expect(answer.degradations).toEqual([]);
+      panelModule.runs.length = 0;
+    }
   });
 
   it('runs the check for the pull request the server knows, not the one the page names', async () => {
@@ -230,7 +252,7 @@ describe('running the check from the panel', () => {
     const answer = await answerOf(
       'runCheckNow',
       {
-        panelAction: PANEL_ACTION_RUN_CHECK,
+        [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK,
         repositoryUuid: '{99999999-9999-4999-8999-999999999999}',
         prId: 3,
       },
@@ -251,7 +273,7 @@ describe('running the check from the panel', () => {
     const answer = await answerOf(
       'runCheckNow',
       {
-        panelAction: PANEL_ACTION_RUN_CHECK,
+        [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK,
         repositoryUuid: '{99999999-9999-4999-8999-999999999999}',
         prId: 3,
       },
@@ -273,7 +295,7 @@ describe('running the check from the panel', () => {
 
     const answer = await answerOf(
       'runCheckNow',
-      { panelAction: PANEL_ACTION_RUN_CHECK },
+      { [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK },
       context(),
     );
 
