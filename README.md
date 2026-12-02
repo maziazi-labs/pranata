@@ -102,6 +102,51 @@ manifest.yml               # Atlassian Forge manifest (no permissions.external)
    forge tunnel
    ```
 
+### Verifying a Clean, Cross-Account Install (Checklist)
+
+This checklist is for a site that has **never run this app before** and that is administered by a **different Atlassian account** than the one that built the app. It follows the steps of the setup above in the same order, then adds the degradation checks. Tick a step only when what it describes is what happened — a step that cannot be ticked is a finding, not a formality.
+
+**A. Install, on the new account**
+
+1. Provision a fresh developer site under the other Atlassian account, with Jira, Confluence and Bitbucket. Note whether Rovo is enabled on it.
+2. `npm install` and `forge login` as the other account, then `forge lint`.
+3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`src/modules/check/degradation.test.ts`, `src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`), must be green before anything is deployed.
+4. `forge deploy`, then `forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied.
+5. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
+
+**B. The four degradations, one at a time**
+
+Each row is turned on deliberately, one pull request is opened, and the state of the check is read from the PR panel. A check that cannot read a dependency must say so — `unknown` or `skipped`, never a pass, and never a merge block.
+
+| # | Turn this off | What must be visible on the pull request |
+|---|---------------|-------------------------------------------|
+| 1 | Rovo (disable it for the site) | The AI part of the check reports `unknown` with the reason that Rovo is not enabled; the deterministic part still runs; the merge gate still answers |
+| 2 | The Teamwork Graph scopes (decline them at install, or use a site without them) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
+| 3 | Confluence (or link a pull request to no page) | The architecture context is reported as unreadable; the check does not claim the code matches the design |
+| 4 | The SQL history (a brand-new site has none) | The check runs; the absence of bug history is not treated as a failure |
+
+**C. A pull request too big to read**
+
+Open a pull request that changes more files than a review can hold (the packer falls back to the diffstat and then to the file list). The check must still finish, and the text it sent to the model must say what was left out — never present a compacted diff as the whole change.
+
+### Measuring Credits and Handler Timings
+
+Two figures a reviewer may ask for. **Neither is recorded in this repository, because neither has been measured.** A number that was not measured may not be written down; this is the procedure that produces them, and whoever runs it should file the result back here with the site and the date it was taken on.
+
+**Credits consumed by one check run**
+
+1. In the Atlassian admin console of the site, open the Rovo usage page and note the credit counter (a screenshot is the evidence).
+2. Push a commit to the pull request and wait for the check to finish.
+3. Note the counter again. The difference is what the run consumed. The platform bills the tokens of the request and the idle wait of the function, so both are inside that difference.
+4. Push a second commit that changes only formatting, so the filtered diff is the same. The counter must not move: the answer comes from the cache.
+5. Repeat with Rovo disabled. The counter must not move at all, and the check must say that it could not tell.
+
+**Handler timings**
+
+1. With `forge tunnel` running, trigger each handler once (a pull request event, the merge gate, the panel resolver) and read the invocation duration the platform reports for it in the Forge logs.
+2. The merge gate is the one that has a deadline to meet: read that deadline from the code rather than from memory — it is stated in `src/modules/check/mergeCheck.ts`.
+3. Repeat each measurement a few times and keep the worst case, not the best.
+
 ### Permission Scopes (`manifest.yml`)
 
 Pranata declares minimum scopes with **no `permissions.external`** block (`Runs on Atlassian`):

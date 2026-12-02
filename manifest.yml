@@ -6,20 +6,25 @@ app:
     name: nodejs22.x
 
 modules:
+  # The handlers of the app. No function below carries a `timeoutSeconds`:
+  # the platform's own lint allows a custom timeout only on a function that a
+  # `consumer` or a `scheduledTrigger` references, and every function here is
+  # reached by a trigger, an action or a pull request surface — so each of
+  # them runs at the platform's default timeout. The timeout of a merge
+  # check is fixed by the platform in the same way.
   function:
     - key: pranata-resolver
       handler: index.handler
     # The trigger handler of the Check module. The platform calls it when a
     # pull request is opened or pushed to; the first thing it does is stop
-    # the events the app itself caused.
-    - key: pranata-check-on-pull-request
+    # the events the app itself caused. It is the one handler that reaches a
+    # model, and it runs at the platform's default timeout.
+    - key: pranata-check-trigger
       handler: modules/check/onPullRequest.onPullRequest
     # The merge gate: the one surface that may stop a merge. It reads the
     # state the check wrote and nothing else — no model, no API, no database
     # — because it runs on the merge path, where the answer has to be the
-    # same every time. `forge lint` rejects any `timeoutSeconds` on a merge
-    # check function (measured 2026-11-30), so the check runs at the
-    # platform's own default.
+    # same every time. It runs at the platform's fixed merge check timeout.
     - key: pranata-merge-check-fn
       handler: modules/check/mergeCheck.mergeCheck
     # The resolver of the Check panel and of the Check card. It defines two
@@ -29,6 +34,13 @@ modules:
     # action.
     - key: pranata-check-resolver
       handler: modules/check/resolver.handler
+    # The resolver of the Decide modal. It defines five things: one that
+    # reads the modal, two that propose a draft, one that saves the draft
+    # the Lead changed, one that cancels, and one that carries the decision
+    # out. Only the last one writes, and it writes only when a person
+    # confirmed.
+    - key: pranata-decide-resolver
+      handler: modules/decide/modalResolver.handler
     # The fan-out of the merge event. One event drives two modules — the
     # Trace index and the overlap radar of the Watch module — and the
     # fan-out happens inside this one handler: the platform is never
@@ -38,7 +50,7 @@ modules:
     # The handler of the declined event. A pull request that was declined
     # delivered nothing, so the handler only removes what the pull request
     # left in the store.
-    - key: pranata-trace-on-rejected
+    - key: pranata-trace-declined
       handler: modules/trace/onRejected.onRejected
     # The handler of the Rovo agent. It answers one question — what the check
     # found in a pull request — out of the store, and it reads: a pull request
@@ -52,6 +64,18 @@ modules:
     # pull request, and it may write nothing else.
     - key: pranata-watch-sweep
       handler: modules/watch/sweepStale.onScheduledSweep
+    # The three handlers of the MCP server. They are readers of what the app
+    # already decided: they never write, never run a model and never spend a
+    # credit, and every one of them answers with the same verdict the panel
+    # shows. `forge lint` rejects a `timeoutSeconds` on a function a consumer
+    # or a scheduled trigger references (measured 2026-11-30), so these run
+    # at the platform's own default.
+    - key: pranata-mcp-clearance
+      handler: rovo/mcpTools.getPrClearance
+    - key: pranata-mcp-guide
+      handler: rovo/mcpTools.getReadingGuide
+    - key: pranata-mcp-cause
+      handler: rovo/mcpTools.findProbableCause
 
   # The action the Rovo agent calls. The agent module below may only name an
   # action, so the handler of the function above is reachable from the agent
@@ -72,12 +96,85 @@ modules:
           description: The number of the pull request to read the verdict of.
           type: integer
 
+    # The three actions of the MCP server. Every one of them names the pull
+    # request to read and takes the same two optional arguments: how much of
+    # the answer to give (`detailLevel`) and which file to narrow it to
+    # (`filePath`). They read; they never write.
+    - key: get-pr-clearance
+      function: pranata-mcp-clearance
+      actionVerb: GET
+      name: Get PR clearance
+      description: 'Purpose: Check verdict of a PR. When to call: asked what to fix or if it may merge. Limits: read-only, no diff, no model. Params: repoUuid, prId, detailLevel compact|full, filePath. Output: JSON {outcome, badge, reason, findings, gaps}. Example: prId=45.'
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to read the verdict of.
+          type: integer
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (five findings at most) or full.'
+          type: string
+        filePath:
+          title: File path
+          description: The one file to narrow the answer to. Every file when it is left out.
+          type: string
+
+    - key: get-reading-guide
+      function: pranata-mcp-guide
+      actionVerb: GET
+      name: Get reading guide
+      description: 'Purpose: reading guide of a PR. When to call: asked what to read before a review. Limits: read-only, no diff, no model. Params: repoUuid, prId, detailLevel compact|full, filePath. Output: JSON {summary, entries}. Example: prId=45.'
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to read the guide of.
+          type: integer
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (five entries at most) or full.'
+          type: string
+        filePath:
+          title: File path
+          description: The one file to narrow the answer to. Every file when it is left out.
+          type: string
+
+    - key: find-probable-cause
+      function: pranata-mcp-cause
+      actionVerb: GET
+      name: Find probable cause
+      description: 'Purpose: merged PRs that probably caused a bug. When to call: asked what caused a regression. Limits: read-only, no diff, no model. Params: repoUuid, prId, detailLevel compact|full, filePath. Output: JSON {paths, candidates}. Example: prId=45.'
+      inputs:
+        repoUuid:
+          title: Repository UUID
+          description: The UUID of the Bitbucket repository that holds the pull request.
+          type: string
+        prId:
+          title: Pull request id
+          description: The number of the pull request to look for the cause of.
+          type: integer
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (five candidates at most) or full.'
+          type: string
+        filePath:
+          title: File path
+          description: The one file to look for the cause in. Every changed file when it is left out.
+          type: string
+
   # The Check trigger. Both events are handled by the same handler: a pull
   # request that is opened and a pull request that is pushed to are the same
   # check, and the push is only a new answer to an old question.
   trigger:
     - key: pranata-check-pull-request
-      function: pranata-check-on-pull-request
+      function: pranata-check-trigger
       events:
         - avi:bitbucket:created:pullrequest
         - avi:bitbucket:updated:pullrequest
@@ -89,7 +186,7 @@ modules:
       events:
         - avi:bitbucket:fulfilled:pullrequest
     - key: pranata-trace-rejected
-      function: pranata-trace-on-rejected
+      function: pranata-trace-declined
       events:
         - avi:bitbucket:rejected:pullrequest
 
@@ -212,6 +309,20 @@ modules:
         - Is this pull request safe to merge?
       actions:
         - pranata-rovo-action
+
+  # The MCP server of Pranata: the three outcome-oriented tools another agent
+  # may call. Each one answers a question the app has already answered for
+  # itself, in a compact form, and each one asks for what it needs — the
+  # pull request, and how much of the answer the caller wants. The list names
+  # the *action* modules above, not the functions: the processor resolves a
+  # tool to the action a caller may invoke.
+  rovo:mcp:
+    - key: pranata-mcp-server
+      name: Pranata Check
+      tools:
+        - get-pr-clearance
+        - get-reading-guide
+        - find-probable-cause
 
 permissions:
   scopes:
