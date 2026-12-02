@@ -5,10 +5,16 @@ export type ModuleName = 'check' | 'decide' | 'watch' | 'trace';
  *
  * The list is written down once and the type is taken from it, so a state
  * that is added here cannot be a state the rest of the app does not know.
+ *
+ * `CHECKED_WITH_GAPS` is the state of a run whose **deterministic checks
+ * passed** while an **advisory** one could not answer — the model was out of
+ * reach, or there was nothing to ask it about. It is neither a pass nor a
+ * hold: the check said what it could and could not say everything (R9).
  */
 export const PULL_REQUEST_STATUSES = [
   'READY_FOR_LEAD',
   'NEEDS_FIX',
+  'CHECKED_WITH_GAPS',
   'RETURNED_FOR_FIX',
   'OUTDATED_WITH_MAIN',
   'MERGED',

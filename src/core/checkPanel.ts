@@ -17,9 +17,10 @@
  *   nobody has checked yet is `skipped`. Neither is a pass: a check nobody
  *   performed is not a check that passed (R9).
  * - **Only the check's own verdict is a pass or a failure.** `READY_FOR_LEAD`
- *   is a pass, `NEEDS_FIX` is a failure, and every other state — sent back,
- *   behind `main`, merged — is neither: the check decided nothing about this
- *   pull request, and the panel says which of those it is.
+ *   is a pass, `NEEDS_FIX` is a failure, and every other state — checked
+ *   with gaps, sent back, behind `main`, merged — is neither: the check
+ *   decided nothing complete about this pull request, and the panel says
+ *   which of those it is.
  * - **The count is the count of the things that are shown.** A finding that
  *   is blank is not a thing a person could act on, so it is not counted and
  *   not shown.
@@ -73,7 +74,8 @@ export type PanelStateRead =
  *
  * - `pass` — the check answered and found nothing to fix.
  * - `fail` — the check is holding the pull request.
- * - `unknown` — the app could not read what it remembers.
+ * - `unknown` — the app could not read what it remembers, or the check could
+ *   not answer everything it was asked.
  * - `skipped` — the check decided nothing about this pull request: nobody
  *   has checked it yet, or its state is one that is not the check's own
  *   verdict (sent back, behind `main`, merged).
@@ -126,6 +128,18 @@ export function decidePanel(read: PanelStateRead): PanelDecision {
     case 'READY_FOR_LEAD':
       return {
         outcome: 'pass',
+        status: read.state.status,
+        failures: [],
+        fixCount: 0,
+      };
+    case 'CHECKED_WITH_GAPS':
+      // The check answered what it could and could not answer everything: the
+      // deterministic checks passed and an advisory one could not tell. That
+      // is not a pass — a check nobody could finish is not a check that
+      // passed (R9) — and it is not a failure either: the check holds
+      // nothing.
+      return {
+        outcome: 'unknown',
         status: read.state.status,
         failures: [],
         fixCount: 0,

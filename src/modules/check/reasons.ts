@@ -171,6 +171,20 @@ export const REASON_MERGE_BEHIND_MAIN =
 export const REASON_MERGE_ALREADY_MERGED = 'Merged. Ownership recorded.';
 
 /**
+ * The check answered what it could, and could not answer everything.
+ *
+ * The **deterministic** checks passed and an **advisory** one could not tell
+ * — the model was out of reach, or there was nothing to ask it about. The
+ * run is neither a pass nor a hold: it says what it could and could not
+ * decide, and it never holds a merge (R9).
+ *
+ * The state carries no reason of its own, so the sentence is the general one:
+ * what the state says is that a part of the check did not answer.
+ */
+export const REASON_CHECKED_WITH_GAPS =
+  'Checked with gaps — the checks that ran found nothing to fix, but one of them could not answer.';
+
+/**
  * The sentence that names the commit the state was reached at.
  *
  * The state of a pull request is written when the check decides something,
@@ -310,6 +324,9 @@ export const PANEL_BADGE_BEHIND_MAIN = 'Behind main';
 
 /** The badge of a pull request that was merged. */
 export const PANEL_BADGE_MERGED = 'Merged';
+
+/** The badge of a pull request whose check answered what it could. */
+export const PANEL_BADGE_CHECKED_WITH_GAPS = 'Checked with gaps';
 
 /** The badge of a pull request nobody has checked yet. */
 export const PANEL_BADGE_NOT_CHECKED = 'Not checked';

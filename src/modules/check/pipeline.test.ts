@@ -566,7 +566,7 @@ describe('the gate of the check', () => {
     expect(findings.some((finding) => finding.message.includes('second intent'))).toBe(true);
   });
 
-  it('writes nothing when the audit could not tell', async () => {
+  it('writes the gaps status when the audit could not tell', async () => {
     reasoning.answer = {
       kind: 'unknown',
       reason: "Couldn't check this one — the model could not be reached.",
@@ -579,13 +579,18 @@ describe('the gate of the check', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
-    expect(result.written).toBe(false);
-    expect(writtenState()).toBeNull();
+    // The deterministic checks answered and found nothing to fix, and the
+    // advisory one could not tell. The run is neither a pass nor a hold, and
+    // it says so — so that a hold left by an earlier run does not outlive the
+    // failure that caused it.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+    expect(result.written).toBe(true);
+    expect(writtenState()?.status).toBe('CHECKED_WITH_GAPS');
+    expect(writtenState()?.failures).toEqual([]);
     expect(result.degradations.length).toBeGreaterThan(0);
   });
 
-  it('says that no ticket was found, and writes nothing', async () => {
+  it('says that no ticket was found, and writes what it could check', async () => {
     clients.pullRequest = {
       ok: true,
       value: {
@@ -605,13 +610,16 @@ describe('the gate of the check', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    // The deterministic checks ran and passed, and there was no ticket for
+    // the advisory one to read. The state says that the check answered what
+    // it could: it is not a pass, and it holds nothing.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_NO_TICKET,
     );
   });
 
-  it('says that the ticket could not be read, and writes nothing', async () => {
+  it('says that the ticket could not be read, and writes what it could check', async () => {
     clients.issue = { ok: false, failure: { code: 'forbidden', status: 403 } };
 
     const result = await runCheck({
@@ -620,7 +628,7 @@ describe('the gate of the check', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_TICKET_UNREADABLE,
     );
@@ -670,6 +678,11 @@ describe('the gate of the check', () => {
 
     const reasons = result.degradations.map((degradation) => degradation.reason);
     expect(reasons.filter((reason) => reason === REASON_CHANGES_UNREADABLE).length).toBe(2);
+    // The **deterministic** check could not answer, so the run decides
+    // nothing and writes nothing: a check that could not tell may never lift
+    // a hold (R9).
+    expect(result.status).toBeNull();
+    expect(writtenState()).toBeNull();
   });
 
   it('does not ask the model about an empty diff, and keys no cache by it', async () => {
@@ -951,7 +964,9 @@ describe('the claim of the check', () => {
 
     expect(claims.released).toBe(1);
     expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
-    expect(result.status).toBeNull();
+    // The model fell over, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.length).toBeGreaterThan(0);
   });
 
@@ -1039,7 +1054,9 @@ describe('the claim of the check', () => {
     });
 
     expect(reasoning.requests).toHaveLength(0);
-    expect(result.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_ANSWER_NOT_CACHED,
     );
@@ -1254,7 +1271,9 @@ describe('the context the model is asked about', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_COMMENTS_UNREADABLE,
     );
@@ -1271,7 +1290,9 @@ describe('the context the model is asked about', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_LINKS_UNREADABLE,
     );
@@ -1307,7 +1328,9 @@ describe('the context the model is asked about', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_DECISION_PAGE_UNREADABLE,
     );
@@ -1333,7 +1356,9 @@ describe('the context the model is asked about', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_CRITERIA_UNREADABLE,
     );
@@ -1349,7 +1374,9 @@ describe('the context the model is asked about', () => {
       scope: scope(),
     });
 
-    expect(result.status).toBeNull();
+    // The model was not asked, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_CHANGES_UNREADABLE,
     );

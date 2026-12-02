@@ -396,7 +396,7 @@ describe('the trigger of the check', () => {
     }
   });
 
-  it('says plainly that the model is not enabled, and writes nothing', async () => {
+  it('says plainly that the model is not enabled, and writes what it could check', async () => {
     model.error = {
       status: 403,
       code: 'MODULE_NOT_FOUND',
@@ -405,8 +405,11 @@ describe('the trigger of the check', () => {
 
     await onPullRequest(event());
 
+    // The model is not enabled, so the advisory part could not answer and the
+    // deterministic part still could: the run says what it could check, and
+    // the hold of an earlier run does not outlive the failure that caused it.
     const state = writtenState();
-    expect(state).toBeNull();
+    expect(state?.status).toBe('CHECKED_WITH_GAPS');
   });
 
   it('does not throw when the store refuses a write, and says so', async () => {

@@ -65,6 +65,7 @@ export type {
   PullRequestStatus,
 } from './types';
 export {
+  deterministicOutcome,
   effectiveCheckOutcome,
   effectiveHeuristicOutcome,
   verdictBlocks,

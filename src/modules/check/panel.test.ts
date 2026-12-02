@@ -12,12 +12,14 @@ import {
 } from './panel';
 import {
   PANEL_BADGE_BEHIND_MAIN,
+  PANEL_BADGE_CHECKED_WITH_GAPS,
   PANEL_BADGE_CLEARED,
   PANEL_BADGE_HOLDING,
   PANEL_BADGE_MERGED,
   PANEL_BADGE_NOT_CHECKED,
   PANEL_BADGE_SENT_BACK,
   PANEL_BADGE_UNKNOWN,
+  REASON_CHECKED_WITH_GAPS,
   REASON_MERGE_ALREADY_MERGED,
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_SENT_BACK,
@@ -422,6 +424,23 @@ describe('the view of a decision', () => {
     });
 
     expect(view.checkedAt).toBeNull();
+  });
+
+  it('names the state of a check that answered what it could', () => {
+    // The deterministic checks passed and an advisory one could not tell: the
+    // panel says that the check has gaps, and it does not call it a pass.
+    const gaps = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'CHECKED_WITH_GAPS',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+    expect(gaps.badge).toBe(PANEL_BADGE_CHECKED_WITH_GAPS);
+    expect(gaps.headline).toBe(REASON_CHECKED_WITH_GAPS);
+    expect(gaps.outcome).toBe('unknown');
   });
 
   it('names the state the lead decided, and the state the platform decided', () => {

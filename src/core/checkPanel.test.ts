@@ -133,6 +133,26 @@ describe('the check panel', () => {
     expect(decision.fixCount).toBe(0);
   });
 
+  it('never calls a check with gaps a pass', () => {
+    // The deterministic checks passed and an advisory one could not tell: the
+    // check answered what it could and could not answer everything. That is
+    // not a pass (R9), and it holds nothing either.
+    const decision = decidePanel({
+      kind: 'found',
+      state: {
+        status: 'CHECKED_WITH_GAPS',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-02T10:00:00.000Z',
+        failures: [],
+      },
+    });
+
+    expect(decision.outcome).toBe('unknown');
+    expect(decision.status).toBe('CHECKED_WITH_GAPS');
+    expect(decision.failures).toEqual([]);
+    expect(decision.fixCount).toBe(0);
+  });
+
   it('says the check decided nothing about a state that is not its own verdict', () => {
     // The state is there and it is not the check's verdict: the panel says
     // which of these it is, and it does not call it a pass.
