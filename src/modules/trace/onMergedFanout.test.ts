@@ -34,6 +34,7 @@ const database = vi.hoisted(() => ({
 const store = vi.hoisted(() => ({
   cleanups: [] as { repoUuid: string; prId: number }[],
   survivors: [] as string[],
+  listingComplete: true,
   error: null as unknown,
 }));
 
@@ -85,7 +86,7 @@ vi.mock('../../data/kvsStore', async () => {
         deletedKeys: [],
         failedKeys: [],
         survivors: store.survivors,
-        listingComplete: true,
+        listingComplete: store.listingComplete,
         attempts: 1,
       };
     },
@@ -166,6 +167,7 @@ beforeEach(() => {
 
   store.cleanups = [];
   store.survivors = [];
+  store.listingComplete = true;
   store.error = null;
 
   radar.calls = [];
@@ -174,6 +176,11 @@ beforeEach(() => {
 
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
+
+/** What was said out loud. */
+function warnings(): string[] {
+  return vi.mocked(console.warn).mock.calls.map((call) => String(call[0]));
+}
 
 describe('the fan-out of the merge event', () => {
   it('stops the event the app itself caused', async () => {
@@ -257,6 +264,16 @@ describe('the fan-out of the merge event', () => {
     expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
   });
 
+  it('says that the cleanup could not look at every key of the pull request', async () => {
+    store.listingComplete = false;
+
+    await onMergedFanout(event());
+
+    expect(warnings().join('\n')).toContain(
+      'the cleanup of repo-uuid-1:42 could not look at every key',
+    );
+  });
+
   it('cleans the store even when the database refused the ownership', async () => {
     database.ownershipError = new Error('the database is away');
 
@@ -331,6 +348,7 @@ describe('the fan-out of the merge event', () => {
     await onMergedFanout(event());
 
     expect(writtenOwnership()).toEqual([]);
+    expect(warnings().join('\n')).toContain('the people of repo-uuid-1:42 could not be read');
     expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
   });
 

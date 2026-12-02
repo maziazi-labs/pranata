@@ -55,9 +55,18 @@ export async function onRejected(event: RejectedEvent): Promise<void> {
   if (!isPullRequestEvent(event)) return;
 
   const scope = eventScope(event);
+  const prKey = `${repository.uuid}:${prId}`;
 
   try {
     const result = await cleanupPullRequest(scope, repository.uuid, prId);
+    if (!result.listingComplete) {
+      // The cleanup could not look at every key of the pull request, so a
+      // key another part of the app wrote under the same prefix may have
+      // survived without being seen. The failure is said out loud.
+      console.warn(
+        `pranata: the cleanup of ${prKey} could not look at every key of the pull request`,
+      );
+    }
     if (result.survivors.length > 0) {
       // A key that survived the cleanup is still there, and the watchdog
       // would still see it. The failure is said out loud: a pull request

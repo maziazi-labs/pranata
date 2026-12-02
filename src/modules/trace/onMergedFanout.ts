@@ -110,7 +110,7 @@ export async function onMergedFanout(event: MergedEvent): Promise<void> {
     // pull request. The store is still cleaned: a pull request that landed
     // must leave nothing behind that the merge check could read.
     console.warn(`pranata: the repository of ${prKey} could not be read`);
-    await cleanUp(scope, repository.uuid, prId);
+    await cleanUp(scope, prKey, repository.uuid, prId);
     return;
   }
 
@@ -140,7 +140,7 @@ export async function onMergedFanout(event: MergedEvent): Promise<void> {
   await warnAboutOverlaps(prKey, repository.uuid, prId, files, mergedAt);
 
   // 4. The store is cleaned of everything the pull request left behind.
-  await cleanUp(scope, repository.uuid, prId);
+  await cleanUp(scope, prKey, repository.uuid, prId);
 }
 
 /**
@@ -307,14 +307,29 @@ function overlapDetail(mergedPrKey: string, files: string[]): string {
 /**
  * Removes everything the pull request left in the store.
  *
+ * A cleanup that could not look at every key of the pull request is not a
+ * cleanup that removed everything: the store says so, and so does this
+ * handler.
+ *
  * @param scope the scope of the event
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
  * @param repoUuid the repository the pull request is in
  * @param prId its number
  * @returns nothing
  */
-async function cleanUp(scope: EventScope, repoUuid: string, prId: number): Promise<void> {
+async function cleanUp(
+  scope: EventScope,
+  prKey: string,
+  repoUuid: string,
+  prId: number,
+): Promise<void> {
   try {
     const result = await cleanupPullRequest(scope, repoUuid, prId);
+    if (!result.listingComplete) {
+      console.warn(
+        `pranata: the cleanup of ${prKey} could not look at every key of the pull request`,
+      );
+    }
     if (result.survivors.length > 0) {
       console.warn(
         `pranata: ${result.survivors.length} key(s) of the pull request survived the cleanup`,

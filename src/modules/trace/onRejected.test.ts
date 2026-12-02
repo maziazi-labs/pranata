@@ -7,6 +7,7 @@ import type { RejectedEvent } from './onRejected';
 const store = vi.hoisted(() => ({
   cleanups: [] as { repoUuid: string; prId: number }[],
   survivors: [] as string[],
+  listingComplete: true,
   error: null as unknown,
 }));
 
@@ -40,7 +41,7 @@ vi.mock('../../data/kvsStore', async () => {
         deletedKeys: [],
         failedKeys: [],
         survivors: store.survivors,
-        listingComplete: true,
+        listingComplete: store.listingComplete,
         attempts: 1,
       };
     },
@@ -60,6 +61,7 @@ function event(overrides: Partial<RejectedEvent> = {}): RejectedEvent {
 beforeEach(() => {
   store.cleanups = [];
   store.survivors = [];
+  store.listingComplete = true;
   store.error = null;
   database.ownership = [];
   database.events = [];
@@ -120,5 +122,16 @@ describe('the handler of the rejected event', () => {
     await onRejected(event());
 
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('says that the cleanup could not look at every key of the pull request', async () => {
+    store.listingComplete = false;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await onRejected(event());
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('could not look at every key of the pull request'),
+    );
   });
 });
