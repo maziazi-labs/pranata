@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/maziazi-labs/pranata/compare/v1.1.0...v1.1.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **check:** lift a hold when the deterministic checks pass and only an advisory heuristic is unknown ([#57](https://github.com/maziazi-labs/pranata/issues/57)) ([7d3e6aa](https://github.com/maziazi-labs/pranata/commit/7d3e6aab1d32606ee296c41e70186c0e1b05df6d))
+
 ## [1.1.0](https://github.com/maziazi-labs/pranata/compare/v1.0.0...v1.1.0) (2026-12-02)
 
 
