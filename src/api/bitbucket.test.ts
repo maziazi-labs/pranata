@@ -8,6 +8,7 @@ import {
   readPullRequestCommits,
   readPullRequestDiff,
   readPullRequestDiffstat,
+  readPullRequestOwnership,
   resolveRepository,
 } from './bitbucket';
 import type { RepositoryRef } from './bitbucket';
@@ -1519,5 +1520,176 @@ describe('the spelling of the repository the caller carries', () => {
 
     expect(answer.ok).toBe(false);
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe('the people of a pull request', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+    fake.handlers.clear();
+  });
+
+  it('reads who wrote the pull request and who approved it', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        description: 'PROJ-114',
+        author: { uuid: 'account-1' },
+        participants: [
+          { approved: false, user: { uuid: 'account-1' } },
+          { approved: true, user: { uuid: 'account-2' } },
+        ],
+      }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.authorId).toBe('account-1');
+    expect(answer.value.reviewerId).toBe('account-2');
+    expect(answer.value.title).toBe('Export respects the timezone');
+    expect(answer.value.description).toBe('PROJ-114');
+  });
+
+  it('says that there is no reviewer when nobody approved', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        author: { uuid: 'account-1' },
+        participants: [{ approved: false, user: { uuid: 'account-2' } }],
+      }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.reviewerId).toBeNull();
+  });
+
+  it('does not call the writer the reviewer of the pull request', async () => {
+    // The platform lists the writer among the participants that approved,
+    // and the reviewer of a pull request is somebody else.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        author: { uuid: 'account-1' },
+        participants: [{ approved: true, user: { uuid: 'account-1' } }],
+      }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.reviewerId).toBeNull();
+  });
+
+  it('says that there is no author when the platform names none', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ id: 7, title: 'Export respects the timezone' }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.authorId).toBeNull();
+    expect(answer.value.reviewerId).toBeNull();
+  });
+
+  it('leaves out a participant whose account cannot be read', async () => {
+    // A participant that approved and whose account cannot be read leaves
+    // the reviewer unknown — the author is not thrown away with it.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        author: { uuid: 'account-1' },
+        participants: [{ approved: true, user: { uuid: 7 } }],
+      }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.authorId).toBe('account-1');
+    expect(answer.value.reviewerId).toBeNull();
+  });
+
+  it('reads the moment the platform last changed the pull request', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        title: 'Export respects the timezone',
+        updated_on: '2026-12-01T10:00:00.000000+00:00',
+      }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.updatedOn).toBe('2026-12-01T10:00:00.000000+00:00');
+  });
+
+  it('says that the moment is unknown when the platform names none', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.updatedOn).toBeNull();
+  });
+
+  it('refuses a pull request without a title', async () => {
+    queue('bitbucket', 200, JSON.stringify({ id: 7 }));
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(false);
+  });
+
+  it('refuses a pull request whose author cannot be read', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ id: 7, title: 'Export respects the timezone', author: { uuid: 7 } }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(false);
+  });
+
+  it('refuses a pull request whose moment of change is not a moment', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ id: 7, title: 'Export respects the timezone', updated_on: 20261201 }),
+    );
+
+    const answer = await readPullRequestOwnership(repository, 7);
+
+    expect(answer.ok).toBe(false);
   });
 });

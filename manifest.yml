@@ -29,6 +29,17 @@ modules:
     # action.
     - key: pranata-check-resolver
       handler: modules/check/resolver.handler
+    # The fan-out of the merge event. One event drives two modules — the
+    # Trace index and the overlap radar of the Watch module — and the
+    # fan-out happens inside this one handler: the platform is never
+    # subscribed to the same event twice.
+    - key: pranata-trace-on-merged
+      handler: modules/trace/onMergedFanout.onMergedFanout
+    # The handler of the declined event. A pull request that was declined
+    # delivered nothing, so the handler only removes what the pull request
+    # left in the store.
+    - key: pranata-trace-on-rejected
+      handler: modules/trace/onRejected.onRejected
 
   # The Check trigger. Both events are handled by the same handler: a pull
   # request that is opened and a pull request that is pushed to are the same
@@ -39,6 +50,17 @@ modules:
       events:
         - avi:bitbucket:created:pullrequest
         - avi:bitbucket:updated:pullrequest
+    # The Trace triggers. The first is the fan-out of the merge event; the
+    # second is the decline of a pull request. They are two events and two
+    # handlers, and neither of them is subscribed twice.
+    - key: pranata-trace-merged
+      function: pranata-trace-on-merged
+      events:
+        - avi:bitbucket:fulfilled:pullrequest
+    - key: pranata-trace-rejected
+      function: pranata-trace-on-rejected
+      events:
+        - avi:bitbucket:rejected:pullrequest
 
   # The panel of the Check module: the surface a developer reads about a
   # pull request. It reads the state the check wrote and it never writes it —

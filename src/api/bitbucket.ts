@@ -381,6 +381,67 @@ async function writeBitbucket(call: () => Promise<APIResponse>): Promise<ApiResu
 }
 
 /**
+ * What the platform says about the people of a pull request.
+ *
+ * The facts of a merged pull request are read apart from the facts the
+ * checks need: a merge is the one moment the ownership of the work is
+ * written down, and the checks never look at it.
+ */
+export interface PullRequestOwnership {
+  /** The account that wrote the pull request, when the platform says it. */
+  authorId: string | null;
+  /** The account that approved the pull request, when there was one. */
+  reviewerId: string | null;
+  /** The pull request's title — the one line about what it was for. */
+  title: string;
+  /** The pull request's description, as the platform spells it. */
+  description: string;
+  /**
+   * When the platform last changed the pull request, as it spells it.
+   *
+   * The platform has no "merged at" of its own: the last change of a merged
+   * pull request is the merge, so this is the moment the merge happened as
+   * far as the platform is concerned. `null` when the platform says nothing.
+   */
+  updatedOn: string | null;
+}
+
+/**
+ * Reads the people of one pull request.
+ *
+ * The read is the same endpoint the summary is read from, and it is a read
+ * of its own because the facts it answers are the facts of a **merge**: the
+ * account that wrote the pull request, the account that approved it, and the
+ * one line about what it was for. The checks do not need them, so the shape
+ * of the summary is left as it is.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns who wrote and approved the pull request, or the reason there is
+ *   no answer
+ */
+export async function readPullRequestOwnership(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<PullRequestOwnership>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const first = await firstAnswering(spellings, (root) =>
+    readJson(
+      () => api.asApp().requestBitbucket(route`${root}/pullrequests/${target}`),
+      isRecord,
+    ),
+  );
+  if (!first.answer.ok) return first.answer;
+
+  return readOwnership(first.answer.value, first.answer.status);
+}
+
+/**
  * Reads the diff of one pull request.
  *
  * The body is a raw git diff, not JSON: the platform answers this endpoint
@@ -919,6 +980,96 @@ async function readDirectory(
   // it is named.
   unread.push(labelOf(segments));
   return { files, directories, unread, complete: false, status, failure: null };
+}
+
+/**
+ * Reads the people of a pull request out of the body of the platform.
+ *
+ * The account that wrote the pull request is read from the `author` of the
+ * pull request, and the account that approved it from the participants that
+ * approved it — the person who approved is not always the person who wrote,
+ * and a pull request that nobody approved has no reviewer rather than an
+ * empty one.
+ *
+ * A participant that approved and whose account cannot be read is **left
+ * out**: the reviewer is then unknown, and an unknown reviewer is not a
+ * reason to throw the author away with it.
+ *
+ * @param body the body of the answer
+ * @param status the status the platform answered with
+ * @returns the people of the pull request, or the reason the body cannot be
+ *   read
+ */
+function readOwnership(body: unknown, status: number): ApiResult<PullRequestOwnership> {
+  const record = readRecord(body);
+  const title = readString(record?.['title']);
+  if (title === null) {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
+
+  const description = record?.['description'];
+  if (description !== null && description !== undefined && typeof description !== 'string') {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
+
+  const rawUpdatedOn = record?.['updated_on'];
+  let updatedOn: string | null = null;
+  if (rawUpdatedOn !== undefined && rawUpdatedOn !== null) {
+    const read = readString(rawUpdatedOn);
+    if (read === null || read.length === 0) {
+      return { ok: false, failure: { code: 'unreadable', status } };
+    }
+    updatedOn = read;
+  }
+
+  const rawAuthor = record?.['author'];
+  let authorId: string | null = null;
+  if (rawAuthor !== undefined && rawAuthor !== null) {
+    const account = readString(readRecord(rawAuthor)?.['uuid']);
+    if (account === null) {
+      return { ok: false, failure: { code: 'unreadable', status } };
+    }
+    authorId = account;
+  }
+
+  const reviewerId = reviewerOf(record?.['participants'], authorId);
+
+  return {
+    ok: true,
+    value: {
+      authorId,
+      reviewerId,
+      title,
+      description: typeof description === 'string' ? description : '',
+      updatedOn,
+    },
+    status,
+  };
+}
+
+/**
+ * The account that approved a pull request.
+ *
+ * @param rawParticipants the participants of the pull request, as the platform
+ *   spells them
+ * @param authorId the account that wrote the pull request, when it is known
+ * @returns the account that approved it, or `null` when nobody did
+ */
+function reviewerOf(rawParticipants: unknown, authorId: string | null): string | null {
+  const participants = readArray(rawParticipants);
+  if (participants === null) return null;
+  for (const participant of participants) {
+    const record = readRecord(participant);
+    if (record === null) continue;
+    if (record['approved'] !== true) continue;
+    const account = readString(readRecord(record['user'])?.['uuid']);
+    if (account === null) continue;
+    // The person who wrote the pull request is not the reviewer of it, even
+    // when the platform lists them among the participants that approved.
+    if (authorId !== null && account === authorId) continue;
+    return account;
+  }
+  return null;
 }
 
 /**
