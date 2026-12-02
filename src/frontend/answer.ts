@@ -160,10 +160,18 @@ function isStringArray(value: unknown): value is string[] {
 /**
  * Reads the list of what a run could not tell.
  *
+ * An absent list and a `null` list say the same thing — the run could not
+ * tell nothing — so they are the empty list, the way an absent commit and an
+ * absent status are nothing. A list that is not a list is a value the page
+ * cannot read, and it is refused.
+ *
  * @param value the value to look at
- * @returns the list, or `null` when it is not one
+ * @returns the list, or `null` when it is not one the page can read
  */
 function readDegradations(value: unknown): Degradation[] | null {
+  if (value === undefined || value === null) {
+    return [];
+  }
   if (!Array.isArray(value)) {
     return null;
   }

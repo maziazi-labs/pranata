@@ -102,6 +102,17 @@ describe('the answer of the server', () => {
     });
   });
 
+  it('takes an absent list of what the run could not tell for nothing', () => {
+    // The same rule as the commit and the status: a field that is absent
+    // says nothing, and nothing is the empty list. An answer that came
+    // through a transport that dropped the list is still an answer.
+    const withoutList = {
+      view: ANSWER.view,
+    };
+    expect(answerOf(withoutList)).toEqual({ ...ANSWER, degradations: [] });
+    expect(answerOf({ ...ANSWER, degradations: null })).toEqual({ ...ANSWER, degradations: [] });
+  });
+
   it('is nothing when what the run could not tell is not a list', () => {
     expect(answerOf({ ...ANSWER, degradations: 'the store could not be read' })).toBeNull();
     expect(

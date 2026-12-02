@@ -27,9 +27,9 @@ repository rather than in a plan document.
 | `../../core/checkPanel.ts` | The rules of what the panel says: the outcome, the badge and the headline of a state. |
 | `../../core/panelContext.ts` | Where the pull request of a panel comes from: the context of the platform first, the words of the page as a fallback, and the name of the action a press carries. |
 | `../../data/kvsStore.ts` | The store the module writes through: the scopes, the state, the caches, and the claim of the model. |
-| `../../frontend/panel.tsx` | The page of the panel: it reads, it shows, and it holds the one button. |
+| `../../frontend/panel.tsx` | The page of the panel: it reads, it shows, and it holds the two buttons — "Run check" and "Copy fix instructions". |
 | `../../frontend/card.tsx` | The page of the sidebar card: the badge and the headline, and nothing else. |
-| `../../frontend/page.ts` | What a page shows, away from the browser: the stage and the sentence of it. |
+| `../../frontend/page.ts` | What a page shows, away from the browser: the stage and the sentence of it, the answer a page shows when a press and a read both brought one, and the colour of the badge that the panel and the card share. |
 | `../../frontend/answer.ts` | The two shapes the answer of the server arrives in, and the guard on what the page reads. |
 | `../../frontend/ask.ts` | What the page asks the server, and with what. |
 | `../../frontend/target.ts` | What the page sends to the server: the pull request it read from its own context. |
@@ -351,6 +351,13 @@ the two spellings of the repository are read one after the other, and the
 first that names a repository wins — a spelling that names nothing is not
 the end of the search.
 
+**A field that is absent says nothing.** The answer of the server is read,
+not taken as it is: a field that is absent is a field that says nothing, and
+the page takes it as the `null` the core writes — an absent commit, an
+absent status, an absent list of what the run could not tell. A field that
+is **wrong** is refused, and a wrong field refuses the whole answer: the
+page says that the app could not answer rather than showing half of one.
+
 **The page asks the server always.** The server reads the context of the
 platform itself, and it is the server that knows which pull request the
 panel was opened for. A page that could not read its own context still
@@ -599,8 +606,8 @@ over in a way it did not plan for is said out loud in the log as well.
 | `panel.test.ts` | The panel of the module: the read writes nothing and asks no model, the state the check wrote is what the panel shows, a store that never answers is given up on and is `unknown`, the scope of a press is taken only for a request that names the pressed button, the run goes out under that scope with the cooldown bypassed, and a run that fell over does not take the state the pull request had with it. |
 | `resolver.test.ts` | The two definitions of the platform: `getCheckStatus` reads and writes nothing, `runCheckNow` runs only for a request that names the panel's own button **and** a pull request the server's own context names, a request that names another action is refused, a request that names no pull request is refused, a run that falls over does not fall over the resolver, and an unknown function is refused. |
 | `../../frontend/page.test.ts` | What a page of the panel shows: the wait while it is still asking, the answer when the server answered, the failure when the server could not answer, and the sentence each of them says — a failure of the server is not blamed on the pull request. The colour of the badge: one rule for every page, so that the panel and the card cannot disagree about it. And the answer a page shows: the answer of a press is not overwritten by a read, whichever order the two arrived in, and a press that brought none leaves the read alone. |
-| `../../frontend/panel.test.ts` | The page of the panel, read rather than rendered: it asks the server always, it keeps the answer of a press apart from the answer of the read, it holds exactly the two buttons, the button is disabled while a run is in flight, it takes the things to fix to the clipboard, and it shows what the run could not tell. The checks look for the **call** and not for the name: a name that the import alone satisfies holds nothing. |
-| `../../frontend/answer.test.ts` | The two shapes the answer of the server arrives in — the answer on its own, and the answer in the envelope — that a shape the page cannot show is nothing rather than a half-shown answer, and that every field the page reads is **checked** and not asserted: the things to fix, the outcome, the status, the commit and what the run could not tell. And the fields that are **absent**: an absent commit and an absent status are nothing, and the whole answer is nothing. And the degradations the server **really** produces: a status the core does not know would turn every panel into a failure, and the test says so. |
+| `../../frontend/panel.test.ts` | The page of the panel, read rather than rendered: it asks the server always, it keeps the answer of a press apart from the answer of the read, it holds exactly the two buttons — the labels looked for in the **render**, not in the name — the button is disabled while a run is in flight, it takes the things to fix to the clipboard, it shows what the run could not tell, it reads the server **once**, and the late read does not erase the notice of the press. The checks look for the **call** and not for the name: a name that the import alone satisfies holds nothing. |
+| `../../frontend/answer.test.ts` | The two shapes the answer of the server arrives in — the answer on its own, and the answer in the envelope — that a shape the page cannot show is nothing rather than a half-shown answer, and that every field the page reads is **checked** and not asserted: the things to fix, the outcome, the status, the commit and what the run could not tell. And the fields that are **absent**: an absent commit and an absent status are nothing, an absent list of what the run could not tell is the empty list, and the whole answer is nothing when a field is wrong. And the degradations the server **really** produces: a status the core does not know would turn every panel into a failure, and the test says so. |
 | `../../frontend/ask.test.ts` | What the page asks the server: it asks **even when it read nothing**, because the server reads the context of the platform itself, and a press names the action of the panel whether the page read a pull request or not. |
 | `../../frontend/card.test.ts` | What the card shows: the badge and the headline, and nothing else — and the page of the card holds no button and lists nothing. |
 | `../../frontend/clipboard.test.ts` | The copy of the things to fix: it says that the text reached the clipboard, and it says that the clipboard was out of reach when there is none and when the write throws. |

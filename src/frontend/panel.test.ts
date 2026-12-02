@@ -41,10 +41,25 @@ describe('the page of the panel', () => {
 
   it('holds exactly the two buttons', () => {
     // The two buttons are the two things a person can do here, and the panel
-    // holds no other action.
-    expect(source).toContain('PANEL_BUTTON_RUN_CHECK');
-    expect(source).toContain('PANEL_BUTTON_COPY_FIX');
+    // holds no other action. The labels are looked for in the **render** and
+    // not in the name: the import block names both constants too.
+    expect(source).toContain('{PANEL_BUTTON_RUN_CHECK}');
+    expect(source).toContain('{PANEL_BUTTON_COPY_FIX}');
     expect(source.match(/<Button/g)).toHaveLength(2);
+  });
+
+  it('reads the server once, and the late read does not erase the notice', () => {
+    // The page reads once, at the mount: a second read added later would be
+    // silently ignored in favour of an older press.
+    expect(source.match(/await askStatus\(/g)).toHaveLength(1);
+    // And the load never touches the notice: the sentence that says the
+    // press could not tell is the press's own, and a read that arrives
+    // after it may not erase it.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    expect(load).not.toContain('setNotice');
   });
 
   it('holds the button disabled while a run is in flight', () => {
