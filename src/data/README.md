@@ -325,3 +325,100 @@ runs on a laptop.
 schema at the start and deletes their rows at the end, so that it can be run
 again and always answer the same. Point it at a database that holds
 something you want to keep, and the test will take it away.
+
+---
+
+## The Teamwork Graph contract
+
+`src/data/twgClient.ts` is the only place in `src/` that talks to the
+Teamwork Graph. This part of the file is the contract it keeps, in the
+repository rather than in a plan document, so a reviewer can check a caller
+against it without leaving the pull request.
+
+The design rules and the reasons behind them are in the module header; this
+part is the reference: the two reads, the queries, the shape of the answer,
+the fallback and the bound.
+
+### The two reads
+
+| Read | What it answers | The curated field it asks for |
+|---|---|---|
+| `readAssignedWorkItems` | the Jira work items assigned to a person | `atlassianUserAssignedJiraWorkItems(userId: ID!)` |
+| `readTeamMembers` | the members of a team | `atlassianTeamMembers(teamAri: ID!)` |
+
+Both fields are **curated** fields of the graph, and both answer with a Relay
+connection: `edges { node { … } }` and `pageInfo { hasNextPage endCursor }`.
+There is no `jiraWorkItem` at the root of a query — that was measured on the
+live schema on 2026-11-30 — so a direct object fetch is not asked for.
+
+The queries run under the operation names `pranata_assignedWorkItems` and
+`pranata_teamMembers`. Every operation this app runs under the graph carries
+the `pranata_` prefix.
+
+The untrusted text never reaches the query. The account id and the team id
+are **validated** first — an account id has the shape `<digits>:<uuid>`, a
+team id is one short token of `[A-Za-z0-9_-]`, a group name is a name with no
+control character in it — and then handed to the graph as GraphQL
+**variables**: `$userId: ID!` and `$teamAri: ID!`. An input that does not fit
+is refused with a failure and no call at all.
+
+The **node of a work item** is read as a `JiraWorkItem`, which is the type
+the measured query answers with, and it carries `id key summary webUrl`. The
+**fields of a team member are not documented**: the catalogue says only that
+the field holds "the users belonging to the team". The node is therefore read
+tolerantly — on the node itself and on the user the node may hold — and a
+graph that refuses the selection has not answered, so the fallback runs.
+
+### The shape of the answer
+
+Every read answers with a `TwgOutcome<T>`:
+
+| Field | What it holds |
+|---|---|
+| `ok` | whether a value was produced |
+| `value` | the value, or `null` |
+| `source` | `'teamwork-graph'`, `'jira-rest'`, or `null` when there is no value |
+| `failure` | the code, the status and the sentence of the failure, or `null` |
+| `complete` | whether every entry of the value could be read |
+| `degradations` | what did not happen, in the vocabulary of `src/core/types.ts` |
+
+**A failure is never an empty list.** "There is none" and "it could not be
+read" are two different things: an empty connection is an answer — an empty
+list, `ok: true`, `complete: true` — and a failure answers `ok: false`,
+`value: null` and `source: null`, with the reason in `failure`.
+
+A node that cannot be read is **dropped**: the list is then a part of one,
+`complete` is `false`, and a degradation says how many entries were left
+out. So is a list that the graph says holds more than the read asked for.
+
+### The fallback
+
+The fallback is **automatic**. The graph does not answer when it denies the
+read (401, 403), when it answers 200 with a non-empty `errors` array, when
+the body cannot be parsed or carries no `data` object, or when the call
+never arrives. The read then goes to Jira REST:
+
+| Read | The fallback asks |
+|---|---|
+| `readAssignedWorkItems` | `GET /rest/api/3/search/jql?jql=assignee="<accountId>" ORDER BY updated DESC&fields=key,summary&maxResults=<n>` |
+| `readTeamMembers` | `GET /rest/api/3/group?groupname=<name>&expand=members` |
+
+The graph runs as the **user**, always: `requestTeamworkGraph` exists on
+`asUser()` and nowhere else. The fallback runs as the caller says — `'user'`
+or `'app'` — because a caller in a surface where there is a person may ask
+for the user, and a caller where there is none may ask for the app.
+
+When the fallback answers, the outcome carries `source: 'jira-rest'` and a
+degradation that names the cause of the fallback. When it does not answer,
+`source` stays `null` and the failure names what happened.
+
+### The bound, and the rule about triggers
+
+At most **25 entries** are read on either side of the fallback — the most a
+curated field takes. A list that holds more than the bound was cut short,
+and the read says so rather than passing a part of a list for the whole.
+
+This client is **never imported by a trigger module**. The graph runs as the
+person who is looking, and a trigger has no person: `requestTeamworkGraph`
+does not exist there. `src/data/twgClient.test.ts` reads the sources of
+every module of the app and fails when one of them imports this client.
