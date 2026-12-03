@@ -203,4 +203,3 @@ while the platform names one.
 | The panel names the owner and offers the button | A panel that shows nothing when the app knows something |
 | The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about |
 | The graph is never reachable from a trigger | A call to the graph with no person behind it |
-| The graph is never reachable from a trigger | A call to the graph with no person behind it |

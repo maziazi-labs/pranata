@@ -280,6 +280,34 @@ describe('the panel of a bug the app could not read', () => {
     );
   });
 
+  it('names nobody when one of the modules could not be read', async () => {
+    // The bug names two modules, and only the issues of one of them could
+    // be read. The owner of the one that was read is **not** named: the app
+    // does not know whether the module it could not read carries more.
+    fake.bug = bugOf('The export of src/core/billing.ts and the read of src/api/jira.ts are wrong');
+    fake.mentions = new Map([
+      [
+        'src/core',
+        {
+          ok: true,
+          value: [mentionOf('5b10a2844c20165700ede21g', '2026-11-30T09:00:00.000Z')],
+          status: 200,
+        } as ApiResult<JiraModuleMention[]>,
+      ],
+    ]);
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.owner).toBeNull();
+    expect(answer.view.assignable).toBe(false);
+    expect(fake.searches).toContain('src/core');
+    expect(fake.searches).toContain('src/api');
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_MODULE_SEARCH_UNREADABLE,
+    );
+  });
+
   it('does not call a workload unreadable an empty workload', async () => {
     fake.workload = {
       ok: false,
