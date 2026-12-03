@@ -60,6 +60,15 @@ modules:
     # timeout, like every other handler a trigger reaches.
     - key: pranata-trace-bug
       handler: modules/trace/onBugCreated.onBugCreated
+    # The resolver of the Bug Trace panel — the panel of the Trace module a
+    # Jira issue carries. It defines two things: one that reads the
+    # attribution the Trace module wrote, and one that assigns the bug to
+    # the author of the pull request it was traced to. The reading one
+    # writes nothing; the writing one writes only when a person pressed the
+    # button, and it writes with the permissions of the person who pressed
+    # it.
+    - key: pranata-bug-resolver
+      handler: modules/trace/bugResolver.handler
     # The handler of the Rovo agent. It answers one question — what the check
     # found in a pull request — out of the store, and it reads: a pull request
     # the app already checked costs no model call at all, and a pull request
@@ -268,6 +277,22 @@ modules:
         - on-code-pushed
         - on-merge
 
+  # The panel of the Trace module that a Jira issue carries: the pull
+  # request the bug is probably caused by, the workload of the author of
+  # that pull request, and the button that assigns the bug to them. It
+  # reads the attribution the Trace module wrote, and it runs the Teamwork
+  # Graph as the person who is looking — which is why it lives in the
+  # module of the site app of the two-app split (docs/00 §4 Q5); it is
+  # declared here in the skeleton, next to the resolver that answers it.
+  jira:issuePanel:
+    - key: pranata-bug-trace
+      resource: pranata-bug-trace-ui
+      render: native
+      resolver:
+        function: pranata-bug-resolver
+      title: Pranata Trace
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
   # The durable store of the Trace index: the merged pull requests, their
   # files, the decisions and the bug history. One module per app, and the
   # engine is MySQL (the platform's TiDB). Adding this module to an app that
@@ -352,6 +377,11 @@ permissions:
     - write:pullrequest:bitbucket
     - read:repository:bitbucket
     - read:jira-work
+    # The scope of the one Jira write of the app: the assignment of a bug to
+    # the author of the pull request it was traced to. The write is made
+    # from the Bug Trace panel, as the person who is looking, and it needs
+    # the write scope of Jira to be there at all.
+    - write:jira-work
     # The scope of the Confluence page the app reads. The client calls the
     # version 2 endpoint (`src/api/confluence.ts`), and that endpoint is
     # covered by `read:page:confluence` and not by the summary scope.
@@ -377,3 +407,8 @@ resources:
   # the check found, and the draft the Lead may change before confirming.
   - key: pranata-lead-modal-ui
     path: src/frontend/decideModal.tsx
+  # The page of the Bug Trace panel: the pull request the bug is probably
+  # caused by, the workload of its author, and the button that assigns the
+  # bug to them.
+  - key: pranata-bug-trace-ui
+    path: src/frontend/bugPanel.tsx

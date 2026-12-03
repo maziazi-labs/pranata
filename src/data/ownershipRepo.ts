@@ -305,6 +305,23 @@ interface DeliveryEventRowRaw {
   detail: unknown;
 }
 
+/** The row of the attribution of a bug. */
+interface BugAttributionRowRaw {
+  pr_key: unknown;
+  occurred_at: unknown;
+  detail: unknown;
+}
+
+/** The row of the ownership of one pull request. */
+interface OwnershipRowRaw {
+  pr_key: unknown;
+  author_id: unknown;
+  reviewer_id: unknown;
+  jira_keys: unknown;
+  merged_at: unknown;
+  summary: unknown;
+}
+
 /** The row of the aggregate over the delivery log. */
 interface DeliveryEventCountRow {
   event_type: unknown;
@@ -391,6 +408,35 @@ LIMIT ${BUG_ATTRIBUTION_LIMIT}`,
 FROM ${DELIVERY_EVENT_TABLE}
 ORDER BY occurred_at DESC, id DESC
 LIMIT ? OFFSET ?`,
+  /**
+   * The attribution of a bug.
+   *
+   * The attribution of a bug is a decision of the log, and the key of the
+   * bug is inside the detail of that decision — so the rows are read by
+   * their kind and the key is looked for in the detail.
+   *
+   * The key is looked for **in the engine** and not only in the answer: a
+   * read that scanned a page of the log would find the newest bugs and
+   * leave the older ones behind, and a bug that was traced a week ago would
+   * then be read as a bug that was never traced. The pattern is bound as a
+   * value, and the detail of every row that comes back is read again
+   * afterwards, so a row that only looks like the one asked for is dropped.
+   */
+  readBugAttributions: `SELECT pr_key, occurred_at, detail
+FROM ${DELIVERY_EVENT_TABLE}
+WHERE event_type = 'BUG_ATTRIBUTED'
+AND detail LIKE ?
+ORDER BY occurred_at DESC, id DESC
+LIMIT ?`,
+  /**
+   * The ownership row of one pull request.
+   *
+   * The row is read by its key, which is the uuid of the repository and the
+   * number of the pull request.
+   */
+  readOwnershipByPrKey: `SELECT pr_key, author_id, reviewer_id, jira_keys, merged_at, summary
+FROM ${PR_OWNERSHIP_TABLE}
+WHERE pr_key = ?`,
   countDeliveryEvents: `SELECT COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE}`,
   countDeliveryEventsByType: `SELECT event_type, COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE} GROUP BY event_type`,
 } as const;
@@ -1142,6 +1188,178 @@ export async function readDeliveryEvents(page: {
   }
 
   return { rows: known, unknownTypeCount, hasMore };
+}
+
+/**
+ * The ownership row of one pull request.
+ */
+export interface OwnershipRecordRead {
+  /** The pull request, as `{repoUuid}:{prId}`. */
+  prKey: string;
+  /** The account that wrote it. */
+  authorId: string;
+  /** The account that reviewed it, when there was one. */
+  reviewerId: string | null;
+  /** The tickets it carried, such as `PROJ-114`. */
+  jiraKeys: string[];
+  /** When it landed, as an ISO 8601 instant. */
+  mergedAt: string | null;
+  /** One line about what it was for. */
+  summary: string;
+}
+
+/**
+ * One attribution of a bug.
+ *
+ * The attribution is what the Trace module decided when a bug was traced to
+ * a pull request: which pull request, when, and where the ranking came
+ * from.
+ */
+export interface BugAttributionRecord {
+  /** The pull request, as `{repoUuid}:{prId}`. */
+  prKey: string;
+  /** When the attribution was made, as an ISO 8601 instant. */
+  occurredAt: string;
+  /** Where the ranking came from: the model, or the fallback. */
+  source: 'model' | 'fallback' | null;
+}
+
+/**
+ * How many attributions of bugs are read at once.
+ *
+ * The read is bounded, and it is bounded on the rows that are **about the
+ * bug asked for**: the engine only answers with the decisions that name it,
+ * so the bound is about how many times one bug was traced and not about how
+ * many bugs the log holds.
+ */
+export const BUG_ATTRIBUTION_ROWS = 100;
+
+/**
+ * Reads the attribution of a bug.
+ *
+ * The attribution is a decision of the log, and the key of the bug is inside
+ * the detail of that decision. The rows are read by their kind and by the
+ * key the detail holds, so a decision this version cannot read is skipped
+ * rather than read as a decision about every bug.
+ *
+ * The newest decision wins: a bug that was traced again is traced to the
+ * pull request of the last time.
+ *
+ * @param issueKey the key of the bug, such as `PROJ-114`
+ * @returns the attribution of the bug, or `null` when nothing was traced to it
+ */
+export async function readBugAttribution(
+  issueKey: string,
+): Promise<BugAttributionRecord | null> {
+  await ensureSchema();
+  const rows = await selectRows<BugAttributionRowRaw>(
+    STATEMENTS.readBugAttributions,
+    [attributionPatternOf(issueKey), BUG_ATTRIBUTION_ROWS],
+    'the attribution of a bug',
+  );
+
+  for (const row of rows) {
+    if (typeof row.pr_key !== 'string' || row.pr_key.length === 0) {
+      throw new SqlDataError('invalid', 'The attribution of the bug does not make sense.');
+    }
+    const occurredAt = fromSqlDateTime(row.occurred_at);
+    if (occurredAt === null) {
+      throw new SqlDataError('invalid', 'The attribution of the bug does not make sense.');
+    }
+    if (typeof row.detail !== 'string') {
+      throw new SqlDataError('invalid', 'The attribution of the bug does not make sense.');
+    }
+
+    const detail = attributionDetailOf(row.detail);
+    if (detail === null || detail.issue !== issueKey) continue;
+
+    return { prKey: row.pr_key, occurredAt, source: detail.source };
+  }
+
+  return null;
+}
+
+/**
+ * The pattern that finds the decisions about one bug.
+ *
+ * The detail of a decision is a small JSON object, and the bug is written
+ * into it as a member. The pattern is the text the writer would have
+ * written — the key is put through `JSON.stringify`, so a key that carries
+ * a quote or a backslash is written the way the writer writes it — and it is
+ * bound as a value, never written into the statement.
+ *
+ * @param issueKey the key of the bug, such as `PROJ-114`
+ * @returns the pattern the engine looks for
+ */
+function attributionPatternOf(issueKey: string): string {
+  return `%"issue":${JSON.stringify(issueKey)}%`;
+}
+
+/**
+ * The bug a decision of the log is about.
+ *
+ * @param detail the detail of the decision
+ * @returns the key of the bug and where the ranking came from, or `null`
+ *   when the detail is not one this version can read
+ */
+function attributionDetailOf(
+  detail: string,
+): { issue: string; source: 'model' | 'fallback' | null } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(detail);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+
+  const record = parsed as Record<string, unknown>;
+  const issue = record['issue'];
+  if (typeof issue !== 'string') return null;
+
+  const source = record['source'];
+  if (source !== 'model' && source !== 'fallback' && source !== null) return null;
+
+  return { issue, source };
+}
+
+/**
+ * Reads the ownership row of one pull request.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @returns the row, or `null` when the pull request was never recorded
+ */
+export async function readOwnershipByPrKey(prKey: string): Promise<OwnershipRecordRead | null> {
+  await ensureSchema();
+  const rows = await selectRows<OwnershipRowRaw>(
+    STATEMENTS.readOwnershipByPrKey,
+    [prKey],
+    `the pull request ${prKey}`,
+  );
+
+  const row = rows[0];
+  if (row === undefined) return null;
+
+  if (
+    typeof row.pr_key !== 'string' ||
+    typeof row.author_id !== 'string' ||
+    typeof row.jira_keys !== 'string' ||
+    typeof row.summary !== 'string' ||
+    (row.reviewer_id !== null && typeof row.reviewer_id !== 'string')
+  ) {
+    throw new SqlDataError('invalid', 'The ownership row of the pull request does not make sense.');
+  }
+
+  const mergedAt = fromSqlDateTime(row.merged_at);
+
+  return {
+    prKey: row.pr_key,
+    authorId: row.author_id,
+    reviewerId: row.reviewer_id,
+    jiraKeys: row.jira_keys.length === 0 ? [] : row.jira_keys.split(','),
+    mergedAt,
+    summary: row.summary,
+  };
 }
 
 /**

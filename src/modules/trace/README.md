@@ -27,6 +27,10 @@ repository rather than in a plan document.
 | `onRejected.ts` | The handler of the declined event: the cleanup, and nothing else. |
 | `onBugCreated.ts` | The handler of the bug report: the filter, the cache, the candidates, the decision and the closed loop. |
 | `attribution.ts` | The attribution itself: the scope of the report, the ranking of the candidates, the grounding of the answer and the prompt. |
+| `bugPanel.ts` | The panel of a bug: the cause, the author, the workload and the assignment. It holds the failures of those reads, and it holds no catch of its own callers' making. |
+| `bugResolver.ts` | The resolver of the panel: one definition that reads and one that assigns. It holds no catch of its own — the module holds the failures. |
+| `reasons.ts` | The sentences the panel says, written once. |
+| `../../core/bugTrace.ts` | The rules of the panel: what a bug is `attributed`, `unattributed` or `unknown`, and when the assignment may be offered. |
 | `../../core/overlap.ts` | The rule of the overlap: which files of two pull requests are the same file. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title or its description. |
 | `../../api/bitbucket.ts` | The two reads of the platform: who wrote and approved the pull request, and which files it changed. |
@@ -188,6 +192,66 @@ twice carries a count of two for one bug. A failure of the closed loop
 therefore costs a missing risk weight, and it is said out loud; the other
 order would cost a count that is wrong.
 
+## The panel of a bug
+
+The `jira:issuePanel` module `pranata-bug-trace` is the surface a developer
+looks at when they open a bug. It answers two questions: **which pull request
+probably caused this bug**, and **who should hand it back to**.
+
+The panel reads what the attribution wrote and it reads nothing else of the
+world:
+
+| Step | What it reads | Where it reads it from |
+|---|---|---|
+| 1. The cause | The attribution of the bug — the newest `BUG_ATTRIBUTED` decision that names this bug — and the merge record of the pull request it names. | `delivery_event` and `pr_ownership` in `@forge/sql` |
+| 2. The author | The author of that pull request, as Jira names them. | The pull request, read from the platform |
+| 3. The workload | The work items the author is carrying. | The Teamwork Graph, with the Jira REST fallback of the client |
+| 4. The assignment | The bug, assigned to that author — **as the person who is looking**. | Jira, through the one write of the app |
+
+### The three states of the panel
+
+- **attributed** — a pull request was traced to the bug, and the panel shows
+  its number, its summary and when it landed.
+- **unattributed** — nothing was traced to the bug. It says so in a sentence,
+  and it offers nothing to press.
+- **unknown** — the app could not read what it remembers. It never says
+  "nothing was traced" for a bug it could not read (R9).
+
+A workload that could not be read is **not** an empty workload: an empty list
+says the author carries nothing, and a list that could not be read says the
+app does not know. The two are not the same, and the panel says which one it
+is.
+
+### The graph runs in the resolver, and nowhere else
+
+The Teamwork Graph runs as the **person who is looking**, and a trigger has
+no person. So the client is reached **only from the resolver of the panel**,
+and the guard in `src/data/twgClient.test.ts` holds that: it reads the
+manifest, walks the imports of every trigger handler, and fails when the
+graph is reachable from one of them.
+
+The **team** half of the context is not reachable: the app holds no team id,
+so `readTeamMembers` is not called by the panel. What the panel shows is the
+**workload** of the author.
+
+### The assignment
+
+The panel offers the button **"Assign to the author"** only when the panel
+knows both the bug and the person: a pull request whose author the platform
+does not carry an Atlassian account for has nobody to assign the bug to, and
+the panel says that rather than offering a button that cannot work.
+
+The assignment is made with the permissions of the person who pressed it, and
+the panel says what happened: it was assigned, Jira refused it, or Jira could
+not be reached. Nothing is written anywhere else.
+
+### The bug the panel is about
+
+The bug is named by the **server's own context** first — the platform names
+the issue the panel was opened for — and the words of the page are the
+fallback. The context wins over the page, so a page may not name another bug
+while the platform names one.
+
 ## The trigger
 
 | Event | Handler | What it does |
@@ -214,3 +278,10 @@ order would cost a count that is wrong.
 | The model that cannot be reached names no pull request at all | A guess that is dressed as the verdict of the model. |
 | The decision is written before the closed loop, and the loop is left alone when the decision fails | A count of two for one bug. |
 | The prompt of the ranking fits the budget of one call | A call that the platform refuses to make. |
+| The panel shows the cause and the workload when the graph answers | A panel that shows nothing when the app knows something. |
+| The panel shows the workload of Jira when the graph did not answer | A workload that is lost when the graph is refused. |
+| The panel says that no pull request was traced to the bug | A bug that is blamed on nothing, or on a guess. |
+| The panel says that it could not tell when the store could not be read | A bug that is reported as untraced when the app only failed to look. |
+| The panel does not offer the assignment when Jira cannot name the author | A button that cannot work. |
+| The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about. |
+| The graph is never reachable from a trigger | A call to the graph with no person behind it. |

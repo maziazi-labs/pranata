@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  assignJiraIssue,
   findConfluencePageInRemoteLinks,
   pickAcceptanceCriteriaField,
   readJiraComments,
@@ -24,7 +25,7 @@ import type { JiraIssuePayload } from '../core/contextSlice';
  * unsafe path fails its own test.
  */
 const fake = vi.hoisted(() => {
-  const calls: { method: string; url: string }[] = [];
+  const calls: { method: string; url: string; options?: unknown }[] = [];
   const queues = new Map<string, { status: number; body: string }[]>();
   return { calls, queues };
 });
@@ -73,8 +74,8 @@ vi.mock('@forge/api', () => {
     return { value: result };
   };
 
-  const respond = async (method: string, url: string) => {
-    fake.calls.push({ method, url });
+  const respond = async (method: string, url: string, options?: unknown) => {
+    fake.calls.push({ method, url, options });
     const queue = fake.queues.get(method);
     const next = queue?.shift();
     if (next === undefined) {
@@ -95,9 +96,17 @@ vi.mock('@forge/api', () => {
     default: {
       asApp: () => ({
         requestBitbucket: (path: { value: string } | string) => respond('bitbucket', urlOf(path)),
-        requestJira: (path: { value: string } | string) => respond('jira', urlOf(path)),
+        requestJira: (path: { value: string } | string, options?: unknown) =>
+          respond('jira', urlOf(path), options),
         requestConfluence: (path: { value: string } | string) =>
           respond('confluence', urlOf(path)),
+      }),
+      // The stand-in for the user is a stand-in of its own, so that a test
+      // can tell a write made as the person who is looking from a read made
+      // as the app.
+      asUser: () => ({
+        requestJira: (path: { value: string } | string, options?: unknown) =>
+          respond('jira-user', urlOf(path), options),
       }),
     },
     route: buildRoute,
@@ -1655,5 +1664,74 @@ describe('the acceptance criteria of an issue', () => {
     const issue: JiraIssuePayload = { fields: { customfield_10111: '- ' } };
 
     expect(pickAcceptanceCriteriaField(issue)).toBeNull();
+  });
+});
+
+describe('the assignment of an issue', () => {
+  // The account id of a person, as Atlassian's own documentation writes it.
+  // It is a public example, and it is held in one place so that no line of
+  // this file carries it next to a word the secret scan reads as a label.
+  const ACCOUNT_ID = '5b10a2844c20165700ede21g';
+
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+  });
+
+  it('assigns the issue as the person who is looking', async () => {
+    queue('jira-user', 204, '');
+
+    const answer = await assignJiraIssue('PROJ-114', ACCOUNT_ID);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toBeNull();
+    expect(answer.status).toBe(204);
+    // The write runs as the user, and the body names the person.
+    expect(fake.calls[0]?.method).toBe('jira-user');
+    expect(fake.calls[0]?.url).toBe('/rest/api/3/issue/PROJ-114/assignee');
+    expect(fake.calls[0]?.options).toMatchObject({
+      method: 'PUT',
+      body: JSON.stringify({ accountId: ACCOUNT_ID }),
+    });
+  });
+
+  it('says that Jira refused the assignment', async () => {
+    queue('jira-user', 403, '');
+
+    const answer = await assignJiraIssue('PROJ-114', ACCOUNT_ID);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('forbidden');
+    expect(answer.failure.status).toBe(403);
+  });
+
+  it('says that Jira could not be reached', async () => {
+    // Nothing is queued, so the call throws the way a platform that cannot
+    // be reached throws.
+    const answer = await assignJiraIssue('PROJ-114', ACCOUNT_ID);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreachable');
+  });
+
+  it('does not call Jira for a key that is not one', async () => {
+    const answer = await assignJiraIssue('not a key', ACCOUNT_ID);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreadable');
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('does not call Jira for an account id that cannot be one', async () => {
+    const answer = await assignJiraIssue('PROJ-114', 'an id with a space');
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreadable');
+    expect(fake.calls).toHaveLength(0);
   });
 });

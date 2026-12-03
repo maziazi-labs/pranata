@@ -5,6 +5,7 @@ import {
   listRepositoryPaths,
   postPullRequestComment,
   readPullRequest,
+  readPullRequestAuthor,
   readPullRequestCommits,
   readPullRequestDiff,
   readPullRequestDiffstat,
@@ -1691,5 +1692,72 @@ describe('the people of a pull request', () => {
     const answer = await readPullRequestOwnership(repository, 7);
 
     expect(answer.ok).toBe(false);
+  });
+});
+
+describe('the author of a pull request, as Jira names them', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+    fake.handlers.clear();
+  });
+
+  it('reads the account id and the name of the author', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        id: 7,
+        author: { uuid: 'account-1', account_id: '5b10a2844c20165700ede21g', display_name: 'Sam Lee' },
+      }),
+    );
+
+    const answer = await readPullRequestAuthor(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.accountId).toBe('5b10a2844c20165700ede21g');
+    expect(answer.value.displayName).toBe('Sam Lee');
+  });
+
+  it('says that the author has no Atlassian account when the platform carries none', async () => {
+    // The account id is not always there: an author of an account that was
+    // never linked to an Atlassian account has none, and the caller is told
+    // so rather than given an empty one.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ id: 7, author: { uuid: 'account-1', display_name: 'Sam Lee' } }),
+    );
+
+    const answer = await readPullRequestAuthor(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.accountId).toBeNull();
+    expect(answer.value.displayName).toBe('Sam Lee');
+  });
+
+  it('says that the author could not be read when the platform names none', async () => {
+    // Every pull request has an author, so a body without one is not a shape
+    // this app reads: the caller is told that the author could not be read,
+    // not that the pull request has no author.
+    queue('bitbucket', 200, JSON.stringify({ id: 7 }));
+
+    const answer = await readPullRequestAuthor(repository, 7);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreadable');
+    expect(answer.failure.status).toBe(200);
+  });
+
+  it('does not call the platform for a pull request that has no number', async () => {
+    const answer = await readPullRequestAuthor(repository, 0);
+
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.failure.code).toBe('unreadable');
+    expect(fake.calls).toHaveLength(0);
   });
 });

@@ -1,7 +1,9 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readAssignedWorkItems, readTeamMembers } from './twgClient';
@@ -503,64 +505,178 @@ describe('the members of a team', () => {
 
 describe('the bound of the client', () => {
   const APP = fileURLToPath(new URL('../../', import.meta.url));
-  const MODULES = path.join(APP, 'src', 'modules');
+  const SRC = path.join(APP, 'src');
+  const MANIFEST = readFileSync(path.join(APP, 'manifest.yml'), 'utf8');
+  const CLIENT = path.join(SRC, 'data', 'twgClient.ts');
 
-  /** Every file of the modules of the app, read as text. */
-  function sourcesOf(directory: string): { file: string; source: string }[] {
-    const files: { file: string; source: string }[] = [];
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const full = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        files.push(...sourcesOf(full));
-        continue;
-      }
-      if (!entry.name.endsWith('.ts')) continue;
-      files.push({ file: full, source: readFileSync(full, 'utf8') });
+  /**
+   * The handler of every function of the app, by function key.
+   *
+   * @param manifest the manifest of the app
+   * @returns the handler of every function it declares
+   */
+  function handlersByKey(manifest: string): Map<string, string> {
+    const handlers = new Map<string, string>();
+    for (const match of manifest.matchAll(/^\s*- key: (\S+)\n\s+handler: (\S+)/gm)) {
+      handlers.set(match[1] ?? '', match[2] ?? '');
     }
-    return files;
+    return handlers;
   }
 
   /**
-   * Whether a source imports this client.
+   * The function keys the triggers of the app name.
    *
-   * The rule is about the modules of the app, and the modules are the files
-   * under `src/modules` — so the rule is asked of a source, not of a path.
-   * That keeps the check honest about what it looks at.
+   * The triggers are the entries the platform calls on its own — the pull
+   * request events, the bug event and the sweep. A trigger runs with no
+   * person behind it, and the graph has no person to run as.
+   *
+   * @param manifest the manifest of the app
+   * @returns the keys of the functions a trigger names
    */
-  function importsTheClient(source: string): boolean {
-    return /from\s+['"][^'"]*twgClient(\.js)?['"]/.test(source);
+  function triggerFunctionKeys(manifest: string): string[] {
+    const lines = manifest.split('\n');
+    const keys: string[] = [];
+    for (const section of ['trigger', 'scheduledTrigger']) {
+      const header = new RegExp(`^\\s*${section}:\\s*$`);
+      const start = lines.findIndex((line) => header.test(line));
+      if (start === -1) continue;
+      const indent = lines[start]?.match(/^\s*/)?.[0].length ?? 0;
+      for (const line of lines.slice(start + 1)) {
+        const lineIndent = line.match(/^\s*/)?.[0].length ?? 0;
+        if (line.trim() !== '' && lineIndent <= indent) break;
+        const key = line.match(/^\s*function: (\S+)\s*$/)?.[1];
+        if (key !== undefined) keys.push(key);
+      }
+    }
+    return keys;
   }
 
-  it('is never imported by a module of the app', () => {
+  /**
+   * The file a handler names.
+   *
+   * @param handler the handler of a function, as `path.export`
+   * @returns the file of the handler
+   */
+  function fileOf(handler: string): string {
+    const file = handler.split('.')[0] ?? '';
+    return path.join(SRC, `${file}.ts`);
+  }
+
+  /**
+   * The relative modules a file loads, read by the compiler's own parser.
+   *
+   * A pattern cannot tell a comment from a string from a real import, and
+   * the two mistakes it makes are the two that matter: it hides an import
+   * that is really there, and it fails over a sentence that is not.
+   *
+   * @param file the file to read
+   * @returns the names of the modules it loads
+   */
+  function loadsOf(file: string): string[] {
+    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+    const names: string[] = [];
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const specifier = node.moduleSpecifier;
+        if (specifier !== undefined && ts.isStringLiteral(specifier)) names.push(specifier.text);
+      }
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const specifier = node.arguments[0];
+        if (specifier !== undefined && ts.isStringLiteral(specifier)) names.push(specifier.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+
+    visit(source);
+    return names;
+  }
+
+  /**
+   * The file a relative import names.
+   *
+   * @param from the file that holds the import
+   * @param specifier the name the import holds
+   * @returns the file, or `null` when the name resolves to no file
+   */
+  function resolveRelative(from: string, specifier: string): string | null {
+    const target = path.resolve(path.dirname(from), specifier);
+    const candidates = [
+      target,
+      `${target}.ts`,
+      `${target}.tsx`,
+      path.join(target, 'index.ts'),
+      path.join(target, 'index.tsx'),
+    ];
+    if (target.endsWith('.js')) candidates.unshift(`${target.slice(0, -'.js'.length)}.ts`);
+    return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
+  }
+
+  /**
+   * Every file a file reaches through its relative imports.
+   *
+   * @param file the file to walk from
+   * @returns the files it reaches, itself among them
+   */
+  function reachableFiles(file: string): Set<string> {
+    const seen = new Set<string>();
+    const visit = (current: string): void => {
+      if (seen.has(current)) return;
+      seen.add(current);
+      for (const specifier of loadsOf(current)) {
+        if (!specifier.startsWith('.')) continue;
+        const resolved = resolveRelative(current, specifier);
+        if (resolved !== null) visit(resolved);
+      }
+    };
+    visit(file);
+    return seen;
+  }
+
+  it('is never reached from a trigger', () => {
     // The graph runs as the person who is looking, and a trigger has no
-    // person: a module that imported this client would call a method that
-    // does not exist there. The check reads the sources of every module, so
-    // a module added later is covered as well.
-    const offenders = sourcesOf(MODULES)
-      .filter((file) => importsTheClient(file.source))
-      .map((file) => path.relative(APP, file.file));
+    // person: a trigger that reached this client would call a method that
+    // does not exist there. The walk starts from the manifest, so a trigger
+    // that is added later is covered as well, and it follows the imports,
+    // so the client is caught even when a file in between names it.
+    const handlers = handlersByKey(MANIFEST);
+    const offenders: string[] = [];
+    for (const key of triggerFunctionKeys(MANIFEST)) {
+      const handler = handlers.get(key);
+      if (handler === undefined) throw new Error(`the trigger of ${key} names no function`);
+      for (const file of reachableFiles(fileOf(handler))) {
+        if (file === CLIENT) offenders.push(`${key} → ${path.relative(APP, file)}`);
+      }
+    }
 
     expect(offenders).toEqual([]);
   });
 
-  it('looks at the modules of the app, and at the trigger handlers among them', () => {
-    const files = sourcesOf(MODULES).map((file) => path.relative(APP, file.file));
+  it('is reached from the resolver of the panel', () => {
+    // The scan is not vacuous: the resolver of the Bug Trace panel does
+    // reach the client, through the module that reads the workload.
+    const handlers = handlersByKey(MANIFEST);
+    const handler = handlers.get('pranata-bug-resolver');
+    if (handler === undefined) throw new Error('the resolver of the panel names no function');
 
-    // The scan is not vacuous: it reads the modules of the app, and the
-    // trigger handlers are among them. A trigger handler that is added
-    // later is covered by the same scan, without this list having to
-    // name it.
-    expect(files.length).toBeGreaterThan(0);
-    expect(files).toContain(path.join('src', 'modules', 'check', 'onPullRequest.ts'));
-    expect(files).toContain(path.join('src', 'modules', 'trace', 'onMergedFanout.ts'));
+    const reached = [...reachableFiles(fileOf(handler))];
+
+    expect(reached).toContain(CLIENT);
   });
 
-  it('would catch a module that imported it', () => {
-    expect(importsTheClient("import { readTeamMembers } from '../../data/twgClient';")).toBe(
-      true,
-    );
-    expect(importsTheClient("import { readTeamMembers } from '../../data/otherClient';")).toBe(
-      false,
-    );
+  it('sees the client in a file that imports it', () => {
+    // The walk reads the imports with the compiler's parser, so it sees the
+    // one in a file of its own and it does not see one in a sentence.
+    const directory = mkdtempSync(path.join(tmpdir(), 'pranata-twg-'));
+    const file = path.join(directory, 'sample.ts');
+    writeFileSync(file, "import { readTeamMembers } from './client';\n", 'utf8');
+    const client = path.join(directory, 'client.ts');
+    writeFileSync(client, 'export const readTeamMembers = 1;\n', 'utf8');
+
+    try {
+      expect([...reachableFiles(file)]).toContain(client);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
