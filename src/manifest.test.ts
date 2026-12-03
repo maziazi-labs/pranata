@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
@@ -23,7 +23,9 @@ import type { MappingConfig } from '@forge/manifest';
  * - a handler is held to the export the manifest names, read from the source
  *   with the TypeScript compiler rather than with a pattern;
  * - a scope is held to the scope the platform requires for the event the app
- *   subscribes to, out of the platform's own table.
+ *   subscribes to, out of the platform's own table;
+ * - an event a module README promises the platform delivers is subscribed in
+ *   the manifest, and no event handler of a module is left unwired.
  *
  * What the tests cannot hold is the platform's verdict on a live site: the
  * rule that a Bitbucket scope may not live with a site scope runs in the
@@ -154,6 +156,90 @@ function handlerFile(handler: string): string | null {
   return null;
 }
 
+/**
+ * The event handlers of the modules, as the platform would read them.
+ *
+ * An event handler is named `on…` by the convention of the modules: it is
+ * written for one event, and the platform calls it when that event happens.
+ * The files of the tests are left out, because a test is not a handler.
+ */
+function moduleEventHandlers(): string[] {
+  const modulesDirectory = join(repoRoot, handlersDirectory, 'modules');
+  const handlers: string[] = [];
+
+  for (const entry of readdirSync(modulesDirectory, { recursive: true, encoding: 'utf8' })) {
+    if (!entry.endsWith('.ts') && !entry.endsWith('.tsx')) continue;
+    if (entry.includes('.test.')) continue;
+
+    const file = join(modulesDirectory, entry);
+    const withoutExtension = relative(modulesDirectory, file)
+      .replace(/\\/g, '/')
+      .replace(/\.tsx?$/, '');
+
+    for (const name of exportedNames(file)) {
+      if (!/^on[A-Z]/.test(name)) continue;
+      handlers.push(`modules/${withoutExtension}.${name}`);
+    }
+  }
+
+  return handlers.sort();
+}
+
+/**
+ * One event a module README promises the platform delivers.
+ */
+interface PromisedEvent {
+  /** The event, such as `avi:jira:created:issue`. */
+  event: string;
+  /** The handler the README names, such as `onBugCreated`. */
+  handler: string;
+}
+
+/**
+ * The events the modules promise in their READMEs.
+ *
+ * The trigger table of a module README is a promise about the platform: it
+ * says which event reaches which handler. The promise is read here from the
+ * README itself, so a row that is added there and not to the manifest is a
+ * promise the app does not keep.
+ */
+function promisedEvents(): PromisedEvent[] {
+  const modulesDirectory = join(repoRoot, handlersDirectory, 'modules');
+  const promised: PromisedEvent[] = [];
+
+  for (const entry of readdirSync(modulesDirectory, { recursive: true, encoding: 'utf8' })) {
+    if (!entry.endsWith('README.md')) continue;
+
+    const readme = readFileSync(join(modulesDirectory, entry), 'utf8');
+    for (const row of readme.split('\n')) {
+      const cells = row.split('|').map((cell) => cell.trim());
+      if (cells.length < 3) continue;
+
+      const event = cells[1]?.replace(/`/g, '') ?? '';
+      const handler = cells[2]?.replace(/`/g, '') ?? '';
+      if (!event.startsWith('avi:')) continue;
+
+      promised.push({ event, handler });
+    }
+  }
+
+  return promised;
+}
+
+/**
+ * The handler the platform reaches for an event.
+ *
+ * @param event the event, such as `avi:jira:created:issue`
+ * @returns the handler of the function the trigger names, or `null` when no
+ *   trigger subscribes to the event
+ */
+function handlerOfEvent(event: string): string | null {
+  const trigger = triggers.find((candidate) => candidate.events.includes(event));
+  if (trigger === undefined) return null;
+  const module = functions.find((candidate) => candidate.key === trigger.function);
+  return module?.handler ?? null;
+}
+
 describe('the manifest of the app', () => {
   it('passes the validation of the platform', () => {
     expect(validated.errors ?? []).toEqual([]);
@@ -253,5 +339,29 @@ describe('the manifest of the app', () => {
     expect(broken).toEqual([]);
     expect(timed.map((module) => module.key)).toEqual(['pranata-watch-sweep']);
     expect(timed[0]?.timeoutSeconds).toBe(30);
+  });
+
+  it('subscribes to every event a module promises', () => {
+    const broken: string[] = [];
+
+    for (const promised of promisedEvents()) {
+      const handler = handlerOfEvent(promised.event);
+      if (handler === null) {
+        broken.push(`${promised.event}: no trigger subscribes to it`);
+        continue;
+      }
+      if (!handler.endsWith(`.${promised.handler}`)) {
+        broken.push(`${promised.event}: the trigger reaches ${handler}, not ${promised.handler}`);
+      }
+    }
+
+    expect(broken).toEqual([]);
+  });
+
+  it('wires every event handler of a module to the platform', () => {
+    const wired = new Set(functions.map((module) => module.handler ?? ''));
+    const unwired = moduleEventHandlers().filter((handler) => !wired.has(handler));
+
+    expect(unwired).toEqual([]);
   });
 });
