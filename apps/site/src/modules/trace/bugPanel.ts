@@ -13,6 +13,16 @@
  *   and the workload that person is carrying is read from the Teamwork
  *   Graph, with the Jira REST fallback the client already carries.
  *
+ * **The second question is degraded in this app, and the panel says so.** The
+ * pull request a bug was traced to lives in the **other** app of Pranata —
+ * the one that reads Bitbucket — and this app may not read Bitbucket at
+ * all: the read of the author ends in the same refusal every time, so the
+ * panel reports `unknown` for the author, and the one-click assign is not
+ * offered, because there is nobody it may name. The shape the panel takes
+ * when the attribution is replaced by the **likely owner** — the people who
+ * own the module a report names, read from the Teamwork Graph — is the open
+ * work of the split.
+ *
  * The rules are the core's (`src/core/bugTrace.ts`) and the sentences are
  * this module's (`./reasons.ts`).
  *

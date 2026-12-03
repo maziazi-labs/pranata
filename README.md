@@ -11,7 +11,7 @@ Pranata is therefore **two normal apps on GA features**, both installed from the
 | App | Directory | What it owns | Scopes |
 |---|---|---|---|
 | **Pranata (Bitbucket)** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
-| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: the attribution of a bug and the assignment of it | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:team:atlassian`, `storage:app` |
+| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: the attribution of a bug and the assignment of it — **both degraded today**, the attribution finds no candidate and the assignment is not offered; the **likely owner** is to replace them | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:team:atlassian`, `storage:app` |
 
 The two apps **share no data**: each has its own database, its own key-value store and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
 
@@ -34,7 +34,7 @@ Context for a pull request lives in **Jira** (tickets and acceptance criteria) a
                                            at a module
 ```
 
-Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop.
+Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **That loop does not close across the two apps today** — each app has its own database, and the history the site app writes is not the history the Check module reads. It is written down rather than hidden.
 
 ### Native Atlassian Forge Architecture
 
@@ -200,7 +200,7 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 
 **`apps/site/manifest.yml` — "Pranata"**
 
-- **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner of the module it names.
+- **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner of the module it names. **The assignment to the owner of the module is the open work of the split**; today the panel names nobody, because the author of the pull request lives in the other app.
 - **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope.
 - **Teamwork Graph (`read:graph:issue:jira`, `read:graph:team:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 - **Forge Storage (`storage:app`):** Its own `@forge/kvs` and its own `@forge/sql`. The two apps share no data, and neither may read the store of the other.
