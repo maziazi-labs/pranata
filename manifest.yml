@@ -54,6 +54,12 @@ modules:
     # left in the store.
     - key: pranata-trace-declined
       handler: modules/trace/onRejected.onRejected
+    # The handler of the bug report. The platform calls it when a Jira issue
+    # is created: it is the entry of the attribution, and the only handler of
+    # the app that reads a site event. It runs at the platform's default
+    # timeout, like every other handler a trigger reaches.
+    - key: pranata-trace-bug
+      handler: modules/trace/onBugCreated.onBugCreated
     # The handler of the Rovo agent. It answers one question — what the check
     # found in a pull request — out of the store, and it reads: a pull request
     # the app already checked costs no model call at all, and a pull request
@@ -195,6 +201,16 @@ modules:
       function: pranata-trace-declined
       events:
         - avi:bitbucket:rejected:pullrequest
+    # The trigger of the attribution. The platform calls it when a Jira issue
+    # is created, and the handler it reaches is the entry of the attribution:
+    # it finds the pull requests that touched the files the report names and
+    # writes down the one that probably caused it. It is the one event of the
+    # app that comes from Jira, and it needs the scope `read:jira-work`, which
+    # the app already declares for the Jira reads of the Check module.
+    - key: pranata-trace-bug-created
+      function: pranata-trace-bug
+      events:
+        - avi:jira:created:issue
 
   # The watchdog of the Watch module. The platform calls it every hour, and
   # the sweep it runs looks at the index of the open pull requests and reminds
