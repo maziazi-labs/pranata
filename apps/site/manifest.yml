@@ -1,0 +1,111 @@
+# Pranata — the app that reads Jira.
+#
+# This is one of the two apps of Pranata. The platform does not let one app
+# hold a pull request scope and a site scope at the same time, so the app
+# that reads Bitbucket may not read Jira, and the app that reads Jira may not
+# read Bitbucket. This one holds the site half: the Bug Trace panel a Jira
+# issue carries, the resolver that answers it, and the trigger that reads
+# the report.
+#
+# Run `forge register` in this directory and replace the placeholder app ID
+# with the registered Forge app ID.
+app:
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs22.x
+
+modules:
+  # The handlers of the app. Neither of them carries a `timeoutSeconds`: the
+  # platform's own lint allows a custom timeout on a function that a
+  # `consumer` or a `scheduledTrigger` references, and rejects one on a
+  # function that a trigger, an action or a panel reaches (`@forge/lint`, the
+  # function timeout linter).
+  function:
+    # The handler of the bug report. The platform calls it when a Jira issue
+    # is created: it is the entry of the attribution, and the only handler of
+    # the app that reads a site event. It runs at the platform's default
+    # timeout, like every other handler a trigger reaches.
+    - key: pranata-trace-bug
+      handler: modules/trace/onBugCreated.onBugCreated
+    # The resolver of the Bug Trace panel — the panel of the Trace module a
+    # Jira issue carries. It defines two things: one that reads the
+    # attribution the Trace module wrote, and one that assigns the bug to the
+    # person the panel names. The reading one writes nothing; the writing one
+    # writes only when a person pressed the button, and it writes with the
+    # permissions of the person who pressed it.
+    - key: pranata-bug-resolver
+      handler: modules/trace/bugResolver.handler
+
+  # The trigger of the attribution. The platform calls it when a Jira issue
+  # is created, and the handler it reaches is the entry of the attribution:
+  # it finds the pull requests that touched the files the report names and
+  # writes down the one that probably caused it.
+  trigger:
+    - key: pranata-trace-bug-created
+      function: pranata-trace-bug
+      events:
+        - avi:jira:created:issue
+
+  # The panel of the Trace module that a Jira issue carries: the pull
+  # request the bug is probably caused by, the workload of the author of
+  # that pull request, and the button that assigns the bug to them. It
+  # reads the attribution the Trace module wrote, and it runs the Teamwork
+  # Graph as the person who is looking.
+  jira:issuePanel:
+    - key: pranata-bug-trace
+      resource: pranata-bug-trace-ui
+      render: native
+      resolver:
+        function: pranata-bug-resolver
+      title: Pranata Trace
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  # The durable store of the app: the decisions of the attribution. One
+  # module per app, and the engine is MySQL (the platform's TiDB). Adding
+  # this module to an app that is already installed forces a major version
+  # upgrade, so it is declared once and never moved.
+  sql:
+    - key: pranata-sql
+      engine: mysql
+
+  # The reasoning layer: `@forge/llm` needs this module to be enabled. The
+  # class of model that answers is chosen per job at run time, from the
+  # catalogue the platform lists, so the app follows the platform rather than
+  # a model id written down here. Like the `sql` module, adding it to an app
+  # that is already installed forces a major version upgrade, so it is
+  # declared once and never moved.
+  llm:
+    - key: pranata-llm
+      model:
+        - claude
+
+permissions:
+  scopes:
+    # The scope of the read of a ticket: the bug report the panel is about,
+    # and the ticket the pull request app may not read.
+    - read:jira-work
+    # The scope of the one Jira write of the app: the assignment of a bug to
+    # the person the panel names. The write is made from the Bug Trace
+    # panel, as the person who is looking, and it needs the write scope of
+    # Jira to be there at all.
+    - write:jira-work
+    # The scope of the Confluence page the app reads. The client calls the
+    # version 2 endpoint (`src/api/confluence.ts`), and that endpoint is
+    # covered by `read:page:confluence` and not by the summary scope.
+    - read:page:confluence
+    # The granular scopes of the Teamwork Graph: the one way the app reads a
+    # Jira work item and a team without asking for a site scope of its own.
+    # The client of the app is `src/data/twgClient.ts`, and without these two
+    # scopes the platform's own lint warns that the app calls Teamwork Graph
+    # and does not declare that it may.
+    - read:graph:issue:jira
+    - read:graph:team:atlassian
+    # The scope of the app's own storage.
+    - storage:app
+
+resources:
+  # The page of the Bug Trace panel: the pull request the bug is probably
+  # caused by, the workload of its author, and the button that assigns the
+  # bug to them.
+  - key: pranata-bug-trace-ui
+    path: src/frontend/bugPanel.tsx
