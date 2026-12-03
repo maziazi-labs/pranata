@@ -1,68 +1,66 @@
 /**
  * The sentences the Trace module says about a bug.
  *
- * Every reason a person reads about the attribution of a bug is written down
- * here, once, in the shape the naming document fixes: a sentence says what
- * was observed, names the artifact it concerns, and says plainly when
+ * Every reason a person reads about the likely owner of a bug is written
+ * down here, once, in the shape the naming document fixes: a sentence says
+ * what was observed, names the artifact it concerns, and says plainly when
  * something could not be read.
+ *
+ * The panel of this app names **no pull request**: the pull request that
+ * caused a bug lives in the other app of Pranata, and this app may not read
+ * it. The sentences here are therefore about the likely owner and about what
+ * could not be read.
  *
  * The sentences of the Check module live in `src/modules/check/reasons.ts`
  * and are not repeated here; this file holds the ones the bug panel owns.
  */
 
-/** The badge the panel shows when a pull request was traced to the bug. */
-export const PANEL_BADGE_TRACED = 'Traced';
+/** The badge the panel shows when a likely owner was found. */
+export const PANEL_BADGE_OWNER_NAMED = 'Likely owner';
 
-/** The badge the panel shows when nothing was traced to the bug. */
-export const PANEL_BADGE_NOT_TRACED = 'Not traced';
+/** The badge the panel shows when no issue that names the module is assigned. */
+export const PANEL_BADGE_NO_OWNER = 'No likely owner';
 
-/** The badge the panel shows when the app could not read what it remembers. */
+/** The badge the panel shows when the app could not read what it needs. */
 export const PANEL_BADGE_UNKNOWN = 'Unknown';
 
-/** The headline the panel shows when a pull request was traced to the bug. */
-export const REASON_PANEL_TRACED = 'This bug is probably caused by a pull request.';
-
-/** The headline the panel shows when nothing was traced to the bug. */
-export const REASON_PANEL_NOT_TRACED = 'No pull request has been traced to this bug yet.';
+/**
+ * The headline the panel shows when a likely owner was found.
+ *
+ * The owner is a **likely** one: it is the person who carries the most of
+ * the issues that mention the modules the bug names, and the panel says so.
+ */
+export const REASON_PANEL_OWNER_NAMED =
+  'This bug is probably owned by the person below — they carry the most issues that mention the modules it names.';
 
 /**
- * The headline the panel shows when the app could not read what it remembers.
+ * The headline the panel shows when nobody carries the module.
  *
- * A bug that could not be traced is not a bug that has no cause: the app
- * does not know, and it says so.
+ * The reads worked and there is nobody: that is an answer, and it is not a
+ * failure.
+ */
+export const REASON_PANEL_NO_OWNER =
+  'No issue that mentions the modules this bug names is assigned to anybody.';
+
+/**
+ * The headline the panel shows when the app could not read what it needs.
+ *
+ * A bug whose owner could not be found is not a bug that has no owner: the
+ * app does not know, and it says so.
  */
 export const REASON_PANEL_STATE_UNREADABLE =
-  "Couldn't trace this bug — the app could not read what it remembers.";
+  "Couldn't find the likely owner — the app could not read what it needs.";
 
-/** The attribution of the bug could not be read. */
-export const REASON_ATTRIBUTION_UNREADABLE =
-  "Couldn't trace this bug — the attribution could not be read.";
+/** The bug itself could not be read. */
+export const REASON_ISSUE_UNREADABLE =
+  "Couldn't find the likely owner — this bug could not be read.";
 
-/**
- * The merge of the pull request could not be read.
- *
- * The pull request is still named — its number is in the attribution — so
- * the panel says that only the number is shown.
- */
-export const REASON_MERGE_RECORD_UNREADABLE =
-  'The merge of the pull request could not be read, so only its number is shown.';
+/** The issues that mention the modules of the bug could not be read. */
+export const REASON_MODULE_SEARCH_UNREADABLE =
+  "Couldn't find the likely owner — the issues that mention the modules could not be read.";
 
-/** The author of the pull request could not be read. */
-export const REASON_AUTHOR_UNREADABLE = "Couldn't read the author of the pull request.";
-
-/**
- * The author of the pull request has no Atlassian account.
- *
- * Jira names its people by an account id, and the pull request platform
- * does not always carry one. Without it there is nobody to assign the bug
- * to, and the panel says that instead of offering a button that cannot
- * work.
- */
-export const REASON_AUTHOR_UNMATCHED =
-  'The author of the pull request could not be matched to an Atlassian account, so the assignment is not offered.';
-
-/** The workload of the author could not be read. */
-export const REASON_WORKLOAD_UNREADABLE = "Couldn't read the workload of the author.";
+/** The workload of the likely owner could not be read. */
+export const REASON_WORKLOAD_UNREADABLE = "Couldn't read the workload of the likely owner.";
 
 /**
  * The Teamwork Graph did not answer, and Jira answered instead.
@@ -72,20 +70,17 @@ export const REASON_WORKLOAD_UNREADABLE = "Couldn't read the workload of the aut
 export const REASON_WORKLOAD_FROM_JIRA =
   'The Teamwork Graph did not answer, so the workload comes from Jira.';
 
-/** The button that assigns the bug to the author of the pull request. */
-export const BUTTON_ASSIGN_TO_AUTHOR = 'Assign to the author';
+/** The button that assigns the bug to the likely owner. */
+export const BUTTON_ASSIGN_TO_OWNER = 'Assign to the owner';
 
-/** The label of the pull request a bug is traced to. */
-export const LABEL_PULL_REQUEST = 'Pull request';
+/** The label of the likely owner. */
+export const LABEL_OWNER = 'Likely owner';
 
-/** The label of the merge of the pull request. */
-export const LABEL_MERGED = 'Merged';
+/** The label of the modules the bug names. */
+export const LABEL_MODULES = 'The modules this bug names';
 
-/** The label of the workload of the author. */
-export const LABEL_WORKLOAD = 'What the author is carrying';
-
-/** The label of the source of the attribution. */
-export const LABEL_ATTRIBUTION_SOURCE = 'How it was traced';
+/** The label of the workload of the likely owner. */
+export const LABEL_WORKLOAD = 'What the likely owner is carrying';
 
 /**
  * The sentence that says the graph did not answer, and Jira did.
@@ -97,14 +92,14 @@ export function workloadFromJiraSentence(): string {
 }
 
 /**
- * The sentence that says the bug was assigned to its author.
+ * The sentence that says the bug was assigned to its likely owner.
  *
  * @param issueKey the key of the bug, such as `PROJ-114`
- * @param displayName the name the author is shown under, when there is one
+ * @param displayName the name the owner is shown under, when there is one
  * @returns the sentence
  */
 export function assignedSentence(issueKey: string, displayName: string | null): string {
-  const who = displayName === null || displayName.length === 0 ? 'the author' : displayName;
+  const who = displayName === null || displayName.length === 0 ? 'the likely owner' : displayName;
   return `Assigned ${issueKey} to ${who}.`;
 }
 
@@ -132,28 +127,14 @@ export function assignUnavailableSentence(issueKey: string): string {
  * The sentence that says the bug was not assigned because there is nobody
  * to assign it to.
  *
- * The author of the pull request is known to the pull request platform and
- * not to Jira, and a bug cannot be given to a person Jira cannot name.
+ * The panel may name nobody when no issue that mentions the modules of the
+ * bug is assigned, and a bug cannot be given to a person nobody may name.
  *
  * @param issueKey the key of the bug, such as `PROJ-114`
  * @returns the sentence
  */
-export function assignWithoutAuthorSentence(issueKey: string): string {
-  return `Couldn't assign ${issueKey} — Jira does not know the author of the pull request.`;
-}
-
-/**
- * The sentence that says the bug was not assigned because nothing was
- * traced to it.
- *
- * There is no pull request to assign the bug from, so there is nobody to
- * assign it to — and Jira never refused anything.
- *
- * @param issueKey the key of the bug, such as `PROJ-114`
- * @returns the sentence
- */
-export function assignWithoutCauseSentence(issueKey: string): string {
-  return `Couldn't assign ${issueKey} — no pull request has been traced to this bug.`;
+export function assignWithoutOwnerSentence(issueKey: string): string {
+  return `Couldn't assign ${issueKey} — no likely owner could be named.`;
 }
 
 /**
@@ -163,7 +144,7 @@ export function assignWithoutCauseSentence(issueKey: string): string {
  * read. Either way the panel does not know, and it says so.
  */
 export const REASON_BUG_PANEL_FAILED =
-  "Couldn't read what the app remembers about this bug.";
+  "Couldn't read what the app needs to name the likely owner of this bug.";
 
 /**
  * The sentence the panel shows while the assignment is in flight.

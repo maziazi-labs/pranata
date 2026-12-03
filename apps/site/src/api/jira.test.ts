@@ -4,6 +4,7 @@ import {
   assignJiraIssue,
   findConfluencePageInRemoteLinks,
   pickAcceptanceCriteriaField,
+  readIssuesMentioningModule,
   readJiraComments,
   readJiraIssue,
   readJiraRemoteLinks,
@@ -1604,6 +1605,106 @@ describe('the Jira client', () => {
     // same: the reads do not wait for one another.
     expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
     expect(fake.calls).toHaveLength(4);
+  });
+});
+
+describe('the issues that mention a module', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+  });
+
+  /** The query the client sent, as the platform would see it. */
+  function queryOf(url: string): URLSearchParams {
+    return new URLSearchParams(url.slice(url.indexOf('?') + 1));
+  }
+
+  it('reads them as the person who is looking', async () => {
+    queue(
+      'jira-user',
+      200,
+      JSON.stringify({
+        issues: [
+          {
+            key: 'PROJ-9',
+            fields: {
+              assignee: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee' },
+              summary: 'The export of src/core',
+              updated: '2026-11-30T09:00:00.000Z',
+            },
+          },
+        ],
+      }),
+    );
+
+    const answer = await readIssuesMentioningModule('src/core');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toEqual([
+      {
+        accountId: '5b10a2844c20165700ede21g',
+        displayName: 'Sam Lee',
+        updated: '2026-11-30T09:00:00.000Z',
+      },
+    ]);
+    expect(fake.calls[0]?.method).toBe('jira-user');
+  });
+
+  it('searches the text of the issues for the phrase of the module', async () => {
+    queue('jira-user', 200, JSON.stringify({ issues: [] }));
+
+    await readIssuesMentioningModule('src/core');
+
+    const call = fake.calls[0];
+    expect(call?.url).toContain('/rest/api/3/search/jql?');
+    expect(queryOf(call?.url ?? '').get('jql')).toBe(
+      'text ~ "\\"src/core\\"" ORDER BY updated DESC',
+    );
+    expect(queryOf(call?.url ?? '').get('fields')).toBe('assignee,summary,updated');
+    expect(queryOf(call?.url ?? '').get('maxResults')).toBe('25');
+  });
+
+  it('leaves out an issue that nobody is assigned to', async () => {
+    queue(
+      'jira-user',
+      200,
+      JSON.stringify({
+        issues: [
+          { key: 'PROJ-9', fields: { summary: 'A bug', updated: '2026-11-30T09:00:00.000Z' } },
+          { key: 'PROJ-10', fields: { assignee: { displayName: 'Nobody' } } },
+        ],
+      }),
+    );
+
+    const answer = await readIssuesMentioningModule('src/core');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toEqual([]);
+  });
+
+  it('says the search could not be read when the answer carries no list', async () => {
+    queue('jira-user', 200, JSON.stringify({ total: 0 }));
+
+    const answer = await readIssuesMentioningModule('src/core');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('says the platform forbade the search', async () => {
+    queue('jira-user', 403, '{"message":"no"}');
+
+    const answer = await readIssuesMentioningModule('src/core');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'forbidden', status: 403 } });
+  });
+
+  it('does not call Jira for a module that cannot be written', async () => {
+    const answer = await readIssuesMentioningModule('');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(fake.calls).toHaveLength(0);
   });
 });
 

@@ -3,18 +3,22 @@
  *
  * The page shows what the server read about the bug, and it does nothing
  * else: it holds no rule of its own, and it decides nothing. What a
- * developer reads here is the trace the app wrote, in the words the naming
- * document fixes.
+ * developer reads here is the likely owner of the bug, in the words the
+ * naming document fixes.
  *
- * There is one button on this page: **Assign to the author**, which asks
- * the server to give the bug to the author of the pull request the bug was
- * traced to. It is the only thing here that writes, and it writes with the
- * permissions of the person who pressed it.
+ * There is one button on this page: **Assign to the owner**, which asks the
+ * server to give the bug to the likely owner the panel names. It is the
+ * only thing here that writes, and it writes with the permissions of the
+ * person who pressed it.
  *
  * The button is offered **only when the panel knows both the bug and the
- * person**: a pull request whose author the platform does not carry an
- * Atlassian account for has nobody to assign the bug to, and the page says
- * that rather than offering a button that cannot work.
+ * person**: a bug whose module no issue names has nobody to assign it to,
+ * and the page says that rather than offering a button that cannot work.
+ *
+ * **The page names no pull request.** The pull request that caused a bug
+ * lives in the other app of Pranata, and this app may not read it: the
+ * panel says who likely owns the bug, and it does not claim where the bug
+ * came from.
  *
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
@@ -37,10 +41,9 @@ import ForgeReconciler, {
 } from '@forge/react';
 
 import {
-  BUTTON_ASSIGN_TO_AUTHOR,
-  LABEL_ATTRIBUTION_SOURCE,
-  LABEL_MERGED,
-  LABEL_PULL_REQUEST,
+  BUTTON_ASSIGN_TO_OWNER,
+  LABEL_MODULES,
+  LABEL_OWNER,
   LABEL_WORKLOAD,
   REASON_BUG_ASSIGNING,
 } from '../modules/trace/reasons';
@@ -96,8 +99,8 @@ const App = () => {
     };
   }, []);
 
-  /** Asks the server to assign the bug to the author of the pull request. */
-  const assignToAuthor = async (): Promise<void> => {
+  /** Asks the server to assign the bug to the likely owner. */
+  const assignToOwner = async (): Promise<void> => {
     setAssigning(true);
     // The bridge is asked through the load, the very load the read is asked
     // through: a bridge that throws and an answer the page cannot show are
@@ -132,22 +135,20 @@ const App = () => {
             <Text>{view.headline}</Text>
           </Stack>
 
-          {view.cause !== null && (
+          {view.owner !== null && (
             <Stack space="space.100">
               <Text>
-                {LABEL_PULL_REQUEST} #{view.cause.prId}
-                {view.cause.summary !== null ? ` — ${view.cause.summary}` : ''}
+                {LABEL_OWNER}: {view.owner.displayName ?? view.owner.accountId}
               </Text>
-              {view.cause.mergedAt !== null && (
-                <Text>
-                  {LABEL_MERGED}: {view.cause.mergedAt}
-                </Text>
-              )}
-              {view.cause.source !== null && (
-                <Text>
-                  {LABEL_ATTRIBUTION_SOURCE}: {view.cause.source}
-                </Text>
-              )}
+            </Stack>
+          )}
+
+          {view.modules.length > 0 && (
+            <Stack space="space.100">
+              <Text>{LABEL_MODULES}</Text>
+              {view.modules.map((module) => (
+                <Text key={module}>{module}</Text>
+              ))}
             </Stack>
           )}
 
@@ -172,8 +173,8 @@ const App = () => {
 
       {view !== null && view.assignable && (
         <Inline space="space.100">
-          <Button isDisabled={assigning} onClick={() => void assignToAuthor()}>
-            {BUTTON_ASSIGN_TO_AUTHOR}
+          <Button isDisabled={assigning} onClick={() => void assignToOwner()}>
+            {BUTTON_ASSIGN_TO_OWNER}
           </Button>
         </Inline>
       )}

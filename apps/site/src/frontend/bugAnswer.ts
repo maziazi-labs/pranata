@@ -15,16 +15,16 @@
 import type {
   BugAssignAnswer,
   BugAssignResult,
-  BugCauseView,
+  BugOwnerState,
   BugTraceAnswer,
-  BugTraceState,
   BugTraceView,
+  LikelyOwner,
   WorkloadView,
 } from '../../../../src/core/bugTrace';
 import type { Degradation } from '../../../../src/core/types';
 
 /** The states the panel can be in. */
-const STATES: readonly string[] = ['attributed', 'unattributed', 'unknown'];
+const STATES: readonly string[] = ['named', 'none', 'unknown'];
 
 /** The results an assignment can have. */
 const RESULTS: readonly string[] = ['assigned', 'refused', 'unavailable'];
@@ -51,25 +51,40 @@ function textOf(value: unknown): string | null {
 }
 
 /**
- * The cause the panel shows, when the answer carries one.
+ * The likely owner the panel shows, when the answer carries one.
  *
  * @param value the value to read
- * @returns the cause, or `null` when the value is not one
+ * @returns the owner, or `null` when the value is not one
  */
-function causeOf(value: unknown): BugCauseView | null {
+function ownerOf(value: unknown): LikelyOwner | null {
   const record = recordOf(value);
   if (record === null) return null;
-  const prId = record['prId'];
-  if (typeof prId !== 'number' || !Number.isSafeInteger(prId)) return null;
-  const source = record['source'];
-  if (source !== 'model' && source !== 'fallback' && source !== null) return null;
+  const accountId = textOf(record['accountId']);
+  if (accountId === null) return null;
 
-  return {
-    prId,
-    summary: textOf(record['summary']),
-    mergedAt: textOf(record['mergedAt']),
-    source,
-  };
+  const carried = record['displayName'];
+  if (carried === null || carried === undefined) return { accountId, displayName: null };
+  const displayName = textOf(carried);
+  if (displayName === null) return null;
+
+  return { accountId, displayName };
+}
+
+/**
+ * The modules the panel shows, when the answer carries them.
+ *
+ * @param value the value to read
+ * @returns the modules, or `null` when the value is not a list of modules
+ */
+function modulesOf(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const modules: string[] = [];
+  for (const entry of value) {
+    const module = textOf(entry);
+    if (module === null) return null;
+    modules.push(module);
+  }
+  return modules;
 }
 
 /**
@@ -120,16 +135,21 @@ function viewOf(value: unknown): BugTraceView | null {
   const issueKey = textOf(record['issueKey']);
   if (badge === null || headline === null || issueKey === null) return null;
 
-  const cause = record['cause'];
+  const owner = record['owner'];
+  if (owner !== null && owner !== undefined && ownerOf(owner) === null) return null;
+
+  const modules = modulesOf(record['modules']);
+  if (modules === null) return null;
+
   const workload = record['workload'];
-  if (cause !== null && cause !== undefined && causeOf(cause) === null) return null;
   if (workload !== null && workload !== undefined && workloadOf(workload) === null) return null;
 
   return {
-    state: state as BugTraceState,
+    state: state as BugOwnerState,
     badge,
     headline,
-    cause: cause === null || cause === undefined ? null : causeOf(cause),
+    owner: owner === null || owner === undefined ? null : ownerOf(owner),
+    modules,
     workload: workload === null || workload === undefined ? null : workloadOf(workload),
     assignable: record['assignable'] === true,
     issueKey,

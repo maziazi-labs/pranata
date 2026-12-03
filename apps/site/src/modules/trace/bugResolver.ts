@@ -3,12 +3,12 @@
  *
  * Two definitions, and the difference between them is the whole design:
  *
- * - `getBugTrace` **reads.** It reads the attribution the Trace module
- *   wrote and it writes nothing: no key, no claim, no model. Rendering the
- *   panel goes through this definition and through nothing else.
+ * - `getBugTrace` **reads.** It reads the likely owner of the bug and it
+ *   writes nothing: no key, no claim, no model. Rendering the panel goes
+ *   through this definition and through nothing else.
  * - `assignBugToAuthor` **writes**, because a person pressed a button. It
- *   assigns the bug to the author of the pull request the bug was traced
- *   to, and it does it with the permissions of the person who pressed it.
+ *   assigns the bug to the likely owner the panel names, and it does it with
+ *   the permissions of the person who pressed it.
  *
  * The bug is named by the **server's own context** first: the platform names
  * the issue the panel was opened for. The words of the page are the fallback,
@@ -18,9 +18,9 @@
  * so a page may not name another bug while the platform names one.
  *
  * Neither definition throws, and neither of them holds a catch of its own:
- * the **module** is the one that holds the failures it knows about — a
- * store that fell over is a bug nobody could be traced, and a graph that
- * said no is a workload the app does not know.
+ * the **module** is the one that holds the failures it knows about — a Jira
+ * that said no is an owner the app does not know, and a graph that said no is
+ * a workload the app does not know.
  */
 
 import Resolver from '@forge/resolver';
@@ -156,7 +156,8 @@ function noIssueAnswer(): BugTraceAnswer {
       state: 'unknown',
       badge: PANEL_BADGE_UNKNOWN,
       headline: REASON_PANEL_STATE_UNREADABLE,
-      cause: null,
+      owner: null,
+      modules: [],
       workload: null,
       assignable: false,
       issueKey: '',

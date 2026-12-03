@@ -1,108 +1,104 @@
 import { describe, expect, it } from 'vitest';
 
-import { decideBugTrace, splitPrKey } from './bugTrace';
-import type { BugAuthorRead, BugCause, BugCauseRead } from './bugTrace';
+import { decideBugOwner, rankOwnerCandidates } from './bugTrace';
+import type { OwnerCandidate } from './bugTrace';
 
 /**
  * The rules of the Bug Trace panel.
  *
  * The rules decide what the panel says, and the sentences it says them with
- * live in the module. These tests are about the rules alone: what a bug with
- * a cause is, what a bug with no cause is, what a bug the app could not read
- * is, and when the assignment may be offered.
+ * live in the module. These tests are about the rules alone: who the panel
+ * names as the likely owner, what a bug with no owner is, what a bug the app
+ * could not read is, and when the assignment may be offered.
  */
 
-/** A cause the panel found. */
-function causeOf(): BugCause {
-  return {
-    prKey: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:42',
-    prId: 42,
-    summary: 'Fix the billing total',
-    mergedAt: '2026-11-30T09:00:00.000Z',
-    occurredAt: '2026-12-01T10:00:00.000Z',
-    source: 'model',
-  };
+/** A candidate the panel read. */
+function candidateOf(
+  accountId: string,
+  mentions: number,
+  latest: string,
+  displayName: string | null = 'Sam Lee',
+): OwnerCandidate {
+  return { accountId, displayName, mentions, latest };
 }
 
-/** An author Jira can name. */
-function authorOf(): BugAuthorRead {
-  return {
-    kind: 'found',
-    author: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee' },
-  };
-}
+describe('the owner the panel names', () => {
+  it('is the candidate with the most mentions', () => {
+    const owner = rankOwnerCandidates([
+      candidateOf('5b10a2844c20165700ede21g', 2, '2026-11-30T09:00:00.000Z'),
+      candidateOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', 5, '2026-11-01T09:00:00.000Z'),
+    ]);
 
-describe('what the panel concludes about a bug', () => {
-  it('is attributed when a pull request was traced to it', () => {
-    const cause: BugCauseRead = { kind: 'found', cause: causeOf() };
-
-    const decision = decideBugTrace(cause, authorOf());
-
-    expect(decision.state).toBe('attributed');
-    expect(decision.assignable).toBe(true);
+    expect(owner?.accountId).toBe('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8');
+    expect(owner?.displayName).toBe('Sam Lee');
   });
 
-  it('is unattributed when nothing was traced to it', () => {
-    const decision = decideBugTrace({ kind: 'missing' }, null);
+  it('is the most recent one when the mentions are the same', () => {
+    const owner = rankOwnerCandidates([
+      candidateOf('5b10a2844c20165700ede21g', 3, '2026-11-30T09:00:00.000Z'),
+      candidateOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', 3, '2026-12-01T09:00:00.000Z'),
+    ]);
 
-    expect(decision.state).toBe('unattributed');
-    expect(decision.assignable).toBe(false);
+    expect(owner?.accountId).toBe('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8');
   });
 
-  it('is unknown — and never unattributed — when the attribution could not be read', () => {
-    const unreadable = decideBugTrace(
-      { kind: 'unreadable', reason: 'the stored value is not one this version writes' },
-      null,
-    );
-    const unavailable = decideBugTrace(
-      { kind: 'unavailable', reason: 'the store could not be reached' },
-      null,
-    );
+  it('is the first account id when the mentions and the moments are the same', () => {
+    const owner = rankOwnerCandidates([
+      candidateOf('5b10a2844c20165700ede21g', 3, '2026-11-30T09:00:00.000Z'),
+      candidateOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', 3, '2026-11-30T09:00:00.000Z'),
+    ]);
 
-    expect(unreadable.state).toBe('unknown');
-    expect(unavailable.state).toBe('unknown');
+    expect(owner?.accountId).toBe('5b10a2844c20165700ede21g');
   });
 
-  it('does not offer the assignment when there is no author', () => {
-    const decision = decideBugTrace({ kind: 'found', cause: causeOf() }, null);
+  it('names the same person every time the candidates are the same', () => {
+    const candidates = [
+      candidateOf('5b10a2844c20165700ede21g', 3, '2026-11-30T09:00:00.000Z'),
+      candidateOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', 3, '2026-11-30T09:00:00.000Z'),
+    ];
 
-    expect(decision.state).toBe('attributed');
-    expect(decision.assignable).toBe(false);
+    expect(rankOwnerCandidates(candidates)).toEqual(rankOwnerCandidates([...candidates].reverse()));
   });
 
-  it('does not offer the assignment when Jira cannot name the author', () => {
-    const unmatched = decideBugTrace({ kind: 'found', cause: causeOf() }, {
-      kind: 'unmatched',
-      reason: 'the author has no Atlassian account',
-    });
-    const unreadable = decideBugTrace({ kind: 'found', cause: causeOf() }, {
-      kind: 'unreadable',
-      reason: 'the stored value is not one this version writes',
-    });
+  it('is nobody when there is no candidate', () => {
+    expect(rankOwnerCandidates([])).toBeNull();
+  });
 
-    expect(unmatched.assignable).toBe(false);
-    expect(unreadable.assignable).toBe(false);
+  it('keeps a candidate whose moment could not be read', () => {
+    const owner = rankOwnerCandidates([
+      candidateOf('5b10a2844c20165700ede21g', 2, 'not a moment'),
+      candidateOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', 2, '2026-11-30T09:00:00.000Z'),
+    ]);
+
+    expect(owner?.accountId).toBe('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8');
   });
 });
 
-describe('the pull request a key names', () => {
-  it('splits at the last colon', () => {
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:42')).toEqual({
-      repoUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}',
-      prId: 42,
+describe('what the panel concludes about a bug', () => {
+  it('is named when an owner was found, and the assignment may be offered', () => {
+    const decision = decideBugOwner({
+      kind: 'found',
+      owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee' },
     });
+
+    expect(decision.state).toBe('named');
+    expect(decision.assignable).toBe(true);
   });
 
-  it('is not a key when it has no number at the end', () => {
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}')).toBeNull();
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:')).toBeNull();
-    expect(splitPrKey(':42')).toBeNull();
+  it('is none when the reads worked and nobody carries the module', () => {
+    const decision = decideBugOwner({ kind: 'none' });
+
+    expect(decision.state).toBe('none');
+    expect(decision.assignable).toBe(false);
   });
 
-  it('is not a key when the number is not one', () => {
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:0')).toBeNull();
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:-3')).toBeNull();
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:4.2')).toBeNull();
-    expect(splitPrKey('{a1b2c3d4-e5f6-4789-abcd-ef0123456789}:forty')).toBeNull();
+  it('is unknown — and never none — when the owner could not be read', () => {
+    const decision = decideBugOwner({
+      kind: 'unavailable',
+      reason: 'the issues that mention the module could not be read',
+    });
+
+    expect(decision.state).toBe('unknown');
+    expect(decision.assignable).toBe(false);
   });
 });

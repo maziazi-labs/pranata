@@ -6,32 +6,37 @@ pull requests that touched the files the report names, has them ranked,
 and writes the bug down in the history of those files.
 
 It also holds the **panel of a bug**: the surface a Jira issue carries,
-which reads what the attribution wrote.
+which names the **likely owner** of the bug.
 
-**This half of Pranata is degraded today, and everything here says so.**
-The pull requests themselves live in the **other** app of Pranata — the one
-that reads Bitbucket — and this app may not read Bitbucket at all. The
-consequences are three, and none of them is hidden:
+**The panel of this app names no pull request, and it says so.** The pull
+requests themselves live in the **other** app of Pranata — the one that
+reads Bitbucket — and this app may not read Bitbucket at all. A panel that
+named a pull request it cannot see would be claiming something it does not
+know, so the panel answers a different question: **who likely owns this
+bug?**
 
-- **The candidates are not here.** The attribution looks for the merged
-  pull requests that touched the files the report names in the ownership
-  tables, and those tables are written by the fan-out of the other app.
-  The lookup finds nothing, so the attribution ends `unknown` and **no
-  pull request is named**. The panel says that, and it says it in a
-  sentence a person reads.
-- **The author cannot be read.** The read of the author ends in the same
-  refusal every time, so the panel reports `unknown` for the author.
-- **The assignment is not offered.** There is nobody this app may name,
-  so the one-click assign is not offered. A button that cannot work is
-  worse than no button.
+The likely owner is **measured, not guessed**:
 
-The panel therefore says `unknown` where a cause cannot be read here, and
-never names a pull request it has not seen. The shape the panel takes when
-the attribution is replaced by the **likely owner** — the people who own
-the module a report names, read from the Teamwork Graph — is the open
-work of the split. The design rules and the reasons behind them are in the
-header of each file; this file is the contract a reviewer checks a caller
-against, in the repository rather than in a plan document.
+- The **modules** the bug names come from its own text — the files it names
+  and the two directories around them (`src/core`), read by the helper the
+  attribution already has, so there is one path parser and not two.
+- The **candidates** are the assignees of the **Jira issues that mention
+  those modules**: the people who carry the issues about the module the bug
+  names. The search is a JQL phrase search over the text of Jira, it is
+  bounded to three modules, and it runs **as the person who is looking**.
+- The **owner** is the candidate who carries the most of those issues. The
+  ranking is deterministic — the most mentions, then the most recent
+  mention, then the account id — so the same issues always name the same
+  person.
+- The **workload** of the owner is read from the **Teamwork Graph**, with
+  the Jira REST fallback the client already carries.
+- The **assignment** is the one click that gives the bug to that owner,
+  made as the person who pressed it.
+
+**The panel reads no pull request and names no pull request.** The design
+rules and the reasons behind them are in the header of each file; this file
+is the contract a reviewer checks a caller against, in the repository rather
+than in a plan document.
 
 ## The files
 
@@ -39,10 +44,11 @@ against, in the repository rather than in a plan document.
 |---|---|
 | `onBugCreated.ts` | The handler of the bug report: the filter, the cache, the candidates, the decision and the closed loop. |
 | `attribution.ts` | The attribution itself: the scope of the report, the ranking of the candidates, the grounding of the answer and the prompt. |
-| `bugPanel.ts` | The panel of a bug: the cause, the author, the workload and the assignment. It holds the failures of those reads, and it holds no catch of its own callers' making. The reads of the author and the workload are degraded in this app — see the head of this file. |
+| `bugPanel.ts` | The panel of a bug: the modules, the candidates, the owner, the workload and the assignment. It holds the failures of those reads, and it holds no catch of its own callers' making. |
 | `bugResolver.ts` | The resolver of the panel: one definition that reads and one that assigns. It holds no catch of its own — the module holds the failures. |
 | `reasons.ts` | The sentences the panel says, written once. |
-| `../../../../../src/core/bugTrace.ts` | The rules of the panel: what a bug is `attributed`, `unattributed` or `unknown`, and when the assignment may be offered. |
+| `../../../../../src/core/bugTrace.ts` | The rules of the panel: the ranking of the candidates, what a bug is `named`, `none` or `unknown`, and when the assignment may be offered. |
+| `../../api/jira.ts` | The read of the bug, the search of the issues that mention a module, and the one write of the app — the assignment. |
 | `../../api/adf.ts` | The text of a field of a ticket, whether it is written as a text or as a document. |
 
 ## The attribution of a bug
@@ -74,8 +80,8 @@ is:
 - **attributed** — a pull request is named. It is either the verdict of the
   model (`source: 'model'`) or the **deterministic fallback**
   (`source: 'fallback'`): the candidates ranked by the moment they landed,
-  which is what the answer is when the model answered but named none of the
-  candidates. The source travels with the answer, so a fallback is never
+  which is what the answer is when the model answered but named none of
+  the candidates. The source travels with the answer, so a fallback is never
   read as the verdict of the model.
 
 ### The cache of the attribution
@@ -114,37 +120,34 @@ order would cost a count that is wrong.
 ## The panel of a bug
 
 The `jira:issuePanel` module `pranata-bug-trace` is the surface a developer
-looks at when they open a bug. It answers two questions: **which pull request
-probably caused this bug**, and **who should hand it back to**. In this app
-the first question has no answer to give and the second has nobody to name —
-the head of this file says what is degraded and what is to replace it.
+looks at when they open a bug. It answers one question: **who likely owns
+this bug**, and it offers the one click that gives the bug to that person.
 
-The panel reads what the attribution wrote and it reads nothing else of the
-world:
+The panel reads the bug and it reads nothing else of the world:
 
 | Step | What it reads | Where it reads it from |
 |---|---|---|
-| 1. The cause | The attribution of the bug — the newest `BUG_ATTRIBUTED` decision that names this bug — and the merge record of the pull request it names. **In this app the attribution writes no decision**, because it finds no candidate; and the merge record is in the other app's database. | `delivery_event` and `pr_ownership` in `@forge/sql` |
-| 2. The author | The author of that pull request, as Jira names them. **In this app the read is refused**, so the author is never known. | The pull request, read from the platform |
-| 3. The workload | The work items the author is carrying. The workload is read for the author, so it is not read while the author is unknown. | The Teamwork Graph, with the Jira REST fallback of the client |
-| 4. The assignment | The bug, assigned to that author — **as the person who is looking**. **Not offered in this app**, because there is nobody this app may name. | Jira, through the one write of the app |
+| 1. The bug | The bug itself, with the text that names the files it is about. | Jira, as the app |
+| 2. The modules | The two directories around each named path — `src/core` — read by the helper the attribution already has. **At most three** are looked for. | The text of the bug |
+| 3. The candidates | The **Jira issues that mention those modules**, and the people they are assigned to. The search is a JQL phrase search over the text of Jira — `text ~ "\"src/core\"" ORDER BY updated DESC` — and it is asked for the modules **at once**, because the searches do not depend on one another. | Jira, as the person who is looking |
+| 4. The owner | The candidate who carries the most of those issues: the most mentions win, then the most recent mention, then the account id. | The rules of the core |
+| 5. The workload | The work items the owner is carrying. The workload is read for the owner, so it is not read while the owner is unknown. | The Teamwork Graph, with the Jira REST fallback of the client |
+| 6. The assignment | The bug, assigned to that owner — **as the person who is looking**. | Jira, through the one write of the app |
 
 ### The three states of the panel
 
-- **attributed** — a pull request was traced to the bug, and the panel shows
-  its number, its summary and when it landed.
-- **unattributed** — nothing was traced to the bug. It says so in a sentence,
-  and it offers nothing to press.
-- **unknown** — the app could not read what it remembers. It never says
-  "nothing was traced" for a bug it could not read (R9).
-
-**Today the panel of a bug of this app is `unattributed`.** The attribution
-cannot find a candidate, so it writes no decision, and the panel reads the
-log and finds nothing. It says so in a sentence — and it never names a pull
-request it has not seen.
+- **named** — an owner was found, and the panel shows the person, the
+  modules the bug named, and the workload of the owner. The assignment may
+  be offered.
+- **none** — the reads worked and no issue that names the module is
+  assigned to anybody. It says so in a sentence, and it offers nothing to
+  press. **This is not a failure**: the app looked, and there is nobody.
+- **unknown** — the app could not read what it needs: the bug, or the
+  issues that mention the module. It never says "nobody owns this" for a
+  bug it could not read (R9).
 
 A workload that could not be read is **not** an empty workload: an empty list
-says the author carries nothing, and a list that could not be read says the
+says the owner carries nothing, and a list that could not be read says the
 app does not know. The two are not the same, and the panel says which one it
 is.
 
@@ -158,21 +161,14 @@ graph is reachable from one of them.
 
 The **team** half of the context is not reachable: the app holds no team id,
 so `readTeamMembers` is not called by the panel. What the panel shows is the
-**workload** of the author.
+**workload** of the owner.
 
 ### The assignment
 
-The panel offers the button **"Assign to the author"** only when the panel
-knows both the bug and the person: a pull request whose author the platform
-does not carry an Atlassian account for has nobody to assign the bug to, and
-the panel says that rather than offering a button that cannot work.
-
-**In this app the button is never offered.** The author of the pull request
-lives in the other app, and the read of it is refused here, so there is
-nobody the panel may name. The rule of the button is unchanged — the one
-click that assigns the bug to the person the panel names — and it is the
-**likely owner**, read from the Teamwork Graph, that is to take its place.
-That is the open work of the split.
+The panel offers the button **"Assign to the owner"** only when the panel
+knows both the bug and the person: a bug whose module no issue carries has
+nobody to assign it to, and the panel says that rather than offering a
+button that cannot work.
 
 The assignment is made with the permissions of the person who pressed it, and
 the panel says what happened: it was assigned, Jira refused it, or Jira could
@@ -193,17 +189,17 @@ while the platform names one.
 
 ## What the tests hold
 
-| An issue that is not a bug, or whose kind cannot be read, is not attributed | A story that is blamed on a pull request. |
-| The model is not asked about a bug that has already been attributed | A bug that is counted twice. |
-| The model is not asked when the cache could not be read | A bug that is asked about without knowing what the app remembers. |
-| A pull request the model invented is dropped, and the fallback takes over | A verdict about a pull request that never touched the file. |
-| The model that cannot be reached names no pull request at all | A guess that is dressed as the verdict of the model. |
-| The decision is written before the closed loop, and the loop is left alone when the decision fails | A count of two for one bug. |
-| The prompt of the ranking fits the budget of one call | A call that the platform refuses to make. |
-| The panel shows the cause and the workload when the graph answers | A panel that shows nothing when the app knows something. |
-| The panel shows the workload of Jira when the graph did not answer | A workload that is lost when the graph is refused. |
-| The panel says that no pull request was traced to the bug | A bug that is blamed on nothing, or on a guess. |
-| The panel says that it could not tell when the store could not be read | A bug that is reported as untraced when the app only failed to look. |
-| The panel does not offer the assignment when Jira cannot name the author | A button that cannot work. |
-| The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about. |
-| The graph is never reachable from a trigger | A call to the graph with no person behind it. |
+| What | What it prevents |
+|---|---|
+| The owner is the candidate with the most mentions, and a tie is broken by the most recent mention and then by the account id | A panel that names a different person every time it is opened |
+| There is no owner when there is no candidate | A button that cannot work |
+| The panel says `none` when the reads worked and no issue that names the module is assigned | A bug that is blamed on nobody, or on a guess |
+| The panel says `unknown` when the bug could not be read | A bug that is reported as unowned when the app only failed to look |
+| The panel says `unknown` when the issues that mention the module could not be read | An owner that is named from a part of the modules only |
+| The panel looks for at most three modules | A read of one panel that grows with the length of the report |
+| The panel names no pull request | A claim about a pull request this app may not read |
+| A workload that could not be read is not an empty workload | A workload that is lost when the graph is refused |
+| The panel shows the workload of Jira when the graph did not answer | A workload that is lost when the graph is refused |
+| The panel names the owner and offers the button | A panel that shows nothing when the app knows something |
+| The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about |
+| The graph is never reachable from a trigger | A call to the graph with no person behind it |

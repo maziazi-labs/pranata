@@ -713,6 +713,134 @@ export async function assignJiraIssue(
 }
 
 /**
+ * How many issues one search for a module asks for.
+ *
+ * The bound is the one the other read of Jira holds, and a list that holds
+ * more than the bound is a part of one.
+ */
+const MODULE_SEARCH_MAX_RESULTS = 25;
+
+/**
+ * One issue that mentions a module, and the person it is assigned to.
+ */
+export interface JiraModuleMention {
+  /** The Atlassian account id of the assignee — how Jira names the person. */
+  accountId: string;
+  /** The name the person is shown under, when the platform shows one. */
+  displayName: string | null;
+  /** When the issue was last changed, as an ISO 8601 instant, when it was carried. */
+  updated: string;
+}
+
+/**
+ * Reads the issues that mention a module.
+ *
+ * The search is a **phrase search over the text of the issues**: the issues
+ * whose text carries the module the bug names. The people those issues are
+ * assigned to are the candidates the panel ranks.
+ *
+ * The read runs **as the person who is looking** (`api.asUser()`): it is a
+ * read of the panel a developer is looking at, and it is made with their own
+ * permissions.
+ *
+ * A failure is never an empty list: a search that could not be read is a
+ * failure, and an empty list is a list of issues nobody carries.
+ *
+ * @param prefix the module to search for, such as `src/core`
+ * @returns the issues that mention it, or the reason there is no answer
+ */
+export async function readIssuesMentioningModule(
+  prefix: string,
+): Promise<ApiResult<JiraModuleMention[]>> {
+  const phrase = jqlPhrase(prefix);
+  if (phrase === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+
+  const query = new URLSearchParams({
+    // The phrase goes into the query as a quoted text, and the quotes of the
+    // phrase are escaped: the query reads `text ~ "\"src/core\""`.
+    jql: `text ~ "\\"${phrase}\\"" ORDER BY updated DESC`,
+    fields: 'assignee,summary,updated',
+    maxResults: String(MODULE_SEARCH_MAX_RESULTS),
+  });
+
+  const body = await readJson(
+    () => api.asUser().requestJira(route`/rest/api/3/search/jql?${query}`),
+    isRecord,
+  );
+  if (!body.ok) return body;
+
+  const issues = readArray(readRecord(body.value)?.['issues']);
+  if (issues === null) {
+    // The site answered and the answer carries no list of issues: whether
+    // there are any is not known.
+    return { ok: false, failure: { code: 'unreadable', status: body.status } };
+  }
+
+  const mentions: JiraModuleMention[] = [];
+  for (const issue of issues) {
+    const mention = readModuleMention(issue);
+    // An issue that cannot be read is an issue that is not known to be
+    // there: it is left out of the list.
+    if (mention === null) continue;
+    mentions.push(mention);
+  }
+
+  return { ok: true, value: mentions, status: body.status };
+}
+
+/**
+ * The phrase of a JQL string literal.
+ *
+ * The quote and the backslash are escaped, because a phrase goes into a
+ * query as a text and a text that carries either of them would end the
+ * phrase. A phrase that cannot be written at all is refused: there is no
+ * query to send, and there is no list to return.
+ *
+ * @param prefix the module to search for
+ * @returns the phrase, or `null` when it cannot be written
+ */
+function jqlPhrase(prefix: string): string | null {
+  if (prefix.length === 0 || prefix.length > 128) return null;
+
+  let phrase = '';
+  for (const character of prefix) {
+    if (character === '"' || character === '\\') {
+      phrase += `\\${character}`;
+      continue;
+    }
+    const code = character.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) return null;
+    phrase += character;
+  }
+
+  return phrase;
+}
+
+/**
+ * Reads one issue of a search into the mention it carries.
+ *
+ * An issue with no assignee carries no mention: nobody owns it, and an issue
+ * that is not assigned to anybody is not a candidate for anything.
+ *
+ * @param issue the issue of the answer
+ * @returns the mention, or `null` when the issue carries none
+ */
+function readModuleMention(issue: unknown): JiraModuleMention | null {
+  const fields = readRecord(readRecord(issue)?.['fields']);
+  const assignee = readRecord(fields?.['assignee']);
+  if (assignee === null) return null;
+
+  const accountId = readString(assignee['accountId']);
+  if (accountId === null || accountId.length === 0) return null;
+
+  return {
+    accountId,
+    displayName: readString(assignee['displayName']),
+    updated: readString(fields?.['updated']) ?? '',
+  };
+}
+
+/**
  * Makes a write and reads nothing but its status.
  *
  * @param call the write to make

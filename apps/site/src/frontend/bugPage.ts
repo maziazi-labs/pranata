@@ -17,7 +17,7 @@
  *   press is what that person has to read.
  */
 
-import type { BugAssignAnswer, BugTraceAnswer, BugTraceState } from '../../../../src/core/bugTrace';
+import type { BugAssignAnswer, BugOwnerState, BugTraceAnswer } from '../../../../src/core/bugTrace';
 import type { Degradation } from '../../../../src/core/types';
 import { REASON_BUG_PANEL_FAILED } from '../modules/trace/reasons';
 
@@ -153,12 +153,12 @@ export function noticeOf(stage: BugStage): string | null {
  * @returns the appearance the badge is drawn with
  */
 export function appearanceOf(
-  state: BugTraceState,
+  state: BugOwnerState,
 ): 'success' | 'danger' | 'warning' | 'neutral' {
   switch (state) {
-    case 'attributed':
+    case 'named':
       return 'success';
-    case 'unattributed':
+    case 'none':
       return 'neutral';
     case 'unknown':
       return 'warning';

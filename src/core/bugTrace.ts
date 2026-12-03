@@ -7,23 +7,28 @@
  * in `src/modules/trace/reasons.ts`, where the other sentences of the Trace
  * module live.
  *
+ * The panel of this app names **the likely owner** of a bug, and it names no
+ * pull request: the pull request that caused a bug lives in the other app of
+ * Pranata, and this app may not read it. A panel that claimed a pull request
+ * it cannot see would be claiming something it does not know.
+ *
  * The rules, in one place:
  *
- * - **A bug with a cause is `attributed`.** The cause is the pull request
- *   the attribution was written for, and it is shown with the number of that
- *   pull request.
- * - **A bug with no cause is `unattributed`.** Nothing was traced to it —
- *   not "no bug", just no cause — and the panel says so in a sentence.
- * - **A cause that could not be read is `unknown`,** never `unattributed`:
- *   an app that could not read what it remembers may not say that there is
- *   nothing there (R9).
- * - **The assignment is offered only when the author is known to Jira.** A
- *   pull request whose author the app cannot name as an Atlassian account
- *   has no one to assign the bug to, and the panel says that rather than
- *   offering a button that cannot work.
+ * - **A bug with an owner is `named`.** The owner is the person who carries
+ *   the most of the issues that mention the modules the bug names, and the
+ *   assignment may be offered.
+ * - **A bug with no owner is `none`.** The reads worked and no issue that
+ *   names the module is assigned to anybody. That is not a failure and it is
+ *   not `unknown`: the app looked, and there is nobody.
+ * - **An owner that could not be read is `unknown`,** never `none`: an app
+ *   that could not read what it needs may not say that there is nobody there
+ *   (R9).
+ * - **The assignment is offered only when an owner was found.** There is
+ *   nobody to assign the bug to otherwise, and the panel says that rather
+ *   than offering a button that cannot work.
  * - **A workload that could not be read is not an empty workload.** An empty
- *   list says the author carries nothing; a list that could not be read
- *   says the app does not know, and the two are not the same.
+ *   list says the owner carries nothing; a list that could not be read says
+ *   the app does not know, and the two are not the same.
  *
  * The rules are pure functions over plain data, so they are unit-tested
  * without a tunnel, a dev site or a quota.
@@ -34,51 +39,17 @@ import type { Degradation } from './types';
 /**
  * What the panel found about a bug.
  *
- * - `attributed` — a pull request was traced to the bug.
- * - `unattributed` — nothing was traced to the bug.
- * - `unknown` — the app could not read what it remembers about the bug.
+ * - `named` — a likely owner was found.
+ * - `none` — the reads worked, and no issue that names the module is
+ *   assigned to anybody.
+ * - `unknown` — the app could not read what it needs.
  */
-export type BugTraceState = 'attributed' | 'unattributed' | 'unknown';
+export type BugOwnerState = 'named' | 'none' | 'unknown';
 
 /**
- * The pull request a bug is traced to.
+ * The person the panel names as the likely owner of a bug.
  */
-export interface BugCause {
-  /** The pull request, as `{repoUuid}:{prId}`. */
-  prKey: string;
-  /** The number of the pull request. */
-  prId: number;
-  /** One line about what the pull request was for, when it could be read. */
-  summary: string | null;
-  /** When it landed, as an ISO 8601 instant, when it could be read. */
-  mergedAt: string | null;
-  /** When the attribution was made, as an ISO 8601 instant. */
-  occurredAt: string;
-  /** Where the attribution came from: the model, the fallback, or nothing this version knows. */
-  source: 'model' | 'fallback' | null;
-}
-
-/**
- * What a read of the attribution of a bug found.
- *
- * The four kinds are the four things such a read can be: the attribution is
- * there, nothing was traced to the bug, the value that is stored is not the
- * shape the app writes, or the store could not be reached.
- */
-export type BugCauseRead =
-  /** The attribution is there and could be read. */
-  | { kind: 'found'; cause: BugCause }
-  /** Nothing was traced to this bug. */
-  | { kind: 'missing' }
-  /** Something is stored, but it is not the shape the app writes. */
-  | { kind: 'unreadable'; reason: string }
-  /** The store could not be reached. */
-  | { kind: 'unavailable'; reason: string };
-
-/**
- * The author of the pull request a bug is traced to, as Jira knows them.
- */
-export interface BugAuthor {
+export interface LikelyOwner {
   /** The Atlassian account id — how Jira names the person. */
   accountId: string;
   /** The name the person is shown under, when the platform shows one. */
@@ -86,22 +57,138 @@ export interface BugAuthor {
 }
 
 /**
- * What a read of the author of the pull request found.
+ * One person the panel could name as the owner of a bug.
  *
- * The kinds are the four things such a read can be: the author is there and
- * Jira can name them, the author is there but the platform does not carry
- * an Atlassian account for them, the value that is stored is not the shape
- * the app writes, or the store could not be reached.
+ * A candidate is one person the issues that mention the modules of the bug
+ * are assigned to. How many of those issues carry the person is the number
+ * of **mentions**, and the moment of the most recent of them is the
+ * `latest`.
  */
-export type BugAuthorRead =
-  /** The author is there, and Jira can name them. */
-  | { kind: 'found'; author: BugAuthor }
-  /** The author is there, but no Atlassian account could be named for them. */
-  | { kind: 'unmatched'; reason: string }
-  /** Something was read, but it is not the shape the app writes. */
-  | { kind: 'unreadable'; reason: string }
-  /** The platform could not be reached. */
+export interface OwnerCandidate {
+  /** The Atlassian account id — how Jira names the person. */
+  accountId: string;
+  /** The name the person is shown under, when the platform shows one. */
+  displayName: string | null;
+  /** How many of the matching issues are assigned to the person. */
+  mentions: number;
+  /** When the most recent of the matching issues was changed, as an ISO 8601 instant. */
+  latest: string;
+}
+
+/**
+ * Picks the one candidate the panel names.
+ *
+ * The candidate with the most mentions wins: the person who carries the most
+ * of the issues that mention the module is the one most likely to own it.
+ * A tie is broken by the most recent mention, and a further tie is broken by
+ * the account id, so that the same candidates always name the same person.
+ *
+ * @param candidates the candidates the panel read
+ * @returns the owner the panel names, or `null` when there is no candidate
+ */
+export function rankOwnerCandidates(
+  candidates: readonly OwnerCandidate[],
+): LikelyOwner | null {
+  let best: OwnerCandidate | null = null;
+  for (const candidate of candidates) {
+    if (best === null || isBetterOwner(candidate, best)) best = candidate;
+  }
+
+  if (best === null) return null;
+  return { accountId: best.accountId, displayName: best.displayName };
+}
+
+/**
+ * Whether one candidate is a better owner than another.
+ *
+ * @param candidate the candidate to judge
+ * @param best the candidate to beat
+ * @returns whether the candidate wins
+ */
+function isBetterOwner(candidate: OwnerCandidate, best: OwnerCandidate): boolean {
+  if (candidate.mentions !== best.mentions) return candidate.mentions > best.mentions;
+
+  const moment = timeOf(candidate.latest) - timeOf(best.latest);
+  if (moment !== 0) return moment > 0;
+
+  return candidate.accountId < best.accountId;
+}
+
+/**
+ * The moment an instant names.
+ *
+ * An instant the platform did not write in a shape this can read is the
+ * oldest moment there is: it never wins a tie against a moment that is
+ * known.
+ *
+ * @param instant the instant to read
+ * @returns the moment, as a number of milliseconds
+ */
+function timeOf(instant: string): number {
+  const time = Date.parse(instant);
+  return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
+}
+
+/**
+ * What a read of the owner of a bug found.
+ *
+ * The kinds are the three things such a read can be: an owner was found, the
+ * reads worked and there is nobody, or the app could not read what it needs.
+ */
+export type BugOwnerRead =
+  /** An owner was found. */
+  | { kind: 'found'; owner: LikelyOwner }
+  /** The reads worked, and no issue that names the module is assigned to anybody. */
+  | { kind: 'none' }
+  /** The app could not read what it needs. */
   | { kind: 'unavailable'; reason: string };
+
+/**
+ * What the panel concludes about a bug.
+ */
+export interface BugOwnerDecision {
+  /** What the panel found about the bug. */
+  state: BugOwnerState;
+  /**
+   * Whether the assignment may be offered.
+   *
+   * The assignment writes to Jira, so it is offered only when the panel
+   * knows both the bug and the person to assign it to.
+   */
+  assignable: boolean;
+}
+
+/**
+ * Turns the read of the owner into what the panel concludes.
+ *
+ * An owner that could not be read is `unknown` and never `none`: an app that
+ * could not read what it needs may not say that there is nobody there.
+ *
+ * @param read what the panel read about the owner
+ * @returns what the panel concludes
+ */
+export function decideBugOwner(read: BugOwnerRead): BugOwnerDecision {
+  switch (read.kind) {
+    case 'found':
+      return { state: 'named', assignable: true };
+    case 'none':
+      return { state: 'none', assignable: false };
+    case 'unavailable':
+      return { state: 'unknown', assignable: false };
+    default:
+      return assertNever(read);
+  }
+}
+
+/**
+ * The proof that a kind without a rule is a mistake.
+ *
+ * @param value the kind the switch did not name
+ * @returns nothing — it never returns
+ */
+function assertNever(value: never): never {
+  throw new Error(`pranata: the bug panel does not know the read ${String(value)}`);
+}
 
 /**
  * One Jira work item that is assigned to a person.
@@ -116,10 +203,10 @@ export interface WorkloadItem {
 }
 
 /**
- * What a read of the workload of the author found.
+ * What a read of the workload of the owner found.
  *
  * A failure is never an empty list: `unavailable` says the app does not
- * know, and the empty list of `found` says the author carries nothing.
+ * know, and the empty list of `found` says the owner carries nothing.
  */
 export type WorkloadRead =
   /** The workload was read. */
@@ -135,65 +222,10 @@ export type WorkloadRead =
   | { kind: 'unavailable'; reason: string };
 
 /**
- * What the panel concludes about a bug.
- */
-export interface BugTraceDecision {
-  /** What the panel found about the bug. */
-  state: BugTraceState;
-  /**
-   * Whether the assignment may be offered.
-   *
-   * The assignment writes to Jira, so it is offered only when the panel
-   * knows both the bug and the person to assign it to.
-   */
-  assignable: boolean;
-}
-
-/**
- * What the panel concludes about a bug.
- *
- * The cause decides the state, and the author decides whether the
- * assignment may be offered. A cause that could not be read is `unknown`
- * and never `unattributed`: an app that could not read what it remembers
- * may not say that there is nothing there.
- *
- * @param cause what the panel read about the attribution of the bug
- * @param author what the panel read about the author of the pull request,
- *   or `null` when the bug was not traced to a pull request at all
- * @returns what the panel concludes
- */
-export function decideBugTrace(
-  cause: BugCauseRead,
-  author: BugAuthorRead | null,
-): BugTraceDecision {
-  const state: BugTraceState =
-    cause.kind === 'found' ? 'attributed' : cause.kind === 'missing' ? 'unattributed' : 'unknown';
-
-  return {
-    state,
-    assignable: state === 'attributed' && author !== null && author.kind === 'found',
-  };
-}
-
-/**
- * The pull request the panel shows, as the page shows it.
- */
-export interface BugCauseView {
-  /** The number of the pull request. */
-  prId: number;
-  /** One line about what the pull request was for, when it could be read. */
-  summary: string | null;
-  /** When it landed, as an ISO 8601 instant, when it could be read. */
-  mergedAt: string | null;
-  /** Where the attribution came from: the model, the fallback, or nothing this version knows. */
-  source: 'model' | 'fallback' | null;
-}
-
-/**
  * The workload the panel shows, as the page shows it.
  */
 export interface WorkloadView {
-  /** The work items the author is carrying. */
+  /** The work items the owner is carrying. */
   items: WorkloadItem[];
   /** Where the list came from: the graph, or the Jira REST fallback. */
   source: 'teamwork-graph' | 'jira-rest';
@@ -203,17 +235,23 @@ export interface WorkloadView {
 
 /**
  * What the panel shows about a bug.
+ *
+ * The panel carries no pull request: this app may not read the pull request
+ * that caused a bug, and a panel that named one would be naming something it
+ * has not seen.
  */
 export interface BugTraceView {
   /** What the panel found about the bug. */
-  state: BugTraceState;
+  state: BugOwnerState;
   /** The short word that says what the panel found. */
   badge: string;
   /** The sentence under the badge. */
   headline: string;
-  /** The pull request the bug is traced to, when there is one. */
-  cause: BugCauseView | null;
-  /** The workload of the author, when it could be read. */
+  /** The likely owner, when there is one. */
+  owner: LikelyOwner | null;
+  /** The modules the bug named, such as `src/core`. */
+  modules: string[];
+  /** The workload of the owner, when it could be read. */
   workload: WorkloadView | null;
   /** Whether the assignment may be offered. */
   assignable: boolean;
@@ -225,8 +263,8 @@ export interface BugTraceView {
  * What the panel answers.
  *
  * It is the contract between the server and the page: the server reads the
- * attribution and puts it in this shape, and the page shows it without
- * knowing where it came from.
+ * owner and puts it in this shape, and the page shows it without knowing
+ * where it came from.
  */
 export interface BugTraceAnswer {
   /** What the panel shows. */
@@ -254,26 +292,4 @@ export interface BugAssignAnswer {
   sentence: string;
   /** The key of the bug, such as `PROJ-114`. */
   issueKey: string;
-}
-
-/**
- * The pull request a key names.
- *
- * The key is `{repoUuid}:{prId}` — the uuid of the repository and the number
- * of the pull request. The number is the last part of it: the uuid holds no
- * colon of its own, so the key is split at the last one.
- *
- * @param prKey the key of a pull request
- * @returns the repository and the pull request it names, or `null` when the
- *   key is not one
- */
-export function splitPrKey(prKey: string): { repoUuid: string; prId: number } | null {
-  const separator = prKey.lastIndexOf(':');
-  if (separator <= 0 || separator === prKey.length - 1) return null;
-
-  const repoUuid = prKey.slice(0, separator);
-  const prId = Number(prKey.slice(separator + 1));
-  if (!Number.isSafeInteger(prId) || prId <= 0) return null;
-
-  return { repoUuid, prId };
 }

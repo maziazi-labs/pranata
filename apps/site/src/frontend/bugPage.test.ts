@@ -20,19 +20,15 @@ import type { BugTraceAnswer } from '../../../../src/core/bugTrace';
  * wrong on the page is decided here and is checked here.
  */
 
-/** An answer of a read that found the trace of the bug. */
+/** An answer of a read that found the likely owner of the bug. */
 function answerOf(): BugTraceAnswer {
   return {
     view: {
-      state: 'attributed',
-      badge: 'Traced',
-      headline: 'This bug is probably caused by a pull request.',
-      cause: {
-        prId: 42,
-        summary: 'Fix the billing total',
-        mergedAt: '2026-11-30T09:00:00.000Z',
-        source: 'model',
-      },
+      state: 'named',
+      badge: 'Likely owner',
+      headline: 'This bug is probably owned by the person below.',
+      owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee' },
+      modules: ['src/core'],
       workload: {
         items: [{ key: 'PROJ-9', summary: 'Another bug', webUrl: null }],
         source: 'teamwork-graph',
@@ -54,7 +50,7 @@ describe('the slots of the page', () => {
   it('keeps the answer of a read in the slot of the read', () => {
     const slots = slotsAfter(emptySlots(), { kind: 'read', answer: answerOf() });
 
-    expect(slots.read?.view.state).toBe('attributed');
+    expect(slots.read?.view.state).toBe('named');
     expect(slots.press).toBeNull();
   });
 
@@ -76,7 +72,7 @@ describe('the slots of the page', () => {
     const slots = slotsAfter(pressed, { kind: 'read', answer: answerOf() });
 
     expect(slots.press?.result).toBe('assigned');
-    expect(slots.read?.view.state).toBe('attributed');
+    expect(slots.read?.view.state).toBe('named');
   });
 
   it('leaves the slot of the press alone when the press brought nothing', () => {
@@ -96,7 +92,7 @@ describe('the load of the answer', () => {
     const loaded = await loadAnswer(async () => answerOf());
 
     expect(loaded.failed).toBe(false);
-    expect(loaded.answer?.view.state).toBe('attributed');
+    expect(loaded.answer?.view.state).toBe('named');
   });
 
   it('holds the failure of a bridge that throws', async () => {
@@ -141,7 +137,7 @@ describe('the sentences the page shows', () => {
   it('says that it could not read what it remembers when the load failed', () => {
     expect(stageOf(null, true)).toBe('failed');
     expect(noticeOf('failed')).toBe(
-      "Couldn't read what the app remembers about this bug.",
+      "Couldn't read what the app needs to name the likely owner of this bug.",
     );
   });
 
@@ -153,8 +149,8 @@ describe('the sentences the page shows', () => {
 
 describe('the badge of the panel', () => {
   it('is drawn by what the panel found', () => {
-    expect(appearanceOf('attributed')).toBe('success');
-    expect(appearanceOf('unattributed')).toBe('neutral');
+    expect(appearanceOf('named')).toBe('success');
+    expect(appearanceOf('none')).toBe('neutral');
     expect(appearanceOf('unknown')).toBe('warning');
   });
 });
@@ -163,9 +159,32 @@ describe('the answers the page can show', () => {
   it('reads the answer of a read', () => {
     const answer = bugTraceAnswerOf(answerOf());
 
-    expect(answer?.view.cause?.prId).toBe(42);
+    expect(answer?.view.owner?.accountId).toBe('5b10a2844c20165700ede21g');
+    expect(answer?.view.modules).toEqual(['src/core']);
     expect(answer?.view.workload?.items).toHaveLength(1);
     expect(answer?.view.assignable).toBe(true);
+  });
+
+  it('refuses a view whose owner names no account', () => {
+    const answer = answerOf();
+
+    expect(
+      bugTraceAnswerOf({
+        ...answer,
+        view: { ...answer.view, owner: { displayName: 'Sam Lee' } },
+      }),
+    ).toBeNull();
+  });
+
+  it('refuses a view whose modules are not a list of texts', () => {
+    const answer = answerOf();
+
+    expect(
+      bugTraceAnswerOf({ ...answer, view: { ...answer.view, modules: ['src/core', 7] } }),
+    ).toBeNull();
+    expect(
+      bugTraceAnswerOf({ ...answer, view: { ...answer.view, modules: 'src/core' } }),
+    ).toBeNull();
   });
 
   it('refuses an answer that is not one the page knows how to read', () => {
