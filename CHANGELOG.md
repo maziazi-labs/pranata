@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.2](https://github.com/maziazi-labs/pranata/compare/v1.4.1...v1.4.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **manifest:** subscribe to the Jira bug event so the attribution can run ([#76](https://github.com/maziazi-labs/pranata/issues/76)) ([99fd382](https://github.com/maziazi-labs/pranata/commit/99fd382fd4051131d31f37333d6a6461c3c8e3c9))
+
 ## [1.4.1](https://github.com/maziazi-labs/pranata/compare/v1.4.0...v1.4.1) (2026-12-03)
 
 
