@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/maziazi-labs/pranata/compare/v1.4.0...v1.4.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **manifest:** give the sweep its timeout and declare the granular scopes ([#74](https://github.com/maziazi-labs/pranata/issues/74)) ([35e5261](https://github.com/maziazi-labs/pranata/commit/35e52617acbc7e18c8348684a59b545e1b3f3bf3))
+
 ## [1.4.0](https://github.com/maziazi-labs/pranata/compare/v1.3.0...v1.4.0) (2026-12-02)
 
 
