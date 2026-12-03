@@ -198,8 +198,9 @@ while the platform names one.
 | The panel says `unknown` when the issues that mention the module could not be read | An owner that is named from a part of the modules only |
 | The panel looks for at most three modules | A read of one panel that grows with the length of the report |
 | The panel names no pull request | A claim about a pull request this app may not read |
-| A workload that could not be read is not an empty workload | A workload that is lost when the graph is refused |
+| A workload that could not be read is not an empty workload | An owner shown as carrying nothing when the app does not know |
 | The panel shows the workload of Jira when the graph did not answer | A workload that is lost when the graph is refused |
 | The panel names the owner and offers the button | A panel that shows nothing when the app knows something |
 | The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about |
+| The graph is never reachable from a trigger | A call to the graph with no person behind it |
 | The graph is never reachable from a trigger | A call to the graph with no person behind it |

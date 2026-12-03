@@ -11,8 +11,9 @@
  * it. The sentences here are therefore about the likely owner and about what
  * could not be read.
  *
- * The sentences of the Check module live in `src/modules/check/reasons.ts`
- * and are not repeated here; this file holds the ones the bug panel owns.
+ * The sentences of the Check module live in
+ * `apps/bitbucket/src/modules/check/reasons.ts` and are not repeated here;
+ * this file holds the ones the bug panel owns.
  */
 
 /** The badge the panel shows when a likely owner was found. */
@@ -81,15 +82,6 @@ export const LABEL_MODULES = 'The modules this bug names';
 
 /** The label of the workload of the likely owner. */
 export const LABEL_WORKLOAD = 'What the likely owner is carrying';
-
-/**
- * The sentence that says the graph did not answer, and Jira did.
- *
- * @returns the sentence
- */
-export function workloadFromJiraSentence(): string {
-  return REASON_WORKLOAD_FROM_JIRA;
-}
 
 /**
  * The sentence that says the bug was assigned to its likely owner.

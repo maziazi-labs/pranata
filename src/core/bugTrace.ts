@@ -4,8 +4,8 @@
  * The panel is what a developer sees when they open a bug in Jira, so what
  * it says has to be the truth of the attribution and nothing more. These
  * rules decide **what** the panel says; the sentences it says it with live
- * in `src/modules/trace/reasons.ts`, where the other sentences of the Trace
- * module live.
+ * in `apps/site/src/modules/trace/reasons.ts`, where the other sentences of
+ * the Trace module live.
  *
  * The panel of this app names **the likely owner** of a bug, and it names no
  * pull request: the pull request that caused a bug lives in the other app of
