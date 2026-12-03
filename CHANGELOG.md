@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/maziazi-labs/pranata/compare/v1.4.2...v1.5.0) (2026-12-03)
+
+
+### Features
+
+* **trace:** add the Jira Bug Trace issuePanel ([#78](https://github.com/maziazi-labs/pranata/issues/78)) ([6f14912](https://github.com/maziazi-labs/pranata/commit/6f1491230a7d5b38f7fdc09d322a4d6fdb6bc981))
+
 ## [1.4.2](https://github.com/maziazi-labs/pranata/compare/v1.4.1...v1.4.2) (2026-12-03)
 
 
