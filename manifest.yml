@@ -6,12 +6,14 @@ app:
     name: nodejs22.x
 
 modules:
-  # The handlers of the app. No function below carries a `timeoutSeconds`:
-  # the platform's own lint allows a custom timeout only on a function that a
-  # `consumer` or a `scheduledTrigger` references, and every function here is
-  # reached by a trigger, an action or a pull request surface — so each of
-  # them runs at the platform's default timeout. The timeout of a merge
-  # check is fixed by the platform in the same way.
+  # The handlers of the app. Only one function below carries a
+  # `timeoutSeconds`: the platform's own lint allows a custom timeout on a
+  # function that a `consumer` or a `scheduledTrigger` references, and rejects
+  # one on a function that a trigger, an action or a pull request surface
+  # reaches (`@forge/lint`, the function timeout linter). The hourly sweep is
+  # the only such function here, so it is the only one that may name a
+  # timeout; every other handler runs at the platform's default timeout, and
+  # the timeout of a merge check is fixed by the platform in the same way.
   function:
     - key: pranata-resolver
       handler: index.handler
@@ -64,12 +66,16 @@ modules:
     # pull request, and it may write nothing else.
     - key: pranata-watch-sweep
       handler: modules/watch/sweepStale.onScheduledSweep
+      # The one function that may carry a timeout of its own: the platform
+      # allows a custom timeout on a function a scheduled trigger references
+      # and rejects one anywhere else. Thirty seconds is the budget of one
+      # sweep of the index of the open pull requests.
+      timeoutSeconds: 30
     # The three handlers of the MCP server. They are readers of what the app
     # already decided: they never write, never run a model and never spend a
     # credit, and every one of them answers with the same verdict the panel
-    # shows. `forge lint` rejects a `timeoutSeconds` on a function a consumer
-    # or a scheduled trigger references (measured 2026-11-30), so these run
-    # at the platform's own default.
+    # shows. A `timeoutSeconds` on a function an action reaches is an error at
+    # any value, so these run at the platform's own default.
     - key: pranata-mcp-clearance
       handler: rovo/mcpTools.getPrClearance
     - key: pranata-mcp-guide
@@ -330,8 +336,17 @@ permissions:
     - write:pullrequest:bitbucket
     - read:repository:bitbucket
     - read:jira-work
-    - write:jira-work
-    - read:confluence-content.summary
+    # The scope of the Confluence page the app reads. The client calls the
+    # version 2 endpoint (`src/api/confluence.ts`), and that endpoint is
+    # covered by `read:page:confluence` and not by the summary scope.
+    - read:page:confluence
+    # The granular scopes of the Teamwork Graph: the one way the app reads a
+    # Jira work item and a team without asking for a site scope of its own.
+    # The client of the app is `src/data/twgClient.ts`, and without these two
+    # scopes the platform's own lint warns that the app calls Teamwork Graph
+    # and does not declare that it may.
+    - read:graph:issue:jira
+    - read:graph:team:atlassian
     - storage:app
 
 resources:
