@@ -216,6 +216,47 @@ describe.skipIf(ENGINE_URL === undefined)('the statements, against a real engine
 
       await connection.execute(STATEMENTS.deleteOwnershipFiles, [prKey]);
       await connection.execute(STATEMENTS.deleteOwnership, [prKey]);
+
+      // The attribution of a bug is read out of the log by the key its
+      // detail holds, and the engine is the one that looks for it: the
+      // pattern is bound as a value, and the row that comes back is the
+      // decision about that bug.
+      await connection.execute(STATEMENTS.recordDeliveryEvent, [
+        prKey,
+        'BUG_ATTRIBUTED',
+        '',
+        '2026-12-01 11:00:00.000',
+        JSON.stringify({ issue: 'PROJ-114', files: ['src/core/invoice.ts'], source: 'model' }),
+      ]);
+      const bugAttribution = await connection.execute(STATEMENTS.readBugAttributions, [
+        '%"issue":"PROJ-114"%',
+        100,
+      ]);
+      expect(rowsOf(bugAttribution)).toHaveLength(1);
+      expect(rowsOf(bugAttribution)[0]?.pr_key).toBe(prKey);
+
+      // A bug the log does not name is answered with no row at all.
+      const other = await connection.execute(STATEMENTS.readBugAttributions, [
+        '%"issue":"PROJ-9"%',
+        100,
+      ]);
+      expect(rowsOf(other)).toHaveLength(0);
+
+      // The ownership of a pull request is read by its key.
+      await connection.execute(STATEMENTS.saveOwnership, [
+        prKey,
+        'author-1',
+        null,
+        'PROJ-114',
+        '2026-12-01 10:00:00',
+        'Adds the timezone handling to the invoice export.',
+      ]);
+      const ownership = await connection.execute(STATEMENTS.readOwnershipByPrKey, [prKey]);
+      expect(rowsOf(ownership)).toHaveLength(1);
+      expect(rowsOf(ownership)[0]?.author_id).toBe('author-1');
+
+      const notOwned = await connection.execute(STATEMENTS.readOwnershipByPrKey, ['repo-uuid:7']);
+      expect(rowsOf(notOwned)).toHaveLength(0);
     } finally {
       // The tables are left as they were found: empty.
       await connection.query('DELETE FROM delivery_event');

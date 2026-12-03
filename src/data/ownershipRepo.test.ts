@@ -1189,3 +1189,119 @@ describe('the module of a file', () => {
     expect(repo.modulePrefixOf('README.md')).toBe('');
   });
 });
+
+describe('the reads of the bug panel', () => {
+  it('reads the attribution of a bug out of the delivery log', async () => {
+    answer('BUG_ATTRIBUTED', [
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 10:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-114', files: ['src/a.ts'], source: 'model' }),
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const attribution = await repo.readBugAttribution('PROJ-114');
+
+    expect(attribution).toEqual({
+      prKey: PR_KEY,
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      source: 'model',
+    });
+
+    // The engine is asked for the decisions about this bug and not for a
+    // page of the log: the pattern is bound as a value.
+    const statement = calls().find((call) => call.query.includes('BUG_ATTRIBUTED'));
+    expect(statement?.params).toEqual(['%"issue":"PROJ-114"%', 100]);
+  });
+
+  it('reads the newest attribution of a bug when the log holds more than one', async () => {
+    answer('BUG_ATTRIBUTED', [
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-02 10:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-114', files: [], source: 'fallback' }),
+      },
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 10:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-114', files: [], source: 'model' }),
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const attribution = await repo.readBugAttribution('PROJ-114');
+
+    expect(attribution?.occurredAt).toBe('2026-12-02T10:00:00.000Z');
+    expect(attribution?.source).toBe('fallback');
+  });
+
+  it('says that nothing was traced to a bug the log does not name', async () => {
+    answer('BUG_ATTRIBUTED', [
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 10:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-9', files: [], source: 'model' }),
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const attribution = await repo.readBugAttribution('PROJ-114');
+
+    expect(attribution).toBeNull();
+  });
+
+  it('passes over a decision whose detail cannot be read', async () => {
+    answer('BUG_ATTRIBUTED', [
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 10:00:00',
+        detail: 'not a JSON object',
+      },
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 09:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-114', files: [], source: 'model' }),
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const attribution = await repo.readBugAttribution('PROJ-114');
+
+    expect(attribution?.occurredAt).toBe('2026-12-01T09:00:00.000Z');
+  });
+
+  it('reads the ownership row of one pull request', async () => {
+    answer('WHERE pr_key = ?', [
+      {
+        pr_key: PR_KEY,
+        author_id: 'author-1',
+        reviewer_id: 'reviewer-1',
+        jira_keys: 'PROJ-114,PROJ-9',
+        merged_at: '2026-11-30 09:00:00',
+        summary: 'Fix the billing total',
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const ownership = await repo.readOwnershipByPrKey(PR_KEY);
+
+    expect(ownership).toEqual({
+      prKey: PR_KEY,
+      authorId: 'author-1',
+      reviewerId: 'reviewer-1',
+      jiraKeys: ['PROJ-114', 'PROJ-9'],
+      mergedAt: '2026-11-30T09:00:00.000Z',
+      summary: 'Fix the billing total',
+    });
+  });
+
+  it('says that there is no ownership row for a pull request that has none', async () => {
+    answer('WHERE pr_key = ?', []);
+    const repo = await import('./ownershipRepo');
+
+    const ownership = await repo.readOwnershipByPrKey(PR_KEY);
+
+    expect(ownership).toBeNull();
+  });
+});

@@ -442,6 +442,85 @@ export async function readPullRequestOwnership(
 }
 
 /**
+ * The author of one pull request, as the platform and Jira name them.
+ */
+export interface PullRequestAuthor {
+  /**
+   * The Atlassian account id of the author, when the platform carries one.
+   *
+   * The account id is how Jira names a person, and the pull request platform
+   * carries it beside the uuid of the author. It is not always there: an
+   * author of an account that was never linked to an Atlassian account has
+   * no account id, and the caller is told so rather than given an empty
+   * one.
+   */
+  accountId: string | null;
+  /** The name the platform shows, when it shows one. */
+  displayName: string | null;
+}
+
+/**
+ * Reads the author of one pull request.
+ *
+ * The read is the same endpoint the ownership is read from, and it is a read
+ * of its own because it answers a different question: **who the author is in
+ * Jira**. The cached ownership row holds the uuid of the author, and Jira
+ * does not know a person by a uuid.
+ *
+ * The read is made at the moment the panel is shown, and not from the cache:
+ * the row that the app remembers is written once, when the pull request
+ * lands, and the shape of that row is a contract other modules rely on.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns the author of the pull request, or the reason there is no answer
+ */
+export async function readPullRequestAuthor(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<PullRequestAuthor>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const first = await firstAnswering(spellings, (root) =>
+    readJson(
+      () => api.asApp().requestBitbucket(route`${root}/pullrequests/${target}`),
+      isRecord,
+    ),
+  );
+  if (!first.answer.ok) return first.answer;
+
+  return readAuthor(first.answer.value, first.answer.status);
+}
+
+/**
+ * Reads the author out of the body of a pull request.
+ *
+ * @param body the body of the answer
+ * @param status the status the platform answered with
+ * @returns the author, or the reason there is none
+ */
+function readAuthor(body: unknown, status: number): ApiResult<PullRequestAuthor> {
+  const record = readRecord(body);
+  const author = readRecord(record?.['author']);
+  if (author === null) {
+    return { ok: false, failure: { code: 'unreadable', status } };
+  }
+
+  return {
+    ok: true,
+    value: {
+      accountId: readString(author['account_id']),
+      displayName: readString(author['display_name']),
+    },
+    status,
+  };
+}
+
+/**
  * Reads the diff of one pull request.
  *
  * The body is a raw git diff, not JSON: the platform answers this endpoint

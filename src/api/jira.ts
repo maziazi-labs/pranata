@@ -5,6 +5,10 @@
  * pull request event, and a trigger has no user to run as. Teamwork Graph
  * cannot be used here for the same reason — it only ever runs as the user.
  *
+ * The one **write** here — the assignment of an issue to its author — runs
+ * **as the user** (`api.asUser()`): it is made from a panel a developer is
+ * looking at, and it is made with their own permissions.
+ *
  * The acceptance criteria are read from whichever field the ticket keeps them
  * in. Jira Cloud's own field is `customfield_10111`; a team that keeps them
  * in a field of its own names that field, and the caller says which fields
@@ -18,6 +22,7 @@
  */
 
 import api, { route } from '@forge/api';
+import type { APIResponse } from '@forge/api';
 
 import type { JiraCommentPayload, JiraIssueFields, JiraIssuePayload } from '../core/contextSlice';
 import {
@@ -26,7 +31,15 @@ import {
   carriesAcceptanceCriteria,
   isTicketField,
 } from '../core/contextSlice';
-import { isRecord, readArray, readJson, readNumber, readRecord, readString } from './http';
+import {
+  failureOfStatus,
+  isRecord,
+  readArray,
+  readJson,
+  readNumber,
+  readRecord,
+  readString,
+} from './http';
 import type { ApiResult } from './http';
 import { readTextField } from './adf';
 
@@ -658,6 +671,90 @@ export async function readJiraComments(
   }
 
   return { ok: true, value: { comments, complete: false }, status };
+}
+
+/**
+ * Assigns one issue to one person.
+ *
+ * The write runs **as the person who is looking** (`api.asUser()`): the
+ * assignment is something a developer asks for in Jira, and it is made with
+ * their own permissions and not with the ones of the app. A trigger has no
+ * person to run as, so a write like this belongs to a panel and to nothing
+ * else.
+ *
+ * The body of the answer is not read — for a write, the **status** is the
+ * fact, and a body that cannot be parsed does not unwrite what the platform
+ * already did.
+ *
+ * @param issueKey the key of the issue, such as `PROJ-114`
+ * @param accountId the Atlassian account id of the person to assign it to
+ * @returns whether the issue was assigned, and the reason it was not
+ */
+export async function assignJiraIssue(
+  issueKey: string,
+  accountId: string,
+): Promise<ApiResult<null>> {
+  const key = safeIssueKey(issueKey);
+  if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+  if (!isAccountId(accountId)) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  return writeJira(() =>
+    api.asUser().requestJira(route`/rest/api/3/issue/${key}/assignee`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId }),
+    }),
+  );
+}
+
+/**
+ * Makes a write and reads nothing but its status.
+ *
+ * @param call the write to make
+ * @returns whether the write happened, and the reason it did not
+ */
+async function writeJira(call: () => Promise<APIResponse>): Promise<ApiResult<null>> {
+  let response: APIResponse;
+  try {
+    response = await call();
+  } catch {
+    // The call never arrived. The platform said nothing, so there is no
+    // status to report.
+    return { ok: false, failure: { code: 'unreachable', status: null } };
+  }
+
+  if (!response.ok) {
+    return { ok: false, failure: failureOfStatus(response.status) };
+  }
+
+  return { ok: true, value: null, status: response.status };
+}
+
+/**
+ * Whether a text is an Atlassian account id.
+ *
+ * The account id is what Jira names a person by. The platform writes it in
+ * its own shape, so the check refuses only what cannot be one: an empty
+ * text, a text that is too long to be one, and a text that carries a space
+ * or a control character.
+ *
+ * The characters are looked at one by one rather than with a pattern: a
+ * pattern that names the control characters is a pattern the linter of the
+ * repository refuses, and the check is about the text, not about the
+ * pattern.
+ *
+ * @param accountId the account id to check
+ * @returns whether it is one
+ */
+function isAccountId(accountId: string): boolean {
+  if (accountId.length === 0 || accountId.length > 128) return false;
+  for (const character of accountId) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  return true;
 }
 
 /**
