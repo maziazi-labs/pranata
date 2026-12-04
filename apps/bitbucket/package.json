@@ -1,0 +1,18 @@
+{
+  "name": "pranata-bitbucket",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pranata (Bitbucket) — the Forge app that reads pull requests: Check, Decide, Watch, the Trace fan-out, the merge gate, the Rovo agent and the MCP tools.",
+  "license": "MIT",
+  "dependencies": {
+    "@forge/api": "^8.5.1",
+    "@forge/bridge": "^7.4.0",
+    "@forge/kvs": "^2.1.3",
+    "@forge/llm": "^1.1.0",
+    "@forge/react": "^12.6.0",
+    "@forge/resolver": "^2.0.2",
+    "@forge/sql": "^4.0.11",
+    "react": "^18.2.0",
+    "zod": "^4.6.7"
+  }
+}

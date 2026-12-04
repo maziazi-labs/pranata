@@ -41,7 +41,8 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 ## Code conventions
 
 - `src/core/` imports nothing from `@forge/*`. Pure functions over plain data; tested under `vitest` with no tunnel and no quota.
-- `src/modules/{check,decide,watch,trace}/` for orchestration. Decision gates live here; business rules belong in `src/core/`.
+- `apps/bitbucket/src/modules/{check,decide,watch,trace}/` and `apps/site/src/modules/trace/` for orchestration. Decision gates live here; business rules belong in `src/core/`.
+- The two apps share the code at `src/` and nothing else: a module of one app may not import a module of the other, and neither may read the other's storage. An app may not hold a pull request scope and a site scope at the same time — the platform refuses a manifest that mixes the two families.
 - Every independent API call inside one handler goes in a single `Promise.all()`.
 - Repository UUIDs arrive from Bitbucket wrapped in `{}` and Forge storage rejects that form. Apply `unwrapUuid` at the boundary, once.
 

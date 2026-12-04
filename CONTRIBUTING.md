@@ -27,8 +27,9 @@
 
 ## Engineering Guardrails
 
-- Do not introduce external network calls outside Atlassian/Bitbucket (`Runs on Atlassian`, no `permissions.external` in `manifest.yml`).
+- Do not introduce external network calls outside Atlassian/Bitbucket (`Runs on Atlassian`, no `permissions.external` in either manifest).
 - Keep `src/core/` pure TypeScript with zero `@forge/*` dependencies.
+- Keep the two apps apart: the app in `apps/bitbucket` holds pull request scopes and the app in `apps/site` holds site scopes, neither may declare a scope of the other, and neither may import a module or read the storage of the other.
 - Always guard Bitbucket event handlers with `if (event.selfGenerated) return;` as the first executable line, and route `avi:bitbucket:fulfilled:pullrequest` through one fan-out handler serving **Trace** and **Watch**.
 - Check the composite KVS cache (`audit:{diffHash}:{contextDigest}`, never Node.js globals) before invoking `@forge/llm`. Force structured JSON via `tool_choice`, validate findings against `changedFiles`, use Haiku/Sonnet tiering without default `temperature`/`top_p`, and keep `bitbucket:mergeCheck` reading KVS cache only (blocking only on deterministic failures).
 - Write to `@forge/kvs` on state transitions only (never on panel render), unwrap repository `{uuid}` once at the boundary, and clean up `pr:{repoUuid}:{prId}:*` keys when a PR is fulfilled or rejected.

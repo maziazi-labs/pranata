@@ -16,5 +16,13 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vitest.config.mts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "apps/bitbucket/src/**/*.ts",
+    "apps/bitbucket/src/**/*.tsx",
+    "apps/site/src/**/*.ts",
+    "apps/site/src/**/*.tsx",
+    "vitest.config.mts"
+  ]
 }

@@ -6,46 +6,68 @@ import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
 import { findInvalidFunctionReferences, validate, validateEventScopes } from '@forge/manifest';
-import type { MappingConfig } from '@forge/manifest';
+import type { MappingConfig, ValidationError } from '@forge/manifest';
 
 /**
- * The contract of `manifest.yml`.
+ * The contract of the two manifests.
  *
  * The manifest is the one file the platform reads before it runs anything,
  * and nothing in the repository holds it still: a handler that is renamed, a
  * resource that is moved or a scope that is dropped is a mistake the platform
  * finds at deploy time, long after the code that caused it was merged.
  *
+ * Pranata is **two** apps, and the rule that made it two is the rule the
+ * platform itself applies: an app may not hold a pull request scope and a
+ * site scope at the same time. The live lint is where that rule runs, and it
+ * is not in the offline validator — so these tests hold it here instead, and
+ * hold it against both manifests.
+ *
  * These tests ask the platform's own package, offline:
  *
- * - the manifest is parsed and validated by `@forge/manifest`, so the rules
+ * - each manifest is parsed and validated by `@forge/manifest`, so the rules
  *   are the ones the platform applies and not a copy of them;
  * - a handler is held to the export the manifest names, read from the source
  *   with the TypeScript compiler rather than with a pattern;
  * - a scope is held to the scope the platform requires for the event the app
  *   subscribes to, out of the platform's own table;
  * - an event a module README promises the platform delivers is subscribed in
- *   the manifest, and no event handler of a module is left unwired.
- *
- * What the tests cannot hold is the platform's verdict on a live site: the
- * rule that a Bitbucket scope may not live with a site scope runs in the
- * live lint, not in the offline validator.
+ *   the manifest, and no event handler of a module is left unwired;
+ * - the two apps keep to their own scope family, and an app that may not read
+ *   a site never calls it.
  */
 
 /** The root of the repository. */
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The manifest of the app. */
-const manifestPath = join(repoRoot, 'manifest.yml');
+/** One of the two apps of Pranata. */
+interface AppUnderTest {
+  /** The name the app is registered under. */
+  name: string;
+  /** The directory of the app, relative to the root of the repository. */
+  directory: string;
+}
 
-/** The directory the handlers of the app live in, as the platform reads it. */
+/**
+ * The two apps.
+ *
+ * The pull request app holds the Check, Decide, Watch and Trace modules of
+ * the pull requests; the site app holds the Bug Trace panel a Jira issue
+ * carries. The order is the order of the modules of the product: the pull
+ * requests first.
+ */
+const apps: AppUnderTest[] = [
+  { name: 'Pranata (Bitbucket)', directory: 'apps/bitbucket' },
+  { name: 'Pranata', directory: 'apps/site' },
+];
+
+/** The directory the handlers of an app live in, as the platform reads it. */
 const handlersDirectory = 'src';
 
 /** The extensions a handler file may have, as the platform reads them. */
 const handlerExtensions = ['tsx', 'jsx', 'ts', 'js', 'cjs'];
 
 /**
- * The part of the manifest these tests read.
+ * The part of a manifest these tests read.
  *
  * The schema of the platform is a very wide one, and a test that repeated it
  * would only be able to break when the platform breaks. The view below is
@@ -62,23 +84,19 @@ interface ManifestView {
   resources?: { key: string; path: string }[];
 }
 
-/** The manifest, as the platform's own package parses it. */
-const validated = await validate(false, manifestPath);
-
-/** The part of the manifest the tests read. */
-const manifest = (validated.manifestObject?.typedContent ?? {}) as unknown as ManifestView;
-
-/** The functions of the app. */
-const functions = manifest.modules?.function ?? [];
-
-/** The triggers of the app. */
-const triggers = manifest.modules?.trigger ?? [];
-
-/** The scheduled triggers of the app. */
-const scheduledTriggers = manifest.modules?.scheduledTrigger ?? [];
-
-/** The scopes the app asks for. */
-const scopes = manifest.permissions?.scopes ?? [];
+/** What the platform's own package said about one app. */
+interface ValidatedApp {
+  /** The app the answer is about. */
+  app: AppUnderTest;
+  /** The directory of the app, absolute. */
+  root: string;
+  /** The part of the manifest the tests read. */
+  manifest: ManifestView;
+  /** The errors the platform's validator found. */
+  errors: ValidationError[];
+  /** Whether the manifest passed the validation. */
+  success: boolean;
+}
 
 /**
  * The table of the platform: which scope a product event requires.
@@ -145,26 +163,26 @@ function exportedNames(file: string): Set<string> {
  * The handler of a function is written as `path.to.the.export`, and the path
  * is relative to the directory of the handlers.
  */
-function handlerFile(handler: string): string | null {
+function handlerFile(appRoot: string, handler: string): string | null {
   const separator = handler.lastIndexOf('.');
   if (separator <= 0) return null;
   const withoutExtension = handler.slice(0, separator);
   for (const extension of handlerExtensions) {
-    const file = join(repoRoot, handlersDirectory, `${withoutExtension}.${extension}`);
+    const file = join(appRoot, handlersDirectory, `${withoutExtension}.${extension}`);
     if (existsSync(file)) return file;
   }
   return null;
 }
 
 /**
- * The event handlers of the modules, as the platform would read them.
+ * The event handlers of the modules of an app, as the platform would read them.
  *
  * An event handler is named `on…` by the convention of the modules: it is
  * written for one event, and the platform calls it when that event happens.
  * The files of the tests are left out, because a test is not a handler.
  */
-function moduleEventHandlers(): string[] {
-  const modulesDirectory = join(repoRoot, handlersDirectory, 'modules');
+function moduleEventHandlers(appRoot: string): string[] {
+  const modulesDirectory = join(appRoot, handlersDirectory, 'modules');
   const handlers: string[] = [];
 
   for (const entry of readdirSync(modulesDirectory, { recursive: true, encoding: 'utf8' })) {
@@ -196,15 +214,15 @@ interface PromisedEvent {
 }
 
 /**
- * The events the modules promise in their READMEs.
+ * The events the modules of an app promise in their READMEs.
  *
  * The trigger table of a module README is a promise about the platform: it
  * says which event reaches which handler. The promise is read here from the
  * README itself, so a row that is added there and not to the manifest is a
  * promise the app does not keep.
  */
-function promisedEvents(): PromisedEvent[] {
-  const modulesDirectory = join(repoRoot, handlersDirectory, 'modules');
+function promisedEvents(appRoot: string): PromisedEvent[] {
+  const modulesDirectory = join(appRoot, handlersDirectory, 'modules');
   const promised: PromisedEvent[] = [];
 
   for (const entry of readdirSync(modulesDirectory, { recursive: true, encoding: 'utf8' })) {
@@ -229,21 +247,82 @@ function promisedEvents(): PromisedEvent[] {
 /**
  * The handler the platform reaches for an event.
  *
+ * @param app the app the manifest is read from
  * @param event the event, such as `avi:jira:created:issue`
  * @returns the handler of the function the trigger names, or `null` when no
  *   trigger subscribes to the event
  */
-function handlerOfEvent(event: string): string | null {
+function handlerOfEvent(app: ValidatedApp, event: string): string | null {
+  const triggers = app.manifest.modules?.trigger ?? [];
+  const functions = app.manifest.modules?.function ?? [];
+
   const trigger = triggers.find((candidate) => candidate.events.includes(event));
   if (trigger === undefined) return null;
   const module = functions.find((candidate) => candidate.key === trigger.function);
   return module?.handler ?? null;
 }
 
-describe('the manifest of the app', () => {
+/**
+ * The scopes of the pull request family — the scopes of an app that lives in
+ * a Bitbucket workspace.
+ */
+const PULL_REQUEST_SCOPES = [
+  'read:pullrequest:bitbucket',
+  'write:pullrequest:bitbucket',
+  'read:repository:bitbucket',
+];
+
+/**
+ * The scopes of the site family — the scopes of an app that lives on a site.
+ */
+const SITE_SCOPES = [
+  'read:jira-work',
+  'write:jira-work',
+  'read:page:confluence',
+  'read:graph:issue:jira',
+  'read:graph:team:atlassian',
+];
+
+/**
+ * The files of an app that are not tests.
+ */
+function sourceFiles(appRoot: string): string[] {
+  const files: string[] = [];
+  const walk = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = join(directory, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.includes('.test.')) files.push(full);
+    }
+  };
+  walk(join(appRoot, handlersDirectory));
+  return files;
+}
+
+/** The apps, validated by the platform's own package. */
+const validated: ValidatedApp[] = await Promise.all(
+  apps.map(async (app) => {
+    const root = join(repoRoot, app.directory);
+    const answer = await validate(false, join(root, 'manifest.yml'));
+    return {
+      app,
+      root,
+      manifest: (answer.manifestObject?.typedContent ?? {}) as unknown as ManifestView,
+      errors: answer.errors ?? [],
+      success: answer.success,
+    };
+  }),
+);
+
+describe.each(validated)('the manifest of $app.name', (app) => {
+  const functions = app.manifest.modules?.function ?? [];
+  const triggers = app.manifest.modules?.trigger ?? [];
+  const scheduledTriggers = app.manifest.modules?.scheduledTrigger ?? [];
+  const scopes = app.manifest.permissions?.scopes ?? [];
+
   it('passes the validation of the platform', () => {
-    expect(validated.errors ?? []).toEqual([]);
-    expect(validated.success).toBe(true);
+    expect(app.errors).toEqual([]);
+    expect(app.success).toBe(true);
   });
 
   it('names a handler that exports what the manifest names', () => {
@@ -251,7 +330,7 @@ describe('the manifest of the app', () => {
 
     for (const module of functions) {
       const handler = module.handler ?? '';
-      const file = handlerFile(handler);
+      const file = handlerFile(app.root, handler);
       if (file === null) {
         broken.push(`${module.key}: no file for ${handler}`);
         continue;
@@ -266,8 +345,8 @@ describe('the manifest of the app', () => {
   });
 
   it('points at a resource that exists', () => {
-    const missing = (manifest.resources ?? [])
-      .filter((resource) => !existsSync(join(repoRoot, resource.path)))
+    const missing = (app.manifest.resources ?? [])
+      .filter((resource) => !existsSync(join(app.root, resource.path)))
       .map((resource) => resource.key);
 
     expect(missing).toEqual([]);
@@ -277,7 +356,7 @@ describe('the manifest of the app', () => {
     const declared = functions.map((module) => ({ key: module.key }));
     const broken: string[] = [];
 
-    for (const [moduleType, entries] of Object.entries(manifest.modules ?? {})) {
+    for (const [moduleType, entries] of Object.entries(app.manifest.modules ?? {})) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries as Record<string, unknown>[]) {
         for (const invalid of findInvalidFunctionReferences(entry, declared)) {
@@ -290,26 +369,7 @@ describe('the manifest of the app', () => {
   });
 
   it('asks the platform for no egress outside Atlassian', () => {
-    expect(manifest.permissions?.external).toBeUndefined();
-  });
-
-  it('declares the granular scopes of the Teamwork Graph', () => {
-    expect(scopes).toContain('read:graph:issue:jira');
-    expect(scopes).toContain('read:graph:team:atlassian');
-  });
-
-  it('declares the scope of the Confluence endpoint the client calls', () => {
-    const client = readFileSync(join(repoRoot, 'src/api/confluence.ts'), 'utf8');
-
-    expect(client).toContain('/wiki/api/v2/pages');
-    expect(scopes).toContain('read:page:confluence');
-  });
-
-  it('declares the scope of the Jira endpoint the client calls', () => {
-    const client = readFileSync(join(repoRoot, 'src/api/jira.ts'), 'utf8');
-
-    expect(client).toContain('/rest/api/3/issue');
-    expect(scopes).toContain('read:jira-work');
+    expect(app.manifest.permissions?.external).toBeUndefined();
   });
 
   it('declares every scope the platform requires for the events it subscribes to', async () => {
@@ -337,15 +397,17 @@ describe('the manifest of the app', () => {
       .map((module) => module.key);
 
     expect(broken).toEqual([]);
-    expect(timed.map((module) => module.key)).toEqual(['pranata-watch-sweep']);
-    expect(timed[0]?.timeoutSeconds).toBe(30);
+    expect(timed.map((module) => module.key)).toEqual(
+      app.app.directory === 'apps/bitbucket' ? ['pranata-watch-sweep'] : [],
+    );
+    if (timed.length > 0) expect(timed[0]?.timeoutSeconds).toBe(30);
   });
 
   it('subscribes to every event a module promises', () => {
     const broken: string[] = [];
 
-    for (const promised of promisedEvents()) {
-      const handler = handlerOfEvent(promised.event);
+    for (const promised of promisedEvents(app.root)) {
+      const handler = handlerOfEvent(app, promised.event);
       if (handler === null) {
         broken.push(`${promised.event}: no trigger subscribes to it`);
         continue;
@@ -360,8 +422,62 @@ describe('the manifest of the app', () => {
 
   it('wires every event handler of a module to the platform', () => {
     const wired = new Set(functions.map((module) => module.handler ?? ''));
-    const unwired = moduleEventHandlers().filter((handler) => !wired.has(handler));
+    const unwired = moduleEventHandlers(app.root).filter((handler) => !wired.has(handler));
 
     expect(unwired).toEqual([]);
+  });
+});
+
+describe('the split of the two apps', () => {
+  const bitbucket = validated.find((app) => app.app.directory === 'apps/bitbucket');
+  const site = validated.find((app) => app.app.directory === 'apps/site');
+
+  it('holds the pull request app to the pull request scopes', () => {
+    const scopes = bitbucket?.manifest.permissions?.scopes ?? [];
+
+    expect(scopes).toContain('read:pullrequest:bitbucket');
+    expect(scopes).toContain('write:pullrequest:bitbucket');
+    expect(scopes).toContain('read:repository:bitbucket');
+  });
+
+  it('holds the site app to the site scopes', () => {
+    const scopes = site?.manifest.permissions?.scopes ?? [];
+
+    for (const scope of SITE_SCOPES) expect(scopes).toContain(scope);
+    expect(scopes).toContain('read:graph:issue:jira');
+    expect(scopes).toContain('read:graph:team:atlassian');
+  });
+
+  it('keeps a pull request scope and a site scope out of the same app', () => {
+    for (const app of validated) {
+      const scopes = app.manifest.permissions?.scopes ?? [];
+      const pullRequest = scopes.filter((scope) => PULL_REQUEST_SCOPES.includes(scope));
+      const siteScopes = scopes.filter((scope) => SITE_SCOPES.includes(scope));
+
+      expect(
+        pullRequest.length > 0 && siteScopes.length > 0,
+        `${app.app.name} holds a pull request scope and a site scope at the same time`,
+      ).toBe(false);
+    }
+  });
+
+  it('never calls a site from the app that may not read one', () => {
+    if (bitbucket === undefined) return;
+
+    const calls = sourceFiles(bitbucket.root)
+      .map((file) => readFileSync(file, 'utf8'))
+      .filter((source) => source.includes('requestJira') || source.includes('requestConfluence'));
+
+    expect(calls).toEqual([]);
+  });
+
+  it('never calls a pull request from the app that may not read one', () => {
+    if (site === undefined) return;
+
+    const calls = sourceFiles(site.root)
+      .map((file) => readFileSync(file, 'utf8'))
+      .filter((source) => source.includes('requestBitbucket'));
+
+    expect(calls).toEqual([]);
   });
 });

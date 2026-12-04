@@ -1,0 +1,17 @@
+{
+  "name": "pranata-site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pranata — the Forge app that reads Jira: the Bug Trace panel a Jira issue carries and the resolver that answers it.",
+  "license": "MIT",
+  "dependencies": {
+    "@forge/api": "^8.5.1",
+    "@forge/bridge": "^7.4.0",
+    "@forge/llm": "^1.1.0",
+    "@forge/react": "^12.6.0",
+    "@forge/resolver": "^2.0.2",
+    "@forge/sql": "^4.0.11",
+    "react": "^18.2.0",
+    "zod": "^4.6.7"
+  }
+}
