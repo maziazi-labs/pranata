@@ -11,7 +11,7 @@ Pranata is therefore **two normal apps on GA features**, both installed from the
 | App | Directory | What it owns | Scopes |
 |---|---|---|---|
 | **Pranata (Bitbucket)** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
-| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: the attribution of a bug and the assignment of it — **both degraded today**, the attribution finds no candidate and the assignment is not offered; the **likely owner** is to replace them | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:team:atlassian`, `storage:app` |
+| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:team:atlassian`, `storage:app` |
 
 The two apps **share no data**: each has its own database, its own key-value store and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
 
@@ -24,7 +24,7 @@ Context for a pull request lives in **Jira** (tickets and acceptance criteria) a
 1. **Check** — Checks acceptance criteria alignment, test evidence, and mixed intent before review, blocking merges via `bitbucket:mergeCheck` when holding.
 2. **Decide** — Orders diffs by risk, surfaces requirement changes after PR creation, and supports two-click Lead decisions (*Approve & split the rest* or *Send back with fix plan*).
 3. **Watch** — Detects file overlaps when `main` advances so authors can rebase early, alongside a stale-PR watchdog.
-4. **Trace** — Records compact merge ownership in Forge SQL and feeds the bug history back into Check. The attribution of an incoming bug lives in the site app, which may not read a pull request: it reads the **module** a report names, and it never names a pull request it has not seen. **The candidate source of that attribution is the open work of the split** — the pull request index lives in the other app, so until the Teamwork Graph owners of a module replace it, the panel says `unknown` instead of a guess.
+4. **Trace** — Records compact merge ownership in Forge SQL and feeds the bug history back into Check. The attribution of an incoming bug lives in the site app, which may not read a pull request: it reads the **module** a report names, and it never names a pull request it has not seen. The **owner** it names is the person who carries the most of the Jira issues about that module — measured, not guessed — and the panel offers the one click that assigns the bug to them.
 
 ```
      Check ──► Decide ──► merge ──► Trace
@@ -139,7 +139,15 @@ src/                       # The code both apps share
    forge install --product jira
    ```
    Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:team:atlassian`. `forge tunnel` runs one app at a time, from the directory of that app.
-6. For the judges, the Marketplace listing carries **two installation links** — one per app — and both are needed to see the whole of Pranata.
+
+   The `recon/` and `recon-bitbucket/` directories at the root of the repository are **throwaway probes from the platform measurement**. They carry the **same app ids** as the two product apps, so a `forge deploy` from either of them overwrites the product app with the probe. Deploy only from `apps/site` and `apps/bitbucket`.
+6. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
+   1. **Install the app first.** The table of custom merge checks only appears when a Forge app that provides one is installed.
+   2. **Workspace settings → Workflow → Custom merge checks → Enable.** The workspace-level control is a **Premium** feature; on a free plan it may be absent or a no-op.
+   3. **Repository settings → add the check for a target branch.** The repository-level check is what actually runs the check: measured on a workspace where only the workspace-level configuration existed, the check never fired.
+   - **On a plan without *Required*, the check is *recommended*: it runs and reports, and it never blocks the merge.** That is the platform's rule on such a plan, not a defect of the app — the answer the app gives is the same either way.
+   - Without this step the panel and the card still work; the merge gate simply never runs.
+7. For the judges, the Marketplace listing carries **two installation links** — one per app — and both are needed to see the whole of Pranata.
 
 ### Verifying a Clean, Cross-Account Install (Checklist)
 
@@ -150,8 +158,9 @@ This checklist is for a site that has **never run this app before** and that is 
 1. Provision a fresh developer site under the other Atlassian account, with Jira, Confluence and Bitbucket. Note whether Rovo is enabled on it.
 2. `npm install` and `forge login` as the other account, then `forge lint`.
 3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`apps/bitbucket/src/modules/check/degradation.test.ts`, `apps/site/src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`) and the manifest contract (`src/manifest.test.ts`, which holds both manifests and the scope split), must be green before anything is deployed.
-4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied.
-5. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
+4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied. **Deploy only from those two directories** — the `recon/` probes carry the same app ids and would overwrite the product.
+5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record whether the *Required* tick was offered — on a plan without it the check reports and never blocks the merge.
+6. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
 
 **B. The four degradations, one at a time**
 
@@ -200,7 +209,7 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 
 **`apps/site/manifest.yml` — "Pranata"**
 
-- **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner of the module it names. **The assignment to the owner of the module is the open work of the split**; today the panel names nobody, because the author of the pull request lives in the other app.
+- **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner the panel names. The assignment is made **as the person who pressed it**, and it is offered only when the panel knows a person.
 - **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope.
 - **Teamwork Graph (`read:graph:issue:jira`, `read:graph:team:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 - **Forge Storage (`storage:app`):** Its own `@forge/kvs` and its own `@forge/sql`. The two apps share no data, and neither may read the store of the other.
