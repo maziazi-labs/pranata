@@ -6,10 +6,11 @@
 # read Bitbucket. This one holds the first half: Check, Decide, Watch, the
 # Trace fan-out, the merge gate, the Rovo agent and the MCP tools.
 #
-# Run `forge register` in this directory and replace the placeholder app ID
-# with the registered Forge app ID.
+# The app ID is the registered Forge app ID of this app: "Pranata Bitbucket".
+# Deploy it from this directory — the app ID is what the platform reads, so a
+# deploy from anywhere else writes this app's manifest.
 app:
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  id: ari:cloud:ecosystem::app/de90ce6c-7d12-4237-afc2-dc665261cc4f
   runtime:
     name: nodejs22.x
 
