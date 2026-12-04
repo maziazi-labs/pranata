@@ -320,6 +320,18 @@ describe.each(validated)('the manifest of $app.name', (app) => {
   const scheduledTriggers = app.manifest.modules?.scheduledTrigger ?? [];
   const scopes = app.manifest.permissions?.scopes ?? [];
 
+  it('lets the bundler emit the code of the app', () => {
+    // The bundler of the platform reads the app's own `tsconfig.json`, and
+    // the settings of the repository say `noEmit` — the settings of a
+    // typecheck. An app that inherits them is bundled into nothing, and the
+    // deploy fails with "TypeScript emitted no output" for every handler.
+    const tsconfig = JSON.parse(readFileSync(join(app.root, 'tsconfig.json'), 'utf8')) as {
+      compilerOptions?: { noEmit?: boolean };
+    };
+
+    expect(tsconfig.compilerOptions?.noEmit).toBe(false);
+  });
+
   it('passes the validation of the platform', () => {
     expect(app.errors).toEqual([]);
     expect(app.success).toBe(true);
