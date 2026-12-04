@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/maziazi-labs/pranata/compare/v1.6.0...v1.6.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **manifest:** carry the registered app ids ([#83](https://github.com/maziazi-labs/pranata/issues/83)) ([030ff3d](https://github.com/maziazi-labs/pranata/commit/030ff3d9cdb496c91a189b103ea09c40c0868bdc))
+
 ## [1.6.0](https://github.com/maziazi-labs/pranata/compare/v1.5.0...v1.6.0) (2026-12-04)
 
 
