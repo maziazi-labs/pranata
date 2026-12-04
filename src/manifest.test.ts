@@ -74,6 +74,7 @@ const handlerExtensions = ['tsx', 'jsx', 'ts', 'js', 'cjs'];
  * the narrow one: the fields the contract of the app is written in.
  */
 interface ManifestView {
+  app?: { id?: string };
   modules?: {
     function?: { key: string; handler?: string; timeoutSeconds?: number }[];
     trigger?: { key: string; function: string; events: string[] }[];
@@ -459,6 +460,20 @@ describe('the split of the two apps', () => {
         `${app.app.name} holds a pull request scope and a site scope at the same time`,
       ).toBe(false);
     }
+  });
+
+  it('holds each app to the app id it is registered under', () => {
+    // The app id is what the platform reads: a deploy writes the manifest of
+    // the app that carries the id. Two apps that share an id are one app, and
+    // an id that is not a real one cannot be deployed at all.
+    const ids = validated.map((app) => app.manifest.app?.id ?? '');
+
+    for (const id of ids) {
+      expect(id).toMatch(
+        /^ari:cloud:ecosystem::app\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+    }
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('never calls a site from the app that may not read one', () => {

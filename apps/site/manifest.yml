@@ -7,10 +7,11 @@
 # issue carries, the resolver that answers it, and the trigger that reads
 # the report.
 #
-# Run `forge register` in this directory and replace the placeholder app ID
-# with the registered Forge app ID.
+# The app ID is the registered Forge app ID of this app: "Pranata".
+# Deploy it from this directory — the app ID is what the platform reads, so a
+# deploy from anywhere else writes this app's manifest.
 app:
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  id: ari:cloud:ecosystem::app/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f
   runtime:
     name: nodejs22.x
 
