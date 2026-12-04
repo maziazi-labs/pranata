@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/maziazi-labs/pranata/compare/v1.5.0...v1.6.0) (2026-12-04)
+
+
+### Features
+
+* **apps:** split Pranata into two Forge apps (Site + Bitbucket) ([#81](https://github.com/maziazi-labs/pranata/issues/81)) ([1b6631c](https://github.com/maziazi-labs/pranata/commit/1b6631cd97ab923977a535f6adcc8b122afe21fd))
+
 ## [1.5.0](https://github.com/maziazi-labs/pranata/compare/v1.4.2...v1.5.0) (2026-12-03)
 
 
