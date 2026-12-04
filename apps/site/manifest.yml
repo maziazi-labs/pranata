@@ -11,7 +11,7 @@
 # Deploy it from this directory — the app ID is what the platform reads, so a
 # deploy from anywhere else writes this app's manifest.
 app:
-  id: ari:cloud:ecosystem::app/ad9a7a3e-3360-4667-aec1-db0e2f6a4b1c
+  id: ari:cloud:ecosystem::app/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f
   runtime:
     name: nodejs22.x
 
