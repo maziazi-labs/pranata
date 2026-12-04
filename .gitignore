@@ -40,3 +40,6 @@ docs/**/*.md
 **/*risks*.md
 **/*naming*.md
 **/*submission*.md
+
+# The local goal tracker of the maintainer (never committed)
+GOAL.md
