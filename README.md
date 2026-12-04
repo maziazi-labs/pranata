@@ -185,15 +185,15 @@ Five surfaces, in the order the product works. Each step says **what to open** a
 
 1. Install both apps and enable the merge check (step 6 of the setup above).
 2. Seed the data: a Jira ticket with explicit acceptance criteria, a Confluence page, a Bitbucket repository with a `tests/` directory.
-3. Open one pull request and let it be answered once, so the caches are warm and the first frame is an answer rather than a spinner.
+3. Open one pull request and let it be answered once, so the first frame is an answer rather than a spinner.
 
 **The journey**
 
 | # | Open | What must be visible |
 |---|---|---|
-| 1 | The pull request, and the **Pranata** panel | The deterministic check names the acceptance criterion that is not met, the status card carries the same verdict in one line, and the merge check on the pull request **holds** the merge. |
-| 2 | The same pull request after the fixing commit | The check answers `pass` and the merge is no longer held. Push the same diff twice and the answer comes from the cache — the second answer costs nothing. |
-| 3 | The **Lead modal** on the pull request | The reading guide is ordered by risk. Pressing **Approve & split the rest** *proposes*; a second click *decides*. Nothing is decided on the first click. |
+| 1 | The pull request, and the **Pranata** panel | The deterministic check names what it could prove from the diff and the repository — a changed source file with no changed test beside it — the status card carries the same verdict in one line, and the merge check on the pull request **holds** the merge. |
+| 2 | The same pull request after the fixing commit | The hold is lifted. The check then reports what it could not tell rather than a `pass` — the ticket is unreadable in this app — and the merge is no longer held. |
+| 3 | The **Lead modal** on the pull request | The status and the findings of the check, and the drift of the ticket, marked unreadable. Pressing **Approve & split the rest** *proposes*; a second click *decides* and posts the follow-up as a pull request comment. Nothing is decided on the first click. |
 | 4 | A Jira **Bug** that names a module of the change | The **Bug Trace panel** names the **likely owner** — the person who carries the Jira issues about that module — shows their workload, and offers **Assign to the owner**. It names **no pull request**, because this app may not read one. |
 | 5 | A pull request that touches the files the merged one changed | The overlap radar comments on it **which files the two share**, and moves it to "behind `main`". The hourly sweep reminds a pull request that has been quiet for six hours — once — and reports one that has been quiet for a day. |
 | 6 | The pull request panel again | What the app **cannot** see, said out loud: the ticket and the architecture page are unreadable, with the reason, while the deterministic part still runs. |
@@ -209,8 +209,10 @@ Two figures a reviewer may ask for. **Neither is recorded in this repository, be
 1. In the Atlassian admin console of the site, open the Rovo usage page and note the credit counter (a screenshot is the evidence).
 2. Push a commit to the pull request and wait for the check to finish.
 3. Note the counter again. The difference is what the run consumed. The platform bills the tokens of the request and the idle wait of the function, so both are inside that difference.
-4. Push a second commit that changes only formatting, so the filtered diff is the same. The counter must not move: the answer comes from the cache.
+4. Push a second commit that changes only formatting, so the filtered diff is the same. The counter must not move: the same filtered diff is not asked about twice.
 5. Repeat with Rovo disabled. The counter must not move at all, and the check must say that it could not tell.
+
+The check of the pull request app is **expected** to cost nothing: the ticket it would have to read is unreadable in that app, so the model is never asked. A counter that moves there is a finding to explain, not a number to publish. The one call that does reach the model is the **overlap radar** of the Watch module, on a merge — measure that one separately, and say which call the number belongs to.
 
 **Handler timings**
 
