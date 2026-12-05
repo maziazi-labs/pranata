@@ -46,6 +46,8 @@ import type { JiraCommentPayload } from '../../../../../src/core/contextSlice';
 import type { ApiResult } from '../../../../../src/api/http';
 import { readConfluencePage } from '../../api/confluence';
 import { contextDigest, diffHash } from '../../../../../src/core/diffHash';
+import { criteriaDigest, parsePrBrief } from '../../../../../src/core/pranataBrief';
+import type { PrBrief } from '../../../../../src/core/pranataBrief';
 import { filterCleanDiff } from '../../../../../src/core/filterCleanDiff';
 import type { FilteredFile } from '../../../../../src/core/filterCleanDiff';
 import { decisionKeywords } from '../../../../../src/core/decisionKeywords';
@@ -54,6 +56,7 @@ import { estimateTokens, packContext } from '../../../../../src/core/contextPack
 import type { PackerFile, PackedContext } from '../../../../../src/core/contextPacker';
 import { normalizePath } from '../../../../../src/core/pathOrder';
 import { sliceExternalContext, slicedContextText } from '../../../../../src/core/contextSlice';
+import type { SlicedComment } from '../../../../../src/core/contextSlice';
 import { classifyChangedFile, evaluateTestEvidence } from '../../../../../src/core/testEvidence';
 import { evaluateMixedIntent } from '../../../../../src/core/mixedIntentHeuristic';
 import { toCheckResult, toHeuristicResult } from '../../../../../src/core/checkResults';
@@ -104,6 +107,7 @@ import {
   REASON_DECISION_PAGE_UNREADABLE,
   REASON_LINKS_UNREADABLE,
   REASON_MODEL_HELD,
+  REASON_NO_BRIEF,
   REASON_NO_TICKET,
   REASON_PR_UNREADABLE,
   REASON_REPOSITORY_UNREADABLE,
@@ -210,18 +214,29 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // and the description are read when the title does not.
   const issueKey = issueKeyIn(pull.title, pull.sourceBranch, pull.description);
 
+  // The brief the description may carry: the contract the site app compiled
+  // and a person pasted into the pull request. It is read before the batch
+  // below, because it decides what the batch has to read at all.
+  const brief = parsePrBrief(pull.description);
+
   // Every read that does not depend on another — the changes, the commits,
   // the tree, the ticket, its comments and its links — in **one** batch.
   // The Confluence page is not in it: the page is named by the links, so it
   // can only be read once the links have answered.
+  //
+  // A brief in the description makes the ticket, its comments and its links
+  // unnecessary: the brief **is** the contract, and this app may not read
+  // the ticket at all — the platform does not let one app hold a pull
+  // request scope and a site scope at the same time. Asking for a read that
+  // cannot succeed costs a round trip and says nothing, so it is not made.
   const [diffstat, diff, commits, tree, issue, comments, links] = await Promise.all([
     readPullRequestDiffstat(ref, prId),
     readPullRequestDiff(ref, prId),
     readPullRequestCommits(ref, prId),
     listRepositoryPaths(ref, pull.headCommit),
-    issueKey === null ? null : readJiraIssue(issueKey, criteriaFields),
-    issueKey === null ? null : readJiraComments(issueKey),
-    issueKey === null ? null : readJiraRemoteLinks(issueKey),
+    issueKey === null || brief !== null ? null : readJiraIssue(issueKey, criteriaFields),
+    issueKey === null || brief !== null ? null : readJiraComments(issueKey),
+    issueKey === null || brief !== null ? null : readJiraRemoteLinks(issueKey),
   ]);
 
   if (!diffstat.ok) {
@@ -305,6 +320,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
     scope: input.scope,
     now,
     issueKey,
+    brief,
     criteriaFields,
     issue,
     comments,
@@ -423,6 +439,14 @@ interface AuditInput {
   now: number;
   /** The ticket the pull request is about, when it is about one. */
   issueKey: string | null;
+  /**
+   * The brief the description of the pull request carries, when it carries one.
+   *
+   * The brief is the contract the site app compiled and a person pasted into
+   * the description. It is the criteria the diff is audited against, and it
+   * is what this app reads when it may not read the ticket.
+   */
+  brief: PrBrief | null;
   /** The fields the acceptance criteria may live in. */
   criteriaFields: readonly string[];
   /** The ticket, as it was read. */
@@ -458,6 +482,218 @@ interface AuditInput {
 }
 
 /**
+ * The contract the diff of a pull request is audited against.
+ */
+interface AuditContract {
+  /** The acceptance criteria. */
+  criteria: string[];
+  /** The decisions that were written down behind them. */
+  writtenRules: WrittenRule[];
+  /** The comments of the ticket that were added after the pull request. */
+  comments: SlicedComment[];
+  /**
+   * The digest the answer of the audit is cached under.
+   *
+   * With a brief it is the digest of the criteria of the brief, so the key
+   * of the cache is `audit:{diffHash}:{criteriaDigest}`: the same diff
+   * audited against different criteria is a different question, and it is
+   * answered again.
+   */
+  digest: string;
+  /** The ticket the prompt names. */
+  issueKey: string;
+  /** The history of the bugs, when it could be read. */
+  history: BugHistoryEntry[];
+  /** Whether the history of the bugs could be read. */
+  historyReadable: boolean;
+}
+
+/**
+ * The contract, or the reason there is none.
+ */
+type ContractSubject =
+  /** The contract was read. */
+  | { kind: 'contract'; contract: AuditContract }
+  /** The contract could not be read. */
+  | { kind: 'unreadable'; reason: string };
+
+/**
+ * The contract the brief in the description carries.
+ *
+ * The brief holds the acceptance criteria and the architecture rules the
+ * site app read from the ticket and from the pages behind it. The comments
+ * are not in it — the brief is the contract, not the conversation — and the
+ * history of the bugs is still read, because it ranks the files and says
+ * nothing about the contract.
+ *
+ * @param input what the audit needs to know
+ * @param brief the brief the description carries
+ * @returns the contract the brief carries
+ */
+async function contractOfBrief(input: AuditInput, brief: PrBrief): Promise<ContractSubject> {
+  const history = await readHistoryOf(input.changedFiles);
+  const criteria = brief.acceptanceCriteria;
+  return {
+    kind: 'contract',
+    contract: {
+      criteria,
+      writtenRules: brief.rules.map((rule) => ({ title: rule.title, rule: rule.text })),
+      comments: [],
+      // The digest of the criteria, and not the digest of the context of the
+      // ticket: the brief **is** the context of the ticket, and a criteria
+      // that changed is a question that has to be asked again.
+      digest: criteriaDigest(criteria),
+      issueKey: brief.issueKey ?? input.issueKey ?? 'the ticket',
+      history: history.entries,
+      historyReadable: history.readable,
+    },
+  };
+}
+
+/**
+ * The contract the ticket of the pull request carries.
+ *
+ * This is the path of an app that may read the ticket. It is not the path
+ * of this app — the platform does not let one app hold a pull request scope
+ * and a site scope at the same time — so every read of the ticket ends in
+ * `forbidden`, and the run says that the criteria are nowhere to be found.
+ *
+ * @param input what the audit needs to know
+ * @returns the contract of the ticket, or the reason there is none
+ */
+async function contractOfTicket(input: AuditInput): Promise<ContractSubject> {
+  const issueKey = input.issueKey;
+  if (issueKey === null) {
+    return { kind: 'unreadable', reason: REASON_NO_TICKET };
+  }
+  const issue = input.issue;
+  if (issue === null || !issue.ok) {
+    // This app may not read Jira at all. The criteria then come from the
+    // brief in the description, and there is none — so the run says that,
+    // instead of saying that a ticket could not be read.
+    const forbidden = issue !== null && !issue.ok && issue.failure.code === 'forbidden';
+    return {
+      kind: 'unreadable',
+      reason: forbidden ? REASON_NO_BRIEF : REASON_TICKET_UNREADABLE,
+    };
+  }
+
+  // The context the model is asked about has to be **known**. A read that
+  // failed, or that came back in part, is a context this app does not know:
+  // the model is not asked about it, because the answer would be cached under
+  // the digest of a context that is only half there — and the next run would
+  // read that answer back as if it were whole. A ticket whose comments could
+  // not be read is not a ticket without comments.
+  const comments = input.comments;
+  if (comments === null || !comments.ok || !comments.value.complete) {
+    return { kind: 'unreadable', reason: REASON_COMMENTS_UNREADABLE };
+  }
+  const links = input.links;
+  if (links === null || !links.ok || !links.value.complete) {
+    return { kind: 'unreadable', reason: REASON_LINKS_UNREADABLE };
+  }
+
+  // The criteria of the ticket. A field the site refused to answer for may
+  // have carried them, so a ticket whose criteria could not be read is not a
+  // ticket without criteria.
+  const criteriaField = pickAcceptanceCriteriaField(
+    issue.value.issue,
+    input.criteriaFields,
+  );
+  if (
+    criteriaField === null &&
+    (issue.value.refusedCriteriaFields.length > 0 ||
+      issue.value.unreadableCriteriaFields.length > 0)
+  ) {
+    return { kind: 'unreadable', reason: REASON_CRITERIA_UNREADABLE };
+  }
+
+  // The page of the decisions the ticket links to, and the history of the
+  // bugs: the two reads the first batch made possible. They do not depend on
+  // each other, so they are read together. A ticket that names no page is not
+  // a failure: there are no written decisions to check against, and the
+  // criteria of the ticket are still checked.
+  //
+  // A page that is **not known** is a different thing: the links are a part of
+  // one, or the site of the ticket could not be named, and this app may not
+  // say that the ticket links to no page. A decision page that is not known
+  // is a decision page that could not be read.
+  const pageAnswer = findConfluencePageInRemoteLinks(
+    links.value.links,
+    issue.value.siteHost,
+    links.value.complete,
+  );
+  if (!pageAnswer.known) {
+    return { kind: 'unreadable', reason: REASON_DECISION_PAGE_UNREADABLE };
+  }
+  const pageId = pageAnswer.pageId;
+  const [page, history] = await Promise.all([
+    pageId === null ? Promise.resolve(null) : readConfluencePage(pageId),
+    readHistoryOf(input.changedFiles),
+  ]);
+  if (page !== null && !page.ok) {
+    return { kind: 'unreadable', reason: REASON_DECISION_PAGE_UNREADABLE };
+  }
+
+  // The words a section of the page is matched against: the words of the
+  // page's own title, the words of the ticket's summary and the key of the
+  // ticket. A section that speaks about the work is the section that is read.
+  const keywords = decisionKeywords([
+    page === null ? null : page.value.title,
+    issue.value.issue.fields?.summary,
+    issueKey,
+  ]);
+
+  const slice = sliceExternalContext(
+    {
+      jiraIssue: issue.value.issue,
+      jiraComments: comments.value.comments,
+      confluencePage: page === null ? null : page.value,
+      prCreatedAt: input.prCreatedAt,
+      confluenceKeywords: keywords,
+    },
+    criteriaField === null ? undefined : { acceptanceCriteriaField: criteriaField },
+  );
+
+  return {
+    kind: 'contract',
+    contract: {
+      criteria: slice.acceptanceCriteria,
+      writtenRules: slice.confluenceSections.map((section) => ({
+        title: section.heading,
+        rule: section.body,
+      })),
+      comments: slice.comments,
+      // The cache is keyed by the diff and the context together, so the digest
+      // of the context is computed here, from the slice.
+      digest: contextDigest(slicedContextText(slice)),
+      issueKey,
+      history: history.entries,
+      historyReadable: history.readable,
+    },
+  };
+}
+
+/**
+ * The history of the bugs of the files a pull request changed.
+ *
+ * The history is a ranking input and not a check: a history that could not be
+ * read leaves the ranking without it, and the ranking is not a check that may
+ * fail. It is still said out loud: a run that ranked the files without the
+ * history is a run that did not do all it could.
+ *
+ * @param changedFiles the files the pull request changed
+ * @returns the entries of the history, and whether it could be read
+ */
+async function readHistoryOf(
+  changedFiles: readonly string[],
+): Promise<{ entries: BugHistoryEntry[]; readable: boolean }> {
+  return readBugHistory(changedFiles)
+    .then((entries) => ({ entries, readable: true }))
+    .catch(() => ({ entries: [] as BugHistoryEntry[], readable: false }));
+}
+
+/**
  * Runs the audit: the ticket, the decisions behind it, and the model.
  *
  * The model is asked only when there is something to ask about: a diff that
@@ -470,7 +706,7 @@ interface AuditInput {
  */
 async function runAudit(input: AuditInput): Promise<AuditRun> {
   const issueKey = input.issueKey;
-  if (issueKey === null) {
+  if (issueKey === null && input.brief === null) {
     return unknownAudit(REASON_NO_TICKET);
   }
   if (input.changesAreEmpty) {
@@ -497,105 +733,29 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     // otherwise: the changes could not be read.
     return unknownAudit(REASON_CHANGES_UNREADABLE);
   }
-  const issue = input.issue;
-  if (issue === null || !issue.ok) {
-    return unknownAudit(REASON_TICKET_UNREADABLE);
+  // The contract the diff is audited against: the acceptance criteria, the
+  // decisions written down behind them, the comments of the ticket, and the
+  // digest the answer is cached under.
+  //
+  // The brief in the description **is** that contract when there is one. This
+  // app may not read the ticket at all — the platform does not let one app
+  // hold a pull request scope and a site scope at the same time — so the
+  // bridge is what carries the criteria from the app that may read them.
+  // Without a brief, the contract is read from the ticket itself.
+  const subject =
+    input.brief !== null
+      ? await contractOfBrief(input, input.brief)
+      : await contractOfTicket(input);
+  if (subject.kind === 'unreadable') {
+    return unknownAudit(subject.reason);
   }
-
-  // The context the model is asked about has to be **known**. A read that
-  // failed, or that came back in part, is a context this app does not know:
-  // the model is not asked about it, because the answer would be cached under
-  // the digest of a context that is only half there — and the next run would
-  // read that answer back as if it were whole. A ticket whose comments could
-  // not be read is not a ticket without comments.
-  const comments = input.comments;
-  if (comments === null || !comments.ok || !comments.value.complete) {
-    return unknownAudit(REASON_COMMENTS_UNREADABLE);
-  }
-  const links = input.links;
-  if (links === null || !links.ok || !links.value.complete) {
-    return unknownAudit(REASON_LINKS_UNREADABLE);
-  }
-
-  // The criteria of the ticket. A field the site refused to answer for may
-  // have carried them, so a ticket whose criteria could not be read is not a
-  // ticket without criteria.
-  const criteriaField = pickAcceptanceCriteriaField(
-    issue.value.issue,
-    input.criteriaFields,
-  );
-  if (
-    criteriaField === null &&
-    (issue.value.refusedCriteriaFields.length > 0 ||
-      issue.value.unreadableCriteriaFields.length > 0)
-  ) {
-    return unknownAudit(REASON_CRITERIA_UNREADABLE);
-  }
+  const contract = subject.contract;
+  const criteria = contract.criteria;
+  const writtenRules = contract.writtenRules;
+  const digest = contract.digest;
+  const history = contract.history;
 
   const hash = diffHash(input.filteredDiff.diff);
-
-  // The page of the decisions the ticket links to, and the history of the
-  // bugs: the two reads the first batch made possible. They do not depend on
-  // each other, so they are read together. A ticket that names no page is not
-  // a failure: there are no written decisions to check against, and the
-  // criteria of the ticket are still checked.
-  //
-  // A page that is **not known** is a different thing: the links are a part of
-  // one, or the site of the ticket could not be named, and this app may not
-  // say that the ticket links to no page. A decision page that is not known
-  // is a decision page that could not be read.
-  const pageAnswer = findConfluencePageInRemoteLinks(
-    links.value.links,
-    issue.value.siteHost,
-    links.value.complete,
-  );
-  if (!pageAnswer.known) {
-    return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
-  }
-  const pageId = pageAnswer.pageId;
-  const [page, historyAnswer] = await Promise.all([
-    pageId === null ? Promise.resolve(null) : readConfluencePage(pageId),
-    // The history is a ranking input and not a check: a history that could
-    // not be read leaves the ranking without it, and the ranking is not a
-    // check that may fail. It is still said out loud: a run that ranked the
-    // files without the history is a run that did not do all it could.
-    readBugHistory(input.changedFiles)
-      .then((entries) => ({ entries, readable: true }))
-      .catch(() => ({ entries: [] as BugHistoryEntry[], readable: false })),
-  ]);
-  if (page !== null && !page.ok) {
-    return unknownAudit(REASON_DECISION_PAGE_UNREADABLE);
-  }
-  const history = historyAnswer.entries;
-
-  // The words a section of the page is matched against: the words of the
-  // page's own title, the words of the ticket's summary and the key of the
-  // ticket. A section that speaks about the work is the section that is read.
-  const keywords = decisionKeywords([
-    page === null ? null : page.value.title,
-    issue.value.issue.fields?.summary,
-    issueKey,
-  ]);
-
-  const slice = sliceExternalContext(
-    {
-      jiraIssue: issue.value.issue,
-      jiraComments: comments.value.comments,
-      confluencePage: page === null ? null : page.value,
-      prCreatedAt: input.prCreatedAt,
-      confluenceKeywords: keywords,
-    },
-    criteriaField === null ? undefined : { acceptanceCriteriaField: criteriaField },
-  );
-  const criteria = slice.acceptanceCriteria;
-  const writtenRules: WrittenRule[] = slice.confluenceSections.map((section) => ({
-    title: section.heading,
-    rule: section.body,
-  }));
-
-  // The cache is keyed by the diff and the context together, so the digest of
-  // the context is computed here, from the slice.
-  const digest = contextDigest(slicedContextText(slice));
 
   const ranked = rankByRisk(
     {
@@ -607,10 +767,10 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   );
 
   const promptInput: AuditPromptInput = {
-    issueKey,
+    issueKey: contract.issueKey,
     acceptanceCriteria: criteria,
     writtenRules,
-    comments: slice.comments,
+    comments: contract.comments,
     changedFiles: [...input.changedFiles],
     packedDiff: '',
     packedNote: null,
@@ -726,9 +886,9 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     return unknownAudit(answer.reason);
   }
 
-  const result = toAuditResult(answer.value, issueKey);
+  const result = toAuditResult(answer.value, contract.issueKey);
   const degradations: Degradation[] = [];
-  if (!historyAnswer.readable) {
+  if (!contract.historyReadable) {
     // The answer stands, and the run says what it could not do: the files
     // were ranked without the history of the bugs.
     //

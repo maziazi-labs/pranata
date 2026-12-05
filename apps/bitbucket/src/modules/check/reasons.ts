@@ -33,6 +33,19 @@ export const REASON_TICKET_UNREADABLE =
   "Couldn't check this one — the ticket could not be read.";
 
 /**
+ * The pull request carries no brief.
+ *
+ * This app may not read the ticket of a pull request — the platform does not
+ * let one app hold a pull request scope and a site scope at the same time —
+ * so the criteria the diff is audited against travel in the description of
+ * the pull request, as the brief the site app compiled. A description that
+ * carries no brief holds no criteria: the audit cannot be given, and the run
+ * says where the criteria come from and how to bring them.
+ */
+export const REASON_NO_BRIEF =
+  "Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.";
+
+/**
  * The acceptance criteria of the ticket could not be read.
  *
  * A field the site refuses to answer for is not a ticket without criteria: it
@@ -183,6 +196,18 @@ export const REASON_MERGE_ALREADY_MERGED = 'Merged. Ownership recorded.';
  */
 export const REASON_CHECKED_WITH_GAPS =
   'Checked with gaps — the checks that ran found nothing to fix, but one of them could not answer.';
+
+/**
+ * The panel says the check answered what it could.
+ *
+ * The panel adds the one thing a developer can do about it: the criteria
+ * audit runs when the description of the pull request carries a brief, and
+ * the brief comes from the ticket in Jira. A pull request that carries none
+ * is not held and not cleared — it is checked with gaps, and the panel says
+ * where the criteria come from.
+ */
+export const REASON_PANEL_GAPS =
+  'Checked with gaps — one of the checks could not answer. The criteria audit runs when the description carries a Pranata Brief: paste the brief from Jira, or add an Acceptance Criteria section.';
 
 /**
  * The sentence that names the commit the state was reached at.

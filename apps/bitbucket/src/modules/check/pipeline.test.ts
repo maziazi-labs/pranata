@@ -21,6 +21,7 @@ import {
   REASON_DECISION_PAGE_UNREADABLE,
   REASON_LINKS_UNREADABLE,
   REASON_MODEL_HELD,
+  REASON_NO_BRIEF,
   REASON_NO_TICKET,
   REASON_STORE_UNREADABLE,
   REASON_TICKET_UNREADABLE,
@@ -31,6 +32,7 @@ import {
   REASON_OUT_OF_BUDGET,
 } from '../../../../../src/llm/reasons';
 import { estimateTokens } from '../../../../../src/core/contextPacker';
+import { criteriaDigest, formatPrBrief } from '../../../../../src/core/pranataBrief';
 import { auditUserMessageBudget } from '../../../../../src/llm/prompts';
 
 /**
@@ -53,6 +55,8 @@ const clients = vi.hoisted(() => ({
   comments: null as unknown,
   links: null as unknown,
   page: null as unknown,
+  /** How many times the ticket was read: the app may not read it at all. */
+  issueReads: 0,
 }));
 
 /** What the reasoning layer answers, and what it was asked. */
@@ -61,6 +65,8 @@ const reasoning = vi.hoisted(() => ({
   requests: [] as {
     prompt: { user: string };
     changedFiles: readonly string[];
+    diffHash?: string;
+    contextDigest?: string;
     now?: number;
   }[],
   /** Whether the reasoning layer falls over instead of answering. */
@@ -101,7 +107,10 @@ vi.mock('../../api/jira', async () => {
   const actual = await vi.importActual('../../api/jira');
   return {
     ...(actual as object),
-    readJiraIssue: async () => clients.issue,
+    readJiraIssue: async () => {
+      clients.issueReads += 1;
+      return clients.issue;
+    },
     readJiraComments: async () => clients.comments,
     readJiraRemoteLinks: async () => clients.links,
   };
@@ -128,6 +137,8 @@ vi.mock('../../../../../src/llm/client', () => ({
   auditDiff: async (request: {
     prompt: { user: string };
     changedFiles: readonly string[];
+    diffHash?: string;
+    contextDigest?: string;
     now?: number;
   }) => {
     reasoning.requests.push(request);
@@ -419,6 +430,7 @@ beforeEach(() => {
   clients.comments = { ok: true, value: { comments: [], complete: true }, status: 200 };
   clients.links = { ok: true, value: { links: [], complete: true }, status: 200 };
   clients.page = { ok: false, failure: { code: 'not_found', status: 404 } };
+  clients.issueReads = 0;
 
   reasoning.answer = ANSWER;
   reasoning.requests.length = 0;
@@ -619,8 +631,28 @@ describe('the gate of the check', () => {
     );
   });
 
-  it('says that the ticket could not be read, and writes what it could check', async () => {
+  it('says that the ticket may not be read, and that there is no brief either', async () => {
+    // This app may not read Jira at all: the platform does not let one app
+    // hold a pull request scope and a site scope at the same time. The
+    // criteria come from the brief in the description, and there is none.
     clients.issue = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_NO_BRIEF,
+    );
+  });
+
+  it('says that the ticket could not be read when the read fell over', async () => {
+    // A read that fell over is not a read this app may not make: it is a
+    // read that could not be made, and it is said as one.
+    clients.issue = { ok: false, failure: { code: 'unreachable', status: null } };
 
     const result = await runCheck({
       repository: { uuid: 'repo-uuid' },
@@ -1482,5 +1514,139 @@ describe('a run a person asked for', () => {
     );
     // The model was not asked: the press was held before it could ask.
     expect(reasoning.requests).toHaveLength(0);
+  });
+});
+
+describe('the brief in the description of the pull request', () => {
+  /** The criteria the brief carries. */
+  const CRITERIA = ['The export writes the timezone of the request.'];
+
+  /** The brief the site app compiles and a person pastes into the description. */
+  const BRIEF = formatPrBrief({
+    issueKey: 'PROJ-114',
+    acceptanceCriteria: CRITERIA,
+    rules: [{ title: 'Payments Architecture', text: 'Never place the conversion in controllers.' }],
+    compiledAt: '2026-12-05T07:30:00.000Z',
+  });
+
+  /** The pull request of every test of this block carries the brief. */
+  function withBrief(description: string = BRIEF): void {
+    clients.pullRequest = {
+      ok: true,
+      value: {
+        id: 2,
+        title: 'PROJ-114 export the invoice timezone',
+        description,
+        sourceBranch: 'feature/PROJ-114-export',
+        destinationBranch: 'main',
+        headCommit: 'abc1234',
+      },
+      status: 200,
+    };
+  }
+
+  it('asks the model about the criteria of the brief', async () => {
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(1);
+    expect(reasoning.requests[0]?.prompt.user).toContain(CRITERIA[0]);
+    expect(reasoning.requests[0]?.prompt.user).toContain('Payments Architecture');
+  });
+
+  it('does not read the ticket when the description carries a brief', async () => {
+    // The app may not read Jira at all, and a read that cannot succeed costs
+    // a round trip and says nothing.
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(clients.issueReads).toBe(0);
+  });
+
+  it('keys the audit by the diff and the criteria of the brief', async () => {
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const record = store.entries.get(prLastLlmRunAtKey('repo-uuid', 2)) as {
+      diffHash: string;
+      contextDigest: string;
+    };
+    expect(record.contextDigest).toBe(criteriaDigest(CRITERIA));
+    expect(reasoning.requests[0]?.contextDigest).toBe(criteriaDigest(CRITERIA));
+  });
+
+  it('clears a pull request whose criteria the brief covers', async () => {
+    withBrief();
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBe('READY_FOR_LEAD');
+    expect(writtenState()?.status).toBe('READY_FOR_LEAD');
+  });
+
+  it('audits a section a person wrote by hand', async () => {
+    withBrief('## Acceptance Criteria\n- [ ] The export writes the timezone of the request.');
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(1);
+    expect(reasoning.requests[0]?.prompt.user).toContain(
+      'The export writes the timezone of the request.',
+    );
+  });
+
+  it('asks nothing when the description carries no brief and no ticket', async () => {
+    // The app may not read the ticket, and there is no brief: there are no
+    // criteria to audit the diff against, and the model is not asked.
+    clients.issue = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+    expect(result.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_NO_BRIEF,
+    );
+  });
+
+  it('says that the criteria could not be read when the model could not answer', async () => {
+    withBrief();
+    reasoning.answer = { kind: 'unreachable', reason: 'the model could not be reached' };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+    expect(result.degradations.length).toBeGreaterThan(0);
   });
 });

@@ -19,7 +19,7 @@ import {
   PANEL_BADGE_NOT_CHECKED,
   PANEL_BADGE_SENT_BACK,
   PANEL_BADGE_UNKNOWN,
-  REASON_CHECKED_WITH_GAPS,
+  REASON_PANEL_GAPS,
   REASON_MERGE_ALREADY_MERGED,
   REASON_MERGE_BEHIND_MAIN,
   REASON_MERGE_SENT_BACK,
@@ -439,7 +439,7 @@ describe('the view of a decision', () => {
       },
     });
     expect(gaps.badge).toBe(PANEL_BADGE_CHECKED_WITH_GAPS);
-    expect(gaps.headline).toBe(REASON_CHECKED_WITH_GAPS);
+    expect(gaps.headline).toBe(REASON_PANEL_GAPS);
     expect(gaps.outcome).toBe('unknown');
   });
 
