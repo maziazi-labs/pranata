@@ -36,6 +36,12 @@ modules:
     # permissions of the person who pressed it.
     - key: pranata-bug-resolver
       handler: modules/trace/bugResolver.handler
+    # The resolver of the PR Criteria Brief panel — the panel that compiles
+    # the ticket of a Jira issue into the envelope that travels to the pull
+    # request. It defines one thing: a read that compiles the ticket. It
+    # writes nothing, and it calls no model.
+    - key: pranata-brief-resolver
+      handler: modules/brief/briefResolver.handler
 
   # The trigger of the attribution. The platform calls it when a Jira issue
   # is created, and the handler it reaches is the entry of the attribution:
@@ -59,6 +65,18 @@ modules:
       resolver:
         function: pranata-bug-resolver
       title: Pranata Trace
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+    # The panel of the Brief module that a Jira issue carries: the
+    # acceptance criteria, the architecture rules and the out-of-scope items
+    # of the ticket, written as the envelope a pull request carries, and the
+    # button that puts that envelope on the clipboard. It reads the ticket,
+    # its comments and the page it links to, and it writes nothing.
+    - key: pranata-pr-brief
+      resource: pranata-pr-brief-ui
+      render: native
+      resolver:
+        function: pranata-brief-resolver
+      title: Pranata Brief
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
 
   # The durable store of the app: the decisions of the attribution. One
@@ -110,3 +128,7 @@ resources:
   # bug to them.
   - key: pranata-bug-trace-ui
     path: src/frontend/bugPanel.tsx
+  # The page of the PR Criteria Brief panel: the brief of the ticket and the
+  # button that copies it.
+  - key: pranata-pr-brief-ui
+    path: src/frontend/briefPanel.tsx
