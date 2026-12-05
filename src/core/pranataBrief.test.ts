@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  BRIEF_END_TAG,
+  BRIEF_TAG,
+  criteriaDigest,
+  formatPrBrief,
+  parsePrBrief,
+} from './pranataBrief';
+
+/**
+ * The brief the builder of the site app writes, used by the tests below as
+ * the one envelope every parser has to read.
+ */
+const BRIEF = formatPrBrief({
+  issueKey: 'KAN-1',
+  acceptanceCriteria: [
+    'Exported invoice timestamps must use the requesting user timezone, not hardcoded UTC.',
+    'Currency conversion logic must remain in `src/billing/` service layer.',
+  ],
+  rules: [{ title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' }],
+  outOfScope: ['Do not refactor PDF rendering in this PR.'],
+  compiledAt: '2026-12-05T07:30:00.000Z',
+});
+
+describe('the envelope of a brief', () => {
+  it('opens with the tagged header that carries the ticket and the digest', () => {
+    expect(BRIEF.startsWith(`<!-- ${BRIEF_TAG} issue=KAN-1 digest=`)).toBe(true);
+    expect(BRIEF.endsWith(BRIEF_END_TAG)).toBe(true);
+  });
+
+  it('numbers the acceptance criteria in the order they were written', () => {
+    expect(BRIEF).toContain('- [ ] [AC-1] Exported invoice timestamps');
+    expect(BRIEF).toContain('- [ ] [AC-2] Currency conversion logic');
+  });
+
+  it('numbers the architecture rules in one sequence across the pages', () => {
+    expect(BRIEF).toContain('## Architecture Rules (Payments Architecture)');
+    expect(BRIEF).toContain('- [RULE-1] Never place currency conversion in controllers.');
+  });
+
+  it('writes the out-of-scope items as they were given', () => {
+    expect(BRIEF).toContain('## Out of Scope');
+    expect(BRIEF).toContain('- Do not refactor PDF rendering in this PR.');
+  });
+
+  it('carries the digest of the criteria in the header', () => {
+    const digest = criteriaDigest([
+      'Exported invoice timestamps must use the requesting user timezone, not hardcoded UTC.',
+      'Currency conversion logic must remain in `src/billing/` service layer.',
+    ]);
+    expect(BRIEF).toContain(`digest=${digest}`);
+  });
+
+  it('leaves the out-of-scope section out when there is none', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-2',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+    expect(brief).not.toContain('## Out of Scope');
+    expect(brief).not.toContain('## Architecture Rules');
+  });
+});
+
+describe('reading a brief out of a description', () => {
+  it('reads back every part of the envelope that was written', () => {
+    const brief = parsePrBrief(BRIEF);
+
+    expect(brief).not.toBeNull();
+    expect(brief?.issueKey).toBe('KAN-1');
+    expect(brief?.compiledAt).toBe('2026-12-05T07:30:00.000Z');
+    expect(brief?.acceptanceCriteria).toEqual([
+      'Exported invoice timestamps must use the requesting user timezone, not hardcoded UTC.',
+      'Currency conversion logic must remain in `src/billing/` service layer.',
+    ]);
+    expect(brief?.rules).toEqual([
+      { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+    ]);
+    expect(brief?.outOfScope).toEqual(['Do not refactor PDF rendering in this PR.']);
+    expect(brief?.source).toBe('tag');
+  });
+
+  it('reads the digest of the header', () => {
+    const brief = parsePrBrief(BRIEF);
+    expect(brief?.digest).toBe(criteriaDigest(brief?.acceptanceCriteria ?? []));
+  });
+
+  it('reads an envelope that sits inside a longer description', () => {
+    const description = `Fixes the invoice timezone.\n\n${BRIEF}\n\nReviewers: look at AC-1.`;
+    const brief = parsePrBrief(description);
+
+    expect(brief?.acceptanceCriteria).toHaveLength(2);
+    expect(brief?.issueKey).toBe('KAN-1');
+  });
+
+  it('reads the criteria of a section a person wrote by hand', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- [ ] The summary names the tenant.',
+      '- [ ] The export runs in the timezone of the request.',
+      '',
+      '## Notes',
+      '- Not a criterion.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.source).toBe('fallback');
+    expect(brief?.acceptanceCriteria).toEqual([
+      'The summary names the tenant.',
+      'The export runs in the timezone of the request.',
+    ]);
+    expect(brief?.rules).toEqual([]);
+  });
+
+  it('reads the ticket out of the heading of a hand-written section', () => {
+    const brief = parsePrBrief('## Acceptance Criteria (KAN-7)\n- [ ] The summary names the tenant.');
+    expect(brief?.issueKey).toBe('KAN-7');
+  });
+
+  it('reads a hand-written checklist that carries no checkbox', () => {
+    const brief = parsePrBrief('## Acceptance Criteria\n- The summary names the tenant.');
+    expect(brief?.acceptanceCriteria).toEqual(['The summary names the tenant.']);
+  });
+
+  it('finds no brief in a description that carries no criteria', () => {
+    expect(parsePrBrief('Fixes the invoice timezone.')).toBeNull();
+    expect(parsePrBrief('')).toBeNull();
+    expect(parsePrBrief(null)).toBeNull();
+    expect(parsePrBrief(undefined)).toBeNull();
+  });
+
+  it('finds no brief in an envelope that carries no criteria', () => {
+    const empty = formatPrBrief({
+      issueKey: 'KAN-3',
+      acceptanceCriteria: [],
+      rules: [{ title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' }],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+    expect(parsePrBrief(empty)).toBeNull();
+  });
+
+  it('does not read an envelope of a version it does not speak as a tagged brief', () => {
+    const foreign = BRIEF.replace('pranata:brief:v1', 'pranata:brief:v9');
+    const brief = parsePrBrief(foreign);
+
+    // The tag is not the one this module speaks, so the envelope is not read
+    // as one: no ticket, no digest. The criteria of the section are still
+    // read, because a person wrote them and they are the contract.
+    expect(brief?.source).toBe('fallback');
+    expect(brief?.digest).toBeNull();
+    expect(brief?.issueKey).toBe('KAN-1');
+    expect(brief?.acceptanceCriteria).toHaveLength(2);
+  });
+});
+
+describe('the digest of the criteria', () => {
+  it('is twelve lowercase hexadecimal characters', () => {
+    expect(criteriaDigest(['The summary names the tenant.'])).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it('is the same for the same criteria', () => {
+    expect(criteriaDigest(['The summary names the tenant.'])).toBe(
+      criteriaDigest(['The summary names the tenant.']),
+    );
+  });
+
+  it('does not change when the criteria were only retyped', () => {
+    expect(criteriaDigest(['The  summary names the tenant.'])).toBe(
+      criteriaDigest(['The summary names the tenant.']),
+    );
+  });
+
+  it('does not change when the criteria were reordered', () => {
+    expect(criteriaDigest(['The first criterion.', 'The second criterion.'])).toBe(
+      criteriaDigest(['The second criterion.', 'The first criterion.']),
+    );
+  });
+
+  it('changes when a criterion changed', () => {
+    expect(criteriaDigest(['The summary names the tenant.'])).not.toBe(
+      criteriaDigest(['The summary names the account.']),
+    );
+  });
+});
