@@ -160,6 +160,15 @@ describe('the answer of the tool', () => {
     expect(answer.ok && answer.data.outOfScope).toEqual(['Do not refactor the PDF renderer.']);
   });
 
+  it('keeps the compact answer inside the token budget of the issue', async () => {
+    const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    // The issue caps the compact answer at 400 tokens for a ticket with a
+    // handful of criteria. Four characters per token is the usual rough
+    // estimate, and the count below is of the whole answer as it travels.
+    expect(Math.ceil(JSON.stringify(answer).length / 4)).toBeLessThan(400);
+  });
+
   it('answers unknown with no envelope when the ticket could not be read', async () => {
     fake.answer = answerWithUnknown();
     const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });

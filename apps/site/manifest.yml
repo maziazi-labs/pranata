@@ -57,15 +57,16 @@ modules:
       function: pranata-brief-mcp
       actionVerb: GET
       name: Compile PR Criteria Brief
-      description: 'Purpose: Compile a ticket into the brief a pull request carries.
+      description: 'Purpose: compile a ticket into the brief a pull request carries.
         When to call: asked to prepare a pull request. Limits: read-only, no model.
         Params: issueKey, detailLevel compact|full. Output: JSON {outcome, digest,
-        envelope}. Example: issueKey=PROJ-114.'
+        envelope}.'
       inputs:
         issueKey:
           title: Issue key
           description: The key of the Jira ticket to compile, such as PROJ-114.
           type: string
+          required: true
         detailLevel:
           title: Detail level
           description: 'How much of the answer to give: compact (the envelope and the
