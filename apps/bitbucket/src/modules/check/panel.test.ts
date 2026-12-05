@@ -443,6 +443,25 @@ describe('the view of a decision', () => {
     expect(gaps.outcome).toBe('unknown');
   });
 
+  it('nudges the brief as a possibility, and not as the cause of the gap', () => {
+    // A gap is not always a missing brief: the model may have been held by a
+    // burst of pushes, or the store may have been unreadable, and then a
+    // brief is already there. The headline must not claim the brief is the
+    // cause — the reason the run gave travels with the run.
+    const gaps = toPanelView({
+      kind: 'found',
+      state: {
+        status: 'CHECKED_WITH_GAPS',
+        commitSha: 'abc1234',
+        decidedAt: '2026-12-01T00:00:00.000Z',
+        failures: [],
+      },
+    });
+
+    expect(gaps.headline).toContain('If the description carries no Pranata Brief');
+    expect(gaps.headline).not.toContain('The criteria audit runs when the description carries');
+  });
+
   it('names the state the lead decided, and the state the platform decided', () => {
     // The states that are not the check's own verdict have a badge and a
     // sentence of their own: a pull request the lead sent back, one that is

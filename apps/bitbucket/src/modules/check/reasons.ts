@@ -205,9 +205,15 @@ export const REASON_CHECKED_WITH_GAPS =
  * the brief comes from the ticket in Jira. A pull request that carries none
  * is not held and not cleared — it is checked with gaps, and the panel says
  * where the criteria come from.
+ *
+ * The nudge is **conditional**, because a gap is not always a missing brief:
+ * the model may have been held by a burst of pushes, or the store may have
+ * been unreadable, and then a brief is already there and pasting one changes
+ * nothing. The panel never claims the brief is the cause — the reason the
+ * run actually gave travels with the run, next to this sentence.
  */
 export const REASON_PANEL_GAPS =
-  'Checked with gaps — one of the checks could not answer. The criteria audit runs when the description carries a Pranata Brief: paste the brief from Jira, or add an Acceptance Criteria section.';
+  'Checked with gaps — one of the checks could not answer. If the description carries no Pranata Brief, paste the brief from Jira, or add an Acceptance Criteria section, and the criteria audit runs.';
 
 /**
  * The sentence that names the commit the state was reached at.
