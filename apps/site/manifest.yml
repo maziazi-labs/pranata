@@ -42,6 +42,45 @@ modules:
     # writes nothing, and it calls no model.
     - key: pranata-brief-resolver
       handler: modules/brief/briefResolver.handler
+    # The handler of the MCP server: the one tool that compiles the brief of
+    # a ticket for an agent inside Atlassian. It reads the ticket and hands
+    # over the same envelope the panel copies. It writes nothing, and it
+    # calls no model.
+    - key: pranata-brief-mcp
+      handler: rovo/mcpTools.compilePrBrief
+
+  # The action the MCP tool is reached through. The tool may only name an
+  # action, so the handler of the function above is reachable from an MCP
+  # client through this one. It reads; it never writes.
+  action:
+    - key: compile-pr-brief
+      function: pranata-brief-mcp
+      actionVerb: GET
+      name: Compile PR Criteria Brief
+      description: 'Purpose: compile a ticket into the brief a pull request carries.
+        When to call: asked to prepare a pull request. Limits: read-only, no model.
+        Params: issueKey, detailLevel compact|full. Output: JSON {outcome, digest,
+        envelope}.'
+      inputs:
+        issueKey:
+          title: Issue key
+          description: The key of the Jira ticket to compile, such as PROJ-114.
+          type: string
+          required: true
+        detailLevel:
+          title: Detail level
+          description: 'How much of the answer to give: compact (the envelope and the
+            digest) or full (the criteria, the rules and the out-of-scope items, one
+            by one).'
+          type: string
+
+  # The MCP server of the app: the one tool that hands the brief of a ticket
+  # to an agent inside Atlassian.
+  rovo:mcp:
+    - key: pranata-brief-mcp-server
+      name: Pranata Brief
+      tools:
+        - compile-pr-brief
 
   # The trigger of the attribution. The platform calls it when a Jira issue
   # is created, and the handler it reaches is the entry of the attribution:
