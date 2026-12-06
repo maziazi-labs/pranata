@@ -1,0 +1,273 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { compileBrief } from './briefCompiler';
+import type { BriefInput } from './briefCompiler';
+import {
+  PANEL_BADGE_COMPILED,
+  PANEL_BADGE_EMPTY,
+  PANEL_BADGE_UNKNOWN,
+  REASON_COMMENTS_PARTIAL,
+  REASON_COMMENTS_UNREADABLE,
+  REASON_CRITERIA_UNREADABLE,
+  REASON_PAGE_UNREADABLE,
+  REASON_LINKS_UNREADABLE,
+  REASON_PAGE_UNKNOWN,
+  REASON_PANEL_BRIEF_EMPTY,
+  REASON_PANEL_BRIEF_READY,
+  REASON_PANEL_STATE_UNREADABLE,
+} from './reasons';
+import { parsePrBrief } from '../../../../../src/core/pranataBrief';
+import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src/core/contextSlice';
+
+// The compiler reads the ticket through the clients of the app, and the
+// clients talk to the platform. They are stood in for, so that the rules of
+// the brief are read without a Forge runtime.
+vi.mock('../../api/jira', () => ({
+  readJiraIssue: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+  readJiraComments: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+  readJiraRemoteLinks: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+}));
+
+vi.mock('../../api/confluence', () => ({
+  readConfluencePage: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+}));
+
+/**
+ * A ticket that carries its criteria in the field the app reads.
+ */
+const TICKET: JiraIssuePayload = {
+  key: 'PROJ-1',
+  fields: {
+    summary: 'Export the invoices',
+    description: 'The export runs in the timezone of the request.',
+    customfield_10111: ['The export names the tenant.'],
+  },
+};
+
+/**
+ * The inputs of a compilation, with the parts a test does not care about
+ * filled in.
+ *
+ * @param over the parts the test changes
+ * @returns the inputs of the compilation
+ */
+function inputsOf(over: Partial<BriefInput> = {}): BriefInput {
+  return {
+    issueKey: 'PROJ-1',
+    issue: TICKET,
+    criteriaField: 'customfield_10111',
+    unreadableCriteriaFields: [],
+    unreadableFields: [],
+    comments: [],
+    commentsReadable: true,
+    commentsComplete: true,
+    linksReadable: true,
+    page: null,
+    pageKnown: true,
+    pageReadable: false,
+    compiledAt: '2026-12-05T09:00:00.000Z',
+    ...over,
+  };
+}
+
+/**
+ * A page that carries an architecture section and a section about something
+ * else.
+ */
+const PAGE: ConfluencePagePayload = {
+  id: '42',
+  title: 'Payments Architecture',
+  body: {
+    storage: {
+      value: [
+        '<h2>Payments Architecture</h2>',
+        '<p>Never place currency conversion in controllers.</p>',
+        '<h2>Release process</h2>',
+        '<p>The release is cut on Friday.</p>',
+      ].join(''),
+    },
+  },
+};
+
+describe('compiling the brief of a ticket', () => {
+  it('compiles the acceptance criteria of the ticket into the envelope', () => {
+    const answer = compileBrief(inputsOf());
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.view.badge).toBe(PANEL_BADGE_COMPILED);
+    expect(answer.view.headline).toBe(REASON_PANEL_BRIEF_READY);
+    expect(answer.view.brief).toContain('- [ ] [AC-1] The export names the tenant.');
+    expect(answer.view.criteriaCount).toBe(1);
+  });
+
+  it('writes an envelope that the pull request app can read back', () => {
+    const answer = compileBrief(inputsOf());
+
+    const brief = parsePrBrief(answer.view.brief);
+    expect(brief?.issueKey).toBe('PROJ-1');
+    expect(brief?.source).toBe('tag');
+    expect(brief?.acceptanceCriteria).toEqual(['The export names the tenant.']);
+  });
+
+  it('says that there is nothing to compile when the ticket carries no criteria', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: { key: 'PROJ-1', fields: { summary: 'Export the invoices' } },
+        criteriaField: null,
+      }),
+    );
+
+    expect(answer.view.state).toBe('empty');
+    expect(answer.view.badge).toBe(PANEL_BADGE_EMPTY);
+    expect(answer.view.headline).toBe(REASON_PANEL_BRIEF_EMPTY);
+    expect(answer.view.brief).toBeNull();
+  });
+
+  it('says that it could not read the ticket when the ticket could not be read', () => {
+    const answer = compileBrief(inputsOf({ issue: null }));
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.view.headline).toBe(REASON_PANEL_STATE_UNREADABLE);
+    expect(answer.view.brief).toBeNull();
+  });
+
+  it('reads the criteria of a section of the description that names them', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: {
+            summary: 'Export the invoices',
+            description: [
+              '## Acceptance Criteria',
+              '- The summary names the tenant.',
+              '- The export runs in the timezone of the request.',
+            ].join('\n'),
+          },
+        },
+        criteriaField: null,
+      }),
+    );
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.view.brief).toContain('- [ ] [AC-1] The summary names the tenant.');
+    expect(answer.view.brief).toContain('- [ ] [AC-2] The export runs in the timezone of the request.');
+  });
+
+  it('reads the criteria of a comment that carries a checklist', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: { summary: 'Export the invoices' },
+        },
+        criteriaField: null,
+        comments: [{ body: '- [ ] The export names the tenant.', created: '2026-12-01T09:00:00.000Z' }],
+      }),
+    );
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.view.brief).toContain('- [ ] [AC-1] The export names the tenant.');
+  });
+
+  it('carries a criterion that is written twice only once', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: {
+            summary: 'Export the invoices',
+            description: ['## Acceptance Criteria', '- The export names the tenant.'].join('\n'),
+          },
+        },
+        criteriaField: null,
+      }),
+    );
+
+    expect(answer.view.criteriaCount).toBe(1);
+  });
+
+  it('carries the architecture rules of the page, and nothing else', () => {
+    const answer = compileBrief(inputsOf({ page: PAGE, pageReadable: true }));
+
+    expect(answer.view.rulesCount).toBe(1);
+    expect(answer.view.brief).toContain('## Architecture Rules (Payments Architecture)');
+    expect(answer.view.brief).toContain('Never place currency conversion in controllers.');
+    expect(answer.view.brief).not.toContain('The release is cut on Friday.');
+  });
+
+  it('carries the items that are out of scope', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: {
+            summary: 'Export the invoices',
+            description: ['## Out of Scope', '- Do not refactor the PDF renderer.'].join('\n'),
+            customfield_10111: ['The export names the tenant.'],
+          },
+        },
+      }),
+    );
+
+    expect(answer.view.outOfScopeCount).toBe(1);
+    expect(answer.view.brief).toContain('## Out of Scope');
+    expect(answer.view.brief).toContain('- Do not refactor the PDF renderer.');
+  });
+
+  it('says that it could not read the criteria when a field could not be read', () => {
+    const answer = compileBrief(inputsOf({ unreadableCriteriaFields: ['customfield_10111'] }));
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_CRITERIA_UNREADABLE,
+    );
+  });
+
+  it('says that it could not read the comments when they could not be read', () => {
+    const answer = compileBrief(inputsOf({ commentsReadable: false }));
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_COMMENTS_UNREADABLE,
+    );
+  });
+
+  it('says that it has only part of the comments when a part of them was read', () => {
+    const answer = compileBrief(inputsOf({ commentsComplete: false }));
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_COMMENTS_PARTIAL,
+    );
+  });
+
+  it('says that it could not read the links of the ticket when they could not be read', () => {
+    const answer = compileBrief(inputsOf({ linksReadable: false, pageKnown: false }));
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_LINKS_UNREADABLE,
+    );
+  });
+
+  it('says that the page of the ticket is not known when it could not be named', () => {
+    const answer = compileBrief(inputsOf({ pageKnown: false, pageReadable: false }));
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_PAGE_UNKNOWN,
+    );
+  });
+
+  it('says that the page of the ticket could not be read when the read failed', () => {
+    const answer = compileBrief(inputsOf({ pageKnown: true, pageReadable: false }));
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_PAGE_UNREADABLE,
+    );
+  });
+
+  it('calls no model and writes nothing', () => {
+    const answer = compileBrief(inputsOf());
+
+    expect(answer.view.brief).not.toBeNull();
+    expect(Object.keys(answer)).toEqual(['view', 'degradations']);
+  });
+});
