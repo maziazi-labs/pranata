@@ -64,6 +64,78 @@ describe('the envelope of a brief', () => {
   });
 });
 
+describe('more than one architecture rule', () => {
+  it('numbers two rules of one page in one sequence', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-3',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [
+        { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+        { title: 'Payments Architecture', text: 'Never convert currency in resolvers.' },
+      ],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    expect(brief).toContain('- [RULE-1] Never place currency conversion in controllers.');
+    expect(brief).toContain('- [RULE-2] Never convert currency in resolvers.');
+  });
+
+  it('numbers two rules of two pages in one sequence', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-4',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [
+        { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+        { title: 'Billing Conventions', text: 'Round the amount at the edge of the service.' },
+      ],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    expect(brief).toContain('## Architecture Rules (Payments Architecture)');
+    expect(brief).toContain('## Architecture Rules (Billing Conventions)');
+    expect(brief).toContain('- [RULE-1] Never place currency conversion in controllers.');
+    expect(brief).toContain('- [RULE-2] Round the amount at the edge of the service.');
+  });
+
+  it('reads two rules of one page back', () => {
+    const brief = parsePrBrief(
+      formatPrBrief({
+        issueKey: 'KAN-5',
+        acceptanceCriteria: ['The summary names the tenant.'],
+        rules: [
+          { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+          { title: 'Payments Architecture', text: 'Never convert currency in resolvers.' },
+        ],
+        compiledAt: '2026-12-05T07:30:00.000Z',
+      }),
+    );
+
+    expect(brief?.rules).toEqual([
+      { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+      { title: 'Payments Architecture', text: 'Never convert currency in resolvers.' },
+    ]);
+  });
+
+  it('reads two rules of two pages back', () => {
+    const brief = parsePrBrief(
+      formatPrBrief({
+        issueKey: 'KAN-6',
+        acceptanceCriteria: ['The summary names the tenant.'],
+        rules: [
+          { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+          { title: 'Billing Conventions', text: 'Round the amount at the edge of the service.' },
+        ],
+        compiledAt: '2026-12-05T07:30:00.000Z',
+      }),
+    );
+
+    expect(brief?.rules).toEqual([
+      { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+      { title: 'Billing Conventions', text: 'Round the amount at the edge of the service.' },
+    ]);
+  });
+});
+
 describe('reading a brief out of a description', () => {
   it('reads back every part of the envelope that was written', () => {
     const brief = parsePrBrief(BRIEF);
