@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.0](https://github.com/maziazi-labs/pranata/compare/v1.6.1...v1.7.0) (2026-12-06)
+
+
+### Features
+
+* **brief:** add the Pranata Brief envelope to the shared core ([#93](https://github.com/maziazi-labs/pranata/issues/93)) ([3586c6a](https://github.com/maziazi-labs/pranata/commit/3586c6a162150cac7f689141c809b4fae4d2d95a))
+* **check:** audit the diff against the brief in the pull request ([#94](https://github.com/maziazi-labs/pranata/issues/94)) ([d88e1f4](https://github.com/maziazi-labs/pranata/commit/d88e1f408b3b24c58108cfe0ea39a424cfa95a3f))
+
 ## [1.6.1](https://github.com/maziazi-labs/pranata/compare/v1.6.0...v1.6.1) (2026-12-04)
 
 
