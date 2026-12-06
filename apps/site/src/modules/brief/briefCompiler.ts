@@ -1,0 +1,579 @@
+/**
+ * The compiler of the PR Criteria Brief.
+ *
+ * The module turns one Jira ticket into the **Bridge envelope** — the piece
+ * of text a developer pastes into the description of a pull request, and the
+ * only channel between the app that may read Jira and the app that may read
+ * pull requests.
+ *
+ * **What it reads.** The ticket, its comments and its remote links are read
+ * in **one** `Promise.all()` — they do not depend on one another. The
+ * Confluence page the ticket links to is read in the batch that follows the
+ * links, because the links are what name it.
+ *
+ * **What it keeps.** The acceptance criteria come from the field the ticket
+ * keeps them in, from a section of the description that names them, and from
+ * the comments that carry a checklist. The architecture rules come from the
+ * sections of the Confluence page whose heading says they are about
+ * architecture. The out-of-scope items come from the sections that name what
+ * is out of scope. Everything else is boilerplate, and boilerplate is
+ * dropped: the envelope is the contract, not the ticket.
+ *
+ * **What it never does.** It calls no model, it spends no credit, it writes
+ * nothing to Jira and it keeps nothing: the brief is compiled on demand, and
+ * the panel shows what was compiled.
+ *
+ * **What it says when it cannot tell.** A ticket that could not be read is
+ * `unknown` — never an empty brief, and never a brief with nothing in it.
+ * A ticket that carries no acceptance criteria is `empty`: there is nothing
+ * to audit a diff against, and the panel says so instead of handing over an
+ * envelope that promises nothing.
+ *
+ * The sentences are this module's (`./reasons.ts`) and the envelope format is
+ * the core's (`src/core/pranataBrief.ts`).
+ */
+
+import { readJiraComments, readJiraIssue, readJiraRemoteLinks } from '../../api/jira';
+import { readConfluencePage } from '../../api/confluence';
+import {
+  findConfluencePageInRemoteLinks,
+  pickAcceptanceCriteriaField,
+} from '../../../../../src/core/ticketLinks';
+import { ACCEPTANCE_CRITERIA_FIELDS, sliceExternalContext } from '../../../../../src/core/contextSlice';
+import type {
+  ConfluencePagePayload,
+  JiraCommentPayload,
+  JiraIssuePayload,
+} from '../../../../../src/core/contextSlice';
+import { formatPrBrief } from '../../../../../src/core/pranataBrief';
+import type { BriefRule } from '../../../../../src/core/pranataBrief';
+import type { Degradation } from '../../../../../src/core/types';
+import {
+  PANEL_BADGE_COMPILED,
+  PANEL_BADGE_EMPTY,
+  PANEL_BADGE_UNKNOWN,
+  REASON_COMMENTS_PARTIAL,
+  REASON_COMMENTS_UNREADABLE,
+  REASON_CRITERIA_UNREADABLE,
+  REASON_LINKS_UNREADABLE,
+  REASON_PAGE_UNREADABLE,
+  REASON_PAGE_UNKNOWN,
+  REASON_PANEL_BRIEF_EMPTY,
+  REASON_PANEL_BRIEF_READY,
+  REASON_PANEL_STATE_UNREADABLE,
+} from './reasons';
+
+/**
+ * The headings of a page that carry the architecture rules.
+ *
+ * The rules of a ticket are written down on the page the ticket links to, and
+ * the page is written for people: the rules live under the heading that says
+ * what they are. A section whose heading says nothing about architecture is
+ * not a rule, and it is not carried into the envelope.
+ */
+const ARCHITECTURE_KEYWORDS: readonly string[] = [
+  'architecture',
+  'rule',
+  'convention',
+  'guideline',
+  'principle',
+  'standard',
+];
+
+/**
+ * The headings that name what is **not** part of the work.
+ *
+ * A ticket that says what is out of scope is a ticket that says what the
+ * diff may not touch, and that belongs in the envelope: a diff that changes
+ * something out of scope is a diff that broke the contract.
+ */
+const OUT_OF_SCOPE_HEADINGS: readonly string[] = [
+  'out of scope',
+  'not in scope',
+  'out of this pr',
+  'non-goals',
+  'non goals',
+];
+
+/**
+ * The headings that name the acceptance criteria.
+ *
+ * A team that keeps its criteria in the description instead of in a field of
+ * its own writes them under a heading, and the envelope carries them.
+ */
+const ACCEPTANCE_CRITERIA_HEADINGS: readonly string[] = [
+  'acceptance criteria',
+  'acceptance criterias',
+  'criteria',
+  'definition of done',
+];
+
+/** The state a compiled brief is in. */
+export type BriefState = 'compiled' | 'empty' | 'unknown';
+
+/** What the panel shows about the brief of a ticket. */
+export interface BriefView {
+  /** What the compilation found. */
+  state: BriefState;
+  /** The badge that names the state in a few words. */
+  badge: string;
+  /** The sentence that says it in a few words. */
+  headline: string;
+  /** The ticket the brief is about, such as `PROJ-114`. */
+  issueKey: string;
+  /** The envelope, or `null` when there is none to copy. */
+  brief: string | null;
+  /** How many acceptance criteria the envelope carries. */
+  criteriaCount: number;
+  /** How many architecture rules the envelope carries. */
+  rulesCount: number;
+  /** How many out-of-scope items the envelope carries. */
+  outOfScopeCount: number;
+}
+
+/** The answer of the compilation: what the panel shows, and what it could not tell. */
+export interface BriefAnswer {
+  /** What the panel shows. */
+  view: BriefView;
+  /** The sentences that name what could not be read. */
+  degradations: Degradation[];
+}
+
+/**
+ * What the reads of one ticket found.
+ *
+ * The reading and the compiling are kept apart: the compiler is a pure
+ * function over these payloads, so the rules of the brief are tested without
+ * a platform, and the reads are the only part that talks to one.
+ */
+export interface BriefInput {
+  /** The ticket the brief is about, such as `PROJ-114`. */
+  issueKey: string;
+  /** The ticket, or `null` when it could not be read. */
+  issue: JiraIssuePayload | null;
+  /** The field the acceptance criteria live in, when one was found. */
+  criteriaField: string | null;
+  /** The criteria fields that could not be read. */
+  unreadableCriteriaFields: readonly string[];
+  /** The fields of the ticket that could not be read. */
+  unreadableFields: readonly string[];
+  /** The comments of the ticket. */
+  comments: readonly JiraCommentPayload[];
+  /** Whether the comments could be read at all. */
+  commentsReadable: boolean;
+  /** Whether every comment of the ticket was read. */
+  commentsComplete: boolean;
+  /** Whether the links of the ticket could be read at all. */
+  linksReadable: boolean;
+  /** The Confluence page the ticket links to, when it could be read. */
+  page: ConfluencePagePayload | null;
+  /** Whether the page of the ticket could be named. */
+  pageKnown: boolean;
+  /** Whether the page could be read. */
+  pageReadable: boolean;
+  /** The moment the brief was compiled, as an ISO timestamp. */
+  compiledAt: string;
+}
+
+/**
+ * Reads a ticket and compiles its brief.
+ *
+ * @param issueKey the key of the ticket, such as `PROJ-114`
+ * @returns what the panel shows, and what it could not tell
+ */
+export async function readBrief(issueKey: string): Promise<BriefAnswer> {
+  // The three reads do not depend on one another, so they are asked at once.
+  const [ticket, comments, links] = await Promise.all([
+    readJiraIssue(issueKey, ACCEPTANCE_CRITERIA_FIELDS),
+    readJiraComments(issueKey),
+    readJiraRemoteLinks(issueKey),
+  ]);
+
+  if (!ticket.ok) {
+    console.warn(`pranata: ${issueKey} could not be read: ${ticket.failure.code}`);
+    return compileBrief({
+      issueKey,
+      issue: null,
+      criteriaField: null,
+      unreadableCriteriaFields: [],
+      unreadableFields: [],
+      comments: [],
+      commentsReadable: false,
+      commentsComplete: false,
+      linksReadable: false,
+      page: null,
+      pageKnown: false,
+      pageReadable: false,
+      compiledAt: new Date().toISOString(),
+    });
+  }
+
+  // The links are what name the page, so the page is read in the batch that
+  // follows them.
+  let page: ConfluencePagePayload | null = null;
+  let pageKnown = false;
+  let pageReadable = false;
+  if (links.ok) {
+    const answer = findConfluencePageInRemoteLinks(
+      links.value.links,
+      ticket.value.siteHost,
+      links.value.complete,
+    );
+    pageKnown = answer.known;
+    if (answer.pageId !== null) {
+      const read = await readConfluencePage(answer.pageId);
+      if (read.ok) {
+        page = read.value;
+        pageReadable = true;
+      } else {
+        console.warn(`pranata: the page of ${issueKey} could not be read: ${read.failure.code}`);
+      }
+    }
+  } else {
+    console.warn(`pranata: the links of ${issueKey} could not be read: ${links.failure.code}`);
+  }
+
+  return compileBrief({
+    issueKey,
+    issue: ticket.value.issue,
+    criteriaField: pickAcceptanceCriteriaField(ticket.value.issue, ACCEPTANCE_CRITERIA_FIELDS),
+    unreadableCriteriaFields: ticket.value.unreadableCriteriaFields,
+    unreadableFields: ticket.value.unreadableFields,
+    comments: comments.ok ? comments.value.comments : [],
+    commentsReadable: comments.ok,
+    commentsComplete: comments.ok ? comments.value.complete : false,
+    linksReadable: links.ok,
+    page,
+    pageKnown,
+    pageReadable,
+    compiledAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * Compiles the brief of a ticket out of what was read.
+ *
+ * @param input what the reads of the ticket found
+ * @returns what the panel shows, and what it could not tell
+ */
+export function compileBrief(input: BriefInput): BriefAnswer {
+  if (input.issue === null) {
+    // The ticket itself could not be read: nothing else is worth saying, and
+    // the brief is not compiled.
+    return {
+      view: {
+        state: 'unknown',
+        badge: PANEL_BADGE_UNKNOWN,
+        headline: REASON_PANEL_STATE_UNREADABLE,
+        issueKey: input.issueKey,
+        brief: null,
+        criteriaCount: 0,
+        rulesCount: 0,
+        outOfScopeCount: 0,
+      },
+      degradations: [{ status: 'unknown', reason: REASON_PANEL_STATE_UNREADABLE }],
+    };
+  }
+
+  const degradations = degradationsOf(input);
+
+  const slice = sliceExternalContext(
+    {
+      jiraIssue: input.issue,
+      jiraComments: input.comments,
+      confluencePage: input.page,
+      confluenceKeywords: ARCHITECTURE_KEYWORDS,
+    },
+    input.criteriaField === null
+      ? { acceptanceCriteriaFields: ACCEPTANCE_CRITERIA_FIELDS }
+      : {
+          acceptanceCriteriaField: input.criteriaField,
+          acceptanceCriteriaFields: ACCEPTANCE_CRITERIA_FIELDS,
+        },
+  );
+
+  const description = textOf(input.issue.fields?.description);
+  const criteria = criteriaOf(slice.acceptanceCriteria, description, input.comments);
+  const rules = rulesOf(slice.confluenceSections);
+  const outOfScope = outOfScopeOf(description, input.comments);
+
+  if (criteria.length === 0) {
+    // There is nothing to audit a diff against: the panel says so instead of
+    // handing over an envelope that promises nothing.
+    return {
+      view: {
+        state: 'empty',
+        badge: PANEL_BADGE_EMPTY,
+        headline: REASON_PANEL_BRIEF_EMPTY,
+        issueKey: input.issueKey,
+        brief: null,
+        criteriaCount: 0,
+        rulesCount: 0,
+        outOfScopeCount: 0,
+      },
+      degradations,
+    };
+  }
+
+  const brief = formatPrBrief({
+    issueKey: input.issueKey,
+    acceptanceCriteria: criteria,
+    rules,
+    outOfScope,
+    compiledAt: input.compiledAt,
+  });
+
+  return {
+    view: {
+      state: 'compiled',
+      badge: PANEL_BADGE_COMPILED,
+      headline: REASON_PANEL_BRIEF_READY,
+      issueKey: input.issueKey,
+      brief,
+      criteriaCount: criteria.length,
+      rulesCount: rules.length,
+      outOfScopeCount: outOfScope.length,
+    },
+    degradations,
+  };
+}
+
+/**
+ * What the compilation could not tell.
+ *
+ * @param input what the reads of the ticket found
+ * @returns the sentences that name what was missing
+ */
+function degradationsOf(input: BriefInput): Degradation[] {
+  const degradations: Degradation[] = [];
+
+  if (input.unreadableCriteriaFields.length > 0 || input.unreadableFields.length > 0) {
+    degradations.push({ status: 'unknown', reason: REASON_CRITERIA_UNREADABLE });
+  }
+  if (!input.commentsReadable) {
+    degradations.push({ status: 'unknown', reason: REASON_COMMENTS_UNREADABLE });
+  } else if (!input.commentsComplete) {
+    degradations.push({ status: 'unknown', reason: REASON_COMMENTS_PARTIAL });
+  }
+  if (!input.linksReadable) {
+    degradations.push({ status: 'unknown', reason: REASON_LINKS_UNREADABLE });
+  }
+  if (!input.pageKnown) {
+    degradations.push({ status: 'unknown', reason: REASON_PAGE_UNKNOWN });
+  } else if (!input.pageReadable) {
+    degradations.push({ status: 'unknown', reason: REASON_PAGE_UNREADABLE });
+  }
+
+  return degradations;
+}
+
+/**
+ * The acceptance criteria of the ticket.
+ *
+ * Three places hold them: the field the team keeps them in, a section of the
+ * description that names them, and the comments that carry a checklist. A
+ * criterion that is written twice is one criterion, and it is carried once.
+ *
+ * @param fromField the criteria the slice read out of the ticket
+ * @param description the description of the ticket
+ * @param comments the comments of the ticket
+ * @returns the criteria, in the order they were written
+ */
+function criteriaOf(
+  fromField: readonly string[],
+  description: string,
+  comments: readonly JiraCommentPayload[],
+): string[] {
+  const criteria: string[] = [];
+
+  const add = (text: string): void => {
+    const trimmed = text.trim();
+    if (trimmed === '') return;
+    if (criteria.some((criterion) => criterion.toLowerCase() === trimmed.toLowerCase())) return;
+    criteria.push(trimmed);
+  };
+
+  for (const criterion of fromField) add(criterion);
+  for (const item of itemsOfSection(description, ACCEPTANCE_CRITERIA_HEADINGS)) add(item);
+  for (const comment of comments) {
+    for (const item of checklistOf(textOf(comment.body))) add(item);
+  }
+
+  return criteria;
+}
+
+/**
+ * The architecture rules of the page.
+ *
+ * @param sections the sections of the page whose heading says they are about
+ *   architecture
+ * @returns the rules, one per section
+ */
+function rulesOf(sections: readonly { heading: string; body: string }[]): BriefRule[] {
+  const rules: BriefRule[] = [];
+  for (const section of sections) {
+    const text = section.body.trim();
+    if (text === '') continue;
+    rules.push({ title: section.heading, text });
+  }
+  return rules;
+}
+
+/**
+ * The items that are out of scope.
+ *
+ * @param description the description of the ticket
+ * @param comments the comments of the ticket
+ * @returns the out-of-scope items, in the order they were written
+ */
+function outOfScopeOf(
+  description: string,
+  comments: readonly JiraCommentPayload[],
+): string[] {
+  const items: string[] = [];
+
+  const add = (text: string): void => {
+    const trimmed = text.trim();
+    if (trimmed === '') return;
+    if (items.some((item) => item.toLowerCase() === trimmed.toLowerCase())) return;
+    items.push(trimmed);
+  };
+
+  for (const item of itemsOfSection(description, OUT_OF_SCOPE_HEADINGS)) add(item);
+  for (const comment of comments) {
+    for (const item of itemsOfSection(textOf(comment.body), OUT_OF_SCOPE_HEADINGS)) add(item);
+  }
+
+  return items;
+}
+
+/**
+ * The items of the sections of a text that carry one of the headings.
+ *
+ * A heading is a line of its own, and the items are the bullets that follow
+ * it. A line that is not a bullet ends the section: a heading that follows a
+ * section is not one of its items, and a paragraph is not one either.
+ *
+ * @param text the text to read
+ * @param headings the headings of the sections to read
+ * @returns the items of those sections
+ */
+function itemsOfSection(text: string, headings: readonly string[]): string[] {
+  const items: string[] = [];
+  let inSection = false;
+
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+
+    if (namesHeading(trimmed, headings)) {
+      inSection = true;
+      // A heading may carry its first item on its own line: "Out of scope:
+      // do not refactor the renderer."
+      const inline = itemAfterColon(trimmed);
+      if (inline !== null) items.push(inline);
+      continue;
+    }
+
+    if (!inSection) continue;
+
+    const bullet = bulletOf(trimmed);
+    if (bullet === null) {
+      // The section ended: what follows is something else.
+      inSection = false;
+      continue;
+    }
+    items.push(bullet);
+  }
+
+  return items;
+}
+
+/**
+ * The checklist items of a text.
+ *
+ * A comment that carries a checklist carries criteria: a person wrote them
+ * down as things that have to be true.
+ *
+ * @param text the text to read
+ * @returns the items of the checklists
+ */
+function checklistOf(text: string): string[] {
+  const items: string[] = [];
+
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    const item = checkboxOf(trimmed);
+    if (item === null) continue;
+    items.push(item);
+  }
+
+  return items;
+}
+
+/**
+ * Whether a line names one of the headings.
+ *
+ * A heading may be written with the marks of a heading in front of it, and
+ * it may carry its first item on its own line: "Out of scope: do not
+ * refactor the renderer."
+ *
+ * @param line the line to read
+ * @param headings the headings to look for
+ * @returns whether the line names one of them
+ */
+function namesHeading(line: string, headings: readonly string[]): boolean {
+  const text = line.replace(/^#+\s*/, '').trim();
+  const colon = text.indexOf(':');
+  const head = (colon === -1 ? text : text.slice(0, colon)).trim().toLowerCase();
+  return headings.includes(head);
+}
+
+/**
+ * The item a heading carries on its own line.
+ *
+ * @param line the line to read
+ * @returns the item, or `null` when the line carries none
+ */
+function itemAfterColon(line: string): string | null {
+  const colon = line.indexOf(':');
+  if (colon === -1) return null;
+  const item = line.slice(colon + 1).trim();
+  return item === '' ? null : item;
+}
+
+/**
+ * The text of a bullet.
+ *
+ * @param line the line to read
+ * @returns the text of the bullet, or `null` when the line carries none
+ */
+function bulletOf(line: string): string | null {
+  const match = /^[-*+]\s+(.*)$/.exec(line);
+  if (match === null) return null;
+  const text = (match[1] ?? '').trim();
+  return text === '' ? null : text;
+}
+
+/**
+ * The text of a checkbox.
+ *
+ * @param line the line to read
+ * @returns the text of the checkbox, or `null` when the line carries none
+ */
+function checkboxOf(line: string): string | null {
+  const match = /^[-*+]?\s*\[(?:[ xX]|\u2610)\]\s*(.*)$/.exec(line);
+  if (match === null) return null;
+  const text = (match[1] ?? '').trim();
+  return text === '' ? null : text;
+}
+
+/**
+ * The text of a field, when it carries some.
+ *
+ * @param value the value of the field
+ * @returns the text, or an empty text when the field carries none
+ */
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
