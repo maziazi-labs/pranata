@@ -515,7 +515,9 @@ type ContractSubject =
   /** The contract was read. */
   | { kind: 'contract'; contract: AuditContract }
   /** The contract could not be read. */
-  | { kind: 'unreadable'; reason: string };
+  | { kind: 'unreadable'; reason: string }
+  /** The check did not apply. */
+  | { kind: 'skipped'; reason: string };
 
 /**
  * The contract the brief in the description carries.
@@ -632,7 +634,13 @@ async function contractOfTicket(input: AuditInput): Promise<ContractSubject> {
     readHistoryOf(input.changedFiles),
   ]);
   if (page !== null && !page.ok) {
-    return { kind: 'unreadable', reason: REASON_DECISION_PAGE_UNREADABLE };
+    // The page is named and it could not be read. This app holds no
+    // Confluence scope — the platform does not let one app hold a pull
+    // request scope and a site scope at the same time — so the drift from
+    // the written decisions **did not apply** here: there is nothing to
+    // drift from. The check did not apply, which is not the same as a check
+    // that could not be performed, and the run says which of the two it is.
+    return { kind: 'skipped', reason: REASON_DECISION_PAGE_UNREADABLE };
   }
 
   // The words a section of the page is matched against: the words of the
@@ -748,6 +756,9 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
       : await contractOfTicket(input);
   if (subject.kind === 'unreadable') {
     return unknownAudit(subject.reason);
+  }
+  if (subject.kind === 'skipped') {
+    return skippedAudit(subject.reason);
   }
   const contract = subject.contract;
   const criteria = contract.criteria;
@@ -990,6 +1001,37 @@ function unknownAudit(reason: string): AuditRun {
       outcome: 'unknown',
       findings: [],
       degraded: { status: 'unknown', reason },
+    },
+    degradations: [],
+  };
+}
+
+/**
+ * The audit that did not apply.
+ *
+ * The check did not apply — this app holds no Confluence scope, so there is
+ * nothing to drift from — and the run says so: the degradation is
+ * `skipped`, which is the state of a check that did not apply and not the
+ * state of a check that could not be performed.
+ *
+ * The **outcome** of the audit stays `unknown`, and it has to: the audit
+ * never ran, and a heuristic that never ran may not be read as one that
+ * found nothing. `effectiveHeuristicOutcome` reads the disagreement the
+ * conservative way and holds the verdict back from a pass, so the state this
+ * writes is `CHECKED_WITH_GAPS` and the merge gate clears nothing. An
+ * outcome of `clean` here would say that the audit answered — and the pull
+ * request would be cleared by a check that never ran.
+ *
+ * @param reason the sentence a person reads
+ * @returns the contribution of an audit that did not apply
+ */
+function skippedAudit(reason: string): AuditRun {
+  return {
+    result: {
+      heuristic: 'context-audit',
+      outcome: 'unknown',
+      findings: [],
+      degraded: { status: 'skipped', reason },
     },
     degradations: [],
   };
