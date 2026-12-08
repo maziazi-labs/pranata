@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/maziazi-labs/pranata/compare/v1.8.0...v1.9.0) (2026-12-08)
+
+
+### Features
+
+* **mcp:** expose compile-pr-brief as a compact rovo:mcp tool ([#103](https://github.com/maziazi-labs/pranata/issues/103)) ([82c7d89](https://github.com/maziazi-labs/pranata/commit/82c7d8946bc44a91db9dd07428c663cd7a0681d6))
+
 ## [1.8.0](https://github.com/maziazi-labs/pranata/compare/v1.7.0...v1.8.0) (2026-12-08)
 
 
