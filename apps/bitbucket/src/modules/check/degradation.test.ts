@@ -3,7 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeCheck } from './mergeCheck';
 import { onPullRequest } from './onPullRequest';
 import { runCheck } from './pipeline';
-import { REASON_BUG_HISTORY_UNREADABLE, REASON_DECISION_PAGE_UNREADABLE } from './reasons';
+import {
+  REASON_BUG_HISTORY_UNREADABLE,
+  REASON_CHECKED_WITH_GAPS,
+  REASON_DECISION_PAGE_UNREADABLE,
+  REASON_MERGE_CLEARED,
+} from './reasons';
 import { REASON_AI_NOT_ENABLED } from '../../../../../src/llm/reasons';
 import { auditUserMessageBudget } from '../../../../../src/llm/prompts';
 import { estimateTokens } from '../../../../../src/core/contextPacker';
@@ -281,6 +286,49 @@ function giantPullRequest(files: number, lines: number): {
   };
 }
 
+/**
+ * The message the model was asked with, for a pull request of a given size.
+ *
+ * Every run is made under a pull request of its own number, so that the
+ * burst of pushes does not hold the second run back: the run has to reach
+ * the model for the packing of the diff to be seen at all.
+ *
+ * The sizes are the ones that land on each tier of the packer with the
+ * budget of the audit as it is written down today. A change of that budget
+ * moves them, and the test says so when it does.
+ *
+ * @param files how many files the pull request changes
+ * @param lines how many lines each of them changes
+ * @param prId the number of the pull request the run is made for
+ * @returns the user message of the call the model was asked with
+ */
+async function askedMessage(files: number, lines: number, prId: number): Promise<string> {
+  const giant = giantPullRequest(files, lines);
+  clients.diffstat = giant.diffstat;
+  clients.diff = giant.diff;
+  clients.tree = {
+    ok: true,
+    value: {
+      paths: ['src/big/file-0.ts', 'src/big/file-0.test.ts'],
+      complete: true,
+      unreadDirectories: [],
+    },
+    status: 200,
+  };
+  model.chatCalls.length = 0;
+
+  await runCheck({
+    repository: { uuid: 'repo-uuid' },
+    pr: { repoUuid: 'repo-uuid', prId },
+    scope: scope(),
+  });
+
+  const asked = model.chatCalls[model.chatCalls.length - 1] as
+    | { messages: Array<{ role: string; content: string }> }
+    | undefined;
+  return asked?.messages.find((message) => message.role === 'user')?.content ?? '';
+}
+
 beforeEach(() => {
   clients.repository = {
     ok: true,
@@ -473,6 +521,32 @@ describe('a site without Rovo', () => {
 
     said.mockRestore();
   });
+
+  it('neither blocks the merge nor clears it when the model is unavailable', async () => {
+    // The guardrail of the module: an unavailable dependency never produces
+    // a silent pass and never produces a hold. The gate reads the state the
+    // check wrote, and that state is the one of a run that could not answer.
+    model.error = {
+      status: 403,
+      code: 'MODULE_NOT_FOUND',
+      message: "the llm module is not enabled on this site",
+    };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const gate = await mergeCheck(payload());
+
+    // The merge is not held: a check that could not tell holds nothing.
+    expect(gate.success).toBe(true);
+    // The merge is not cleared either: only a check that answered may say
+    // that it found nothing to fix.
+    expect(gate.message).toContain(REASON_CHECKED_WITH_GAPS);
+    expect(gate.message).not.toContain(REASON_MERGE_CLEARED);
+  });
 });
 
 describe('a site without Confluence', () => {
@@ -520,6 +594,98 @@ describe('a site without Confluence', () => {
     expect(model.chatCalls).toHaveLength(1);
     expect(result.status).toBe('READY_FOR_LEAD');
   });
+
+  it('says that the check did not apply, and holds the pull request back from a clearance', async () => {
+    // The ticket links to a page, and this app may not read Confluence at
+    // all: the platform does not let one app hold a pull request scope and a
+    // site scope at the same time.
+    clients.links = {
+      ok: true,
+      value: {
+        links: [{ url: 'https://pranata.atlassian.net/wiki/spaces/OPS/pages/7/Export+decisions' }],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.page = { ok: false, failure: { code: 'forbidden', status: null } };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    // The degradation is `skipped`: the drift from the written decisions did
+    // not apply on this app — there is nothing to drift from — and that is
+    // not the same as a check that could not be performed.
+    const degradation = result.degradations.find(
+      (entry) => entry.reason === REASON_DECISION_PAGE_UNREADABLE,
+    );
+    expect(degradation?.status).toBe('skipped');
+
+    // The audit itself never ran, so it never answered: the outcome is
+    // `unknown` and not a clean one.
+    const audit = result.verdict.heuristics.find(
+      (heuristic) => heuristic.heuristic === 'context-audit',
+    );
+    expect(audit?.outcome).toBe('unknown');
+    expect(audit?.degraded?.status).toBe('skipped');
+
+    // The state the run writes does not move: a check that could not answer
+    // is not a pass, and it is not a hold either.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+    expect(writtenState()?.status).toBe('CHECKED_WITH_GAPS');
+
+    // The gate neither holds the merge nor clears it.
+    const gate = await mergeCheck(payload());
+    expect(gate.success).toBe(true);
+    expect(gate.message).toContain(REASON_CHECKED_WITH_GAPS);
+    expect(gate.message).not.toContain(REASON_MERGE_CLEARED);
+  });
+
+  it('says that the page could not be named as an unknown, and not as a check that did not apply', async () => {
+    // The site of the ticket could not be named, so the page is not known
+    // either: the run does not know what it would have checked against, and
+    // a check that could not be performed is `unknown`.
+    clients.links = {
+      ok: true,
+      value: {
+        links: [{ url: 'https://pranata.atlassian.net/wiki/spaces/OPS/pages/7/Export+decisions' }],
+        complete: true,
+      },
+      status: 200,
+    };
+    clients.issue = {
+      ok: true,
+      value: {
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            summary: 'Export the invoice',
+            description: 'The export writes one file per invoice.',
+            acceptanceCriteria: ['The export writes one file per invoice.'],
+          },
+        },
+        refusedCriteriaFields: [],
+        unreadableCriteriaFields: [],
+        unreadableFields: [],
+        siteHost: null,
+      },
+      status: 200,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const degradation = result.degradations.find(
+      (entry) => entry.reason === REASON_DECISION_PAGE_UNREADABLE,
+    );
+    expect(degradation?.status).toBe('unknown');
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+  });
 });
 
 describe('a durable store with no history', () => {
@@ -562,6 +728,22 @@ describe('a durable store with no history', () => {
     expect(degradation?.status).toBe('skipped');
     expect(result.status).toBe('READY_FOR_LEAD');
   });
+
+  it('carries no degradation at all when the history is empty', async () => {
+    // The store answered the read and it held no row. An empty history is
+    // not a missing history: nothing was lost, so the run has nothing to
+    // say and says it.
+    expect(database.historyRows).toEqual([]);
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.degradations).toEqual([]);
+    expect(result.status).toBe('READY_FOR_LEAD');
+  });
 });
 
 describe('a pull request that is far too big for one call', () => {
@@ -598,5 +780,52 @@ describe('a pull request that is far too big for one call', () => {
     // The run answered, and it did not fall over on the way.
     expect(result.verdict.heuristics.length).toBeGreaterThan(0);
     expect(result.status).not.toBeNull();
+  });
+
+  it('keeps the whole diff when it fits, and shortens it when it does not', async () => {
+    // Tier 1: the whole change is in the message, and nothing is said about
+    // what is missing — because nothing is.
+    const whole = await askedMessage(2, 3, 2);
+    expect(whole).not.toContain('[ELIDED');
+    expect(whole).not.toContain('[COMPACTED');
+
+    // Tier 1 again, shortened: every changed file is still there, and the
+    // marker says how much of each one is not.
+    const shortened = await askedMessage(24, 160, 3);
+    expect(shortened).toMatch(/\[ELIDED: \d+ lines\]/);
+    expect(shortened).not.toContain('[COMPACTED');
+  });
+
+  it('falls back to the diffstat, and then to the file list alone', async () => {
+    // Tier 2: the diffstat carries the file list and the riskiest files
+    // carry the content, and the files that are only summarised say so.
+    const second = await askedMessage(37, 200, 4);
+    expect(second).toContain('other files summarized in diffstat');
+
+    // Tier 3: not even the diffstat and the riskiest files fit, so the
+    // message keeps the file list and says plainly that the content of the
+    // diff is missing. It does not claim a summary that is not there.
+    const third = await askedMessage(45, 200, 5);
+    expect(third).toContain('other files not listed');
+    expect(third).not.toContain('summarized in diffstat');
+  });
+
+  it('never sends a message that does not fit the budget, whatever the size', async () => {
+    const sizes: ReadonlyArray<readonly [number, number]> = [
+      [2, 3],
+      [24, 160],
+      [37, 200],
+      [45, 200],
+    ];
+
+    for (const [files, lines] of sizes) {
+      const message = await askedMessage(files, lines, 10 + files);
+
+      // The message fits the budget of one call, and the model was asked
+      // with it — a pull request that is too big is shortened, never
+      // refused. The message is empty when the model was not asked at all.
+      expect(estimateTokens(message)).toBeLessThanOrEqual(auditUserMessageBudget());
+      expect(message.length).toBeGreaterThan(0);
+    }
   });
 });
