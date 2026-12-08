@@ -143,10 +143,11 @@ src/                       # The code both apps share
    The `recon/` and `recon-bitbucket/` directories at the root of the repository are the **throwaway probes of the platform measurement**. They are registered apps of their own, and nothing in `src/` imports them. The product is deployed from `apps/site` and `apps/bitbucket`.
 6. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
    1. **Install the app first.** The table of custom merge checks only appears when a Forge app that provides one is installed.
-   2. **Workspace settings → Workflow → Custom merge checks → Enable.** The workspace-level control is a **Premium** feature; on a free plan it may be absent or a no-op.
+   2. **Workspace settings → Workflow → Custom merge checks → Enable.** This is the workspace-level control.
    3. **Repository settings → add the check for a target branch.** The repository-level check is what actually runs the check: measured on a workspace where only the workspace-level configuration existed, the check never fired.
-   - **On a plan without *Required*, the check is *recommended*: it runs and reports, and it never blocks the merge.** That is the platform's rule on such a plan, not a defect of the app — the answer the app gives is the same either way.
-   - Without this step the panel and the card still work; the merge gate simply never runs.
+   - **Custom merge checks are a plan feature.** Adding a check — at the workspace level or at the repository level — requires a plan that has them; measured on a Free workspace, the table of apps is visible and every **"Add check"** link answers *"upgrade to Premium to add check"*. On such a plan the check is **never added**, Bitbucket **never calls** the check function, and the merge gate never runs. The upgrade path is `Workspace settings → Plan details → Upgrade plan or Change plan`; Atlassian's billing documentation states that a plan comes with a 30-day evaluation of Bitbucket Cloud.
+   - **On a plan that has custom merge checks but not the *Required* option**, the check is *recommended*: it runs and reports, and it never blocks the merge. That is the platform's rule on such a plan, not a defect of the app — the answer the app gives is the same either way.
+   - **Only the merge blocking needs the paid plan.** The Check module runs on the pull request trigger on any plan and writes the state the gate reads, so the panel, the card and the comments work everywhere; without the merge check enabled, the gate simply never runs.
 7. For the judges, the Marketplace listing carries **two installation links** — one per app — and both are needed to see the whole of Pranata.
 
 ### Verifying a Clean, Cross-Account Install (Checklist)
@@ -159,7 +160,7 @@ This checklist is for a site that has **never run this app before** and that is 
 2. `npm install` and `forge login` as the other account, then `forge lint`.
 3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`apps/bitbucket/src/modules/check/degradation.test.ts`, `apps/site/src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`) and the manifest contract (`src/manifest.test.ts`, which holds both manifests and the scope split), must be green before anything is deployed.
 4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied. The `recon/` directories are the platform probes, not the product — deploy from `apps/site` and `apps/bitbucket`.
-5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record whether the *Required* tick was offered — on a plan without it the check reports and never blocks the merge.
+5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record the plan of the new site: if it does not have custom merge checks, the check cannot be added at all and the merge gate never runs — record that as a finding rather than a step that cannot be ticked. If it has them but not the *Required* option, record that too: the check then reports and never blocks the merge.
 6. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
 
 **B. The four degradations, one at a time**
@@ -183,7 +184,7 @@ Five surfaces, in the order the product works. Each step says **what to open** a
 
 **Before the recording — the pre-warm**
 
-1. Install both apps and enable the merge check (step 6 of the setup above).
+1. Install both apps and enable the merge check (step 6 of the setup above) — the recording needs a plan that has custom merge checks, because the merge check is what holds the merge in step 1 of the journey.
 2. Seed the data: a Jira ticket with explicit acceptance criteria, a Confluence page, a Bitbucket repository with a `tests/` directory.
 3. Open one pull request and let it be answered once, so the first frame is an answer rather than a spinner.
 
