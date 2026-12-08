@@ -52,7 +52,7 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 
 - **Programmatic Lane (`@forge/llm`, `llm` module):** Event- and button-driven reasoning (`Check`, `Decide`, `Watch`, `Trace`). Uses Claude Haiku (`claude-haiku-4-5-20251001` / `claude-haiku-5-5`) for classification and ranking, and Claude Sonnet (`claude-sonnet-4-6` / `claude-sonnet-5`) for **Decide** reading guides—without default `temperature`/`top_p` parameters. Structured JSON outputs are enforced via single-tool `tool_choice` and validated by a TypeScript grounding gate (discarding findings outside `changedFiles`), using static-first prompt ordering and composite cache keys (`audit:{diffHash}:{contextDigest}`).
 - **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata PR Auditor*) whose actions read cached KVS verdicts as a single source of truth (0 extra `@forge/llm` tokens on cache hit).
-- **Tool Lane (`rovo:mcp`):** Exposes 3 outcome-oriented MCP tools—`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`—with 6-component descriptions, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and `filePath`), and recoverable error objects. (The UI *"Copy fix instructions"* button is a clipboard helper and is not claimed as MCP.)
+- **Tool Lane (`rovo:mcp`):** Exposes 4 MCP tools—3 outcome-oriented ones in the pull request app (`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`) and 1 in the site app (`compile-pr-brief`)—each with a description that states its purpose, when to call it, its limits, its parameters and its output, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and, for the pull request tools, `filePath`), and recoverable error objects. (The UI *"Copy fix instructions"* button is a clipboard helper and is not claimed as MCP.)
 
 ### The Deterministic Core & Degradation Contract
 
@@ -64,7 +64,7 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 ## Tech Stack
 
 - **Platform & Language:** Atlassian Forge (`nodejs22.x`), TypeScript (`strict: true`)
-- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events) in the pull request app; Jira (`issuePanel`, issue trigger, issue assignment), Confluence (architecture context) and Teamwork Graph (`asUser()` curated queries with granular scopes & Jira REST fallback) in the site app; Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`) in the pull request app
+- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events) in the pull request app; Jira (`issuePanel`, issue trigger, issue assignment), Confluence (architecture context) and Teamwork Graph (`asUser()` curated queries with granular scopes & Jira REST fallback) in the site app; Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`) in the pull request app and `rovo:mcp` in the site app
 - **Storage:** `@forge/kvs` (transition-only state, open-PR index, `audit:{diffHash}:{contextDigest}` caches) and `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, `file_bug_history`) — **one of each per app**, and the two apps never read each other's
 - **Testing & Tooling:** Vitest, ESLint, Forge CLI (`>= 13.3.0` for `rovo:mcp`)
 
