@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/maziazi-labs/pranata/compare/v1.7.0...v1.8.0) (2026-12-08)
+
+
+### Features
+
+* **site:** compile the PR Criteria Brief in the Jira panel ([#100](https://github.com/maziazi-labs/pranata/issues/100)) ([831d555](https://github.com/maziazi-labs/pranata/commit/831d55508eeca4e10bf6374208dd6aae04b19fc2))
+
 ## [1.7.0](https://github.com/maziazi-labs/pranata/compare/v1.6.1...v1.7.0) (2026-12-06)
 
 
