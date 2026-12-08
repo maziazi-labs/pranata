@@ -103,6 +103,12 @@ describe('reading the request of the tool', () => {
     expect(read.ok && read.request.issueKey).toBe('PROJ-9');
   });
 
+  it('reads a request that arrived as a JSON string of a JSON string', () => {
+    const read = readMcpRequest(JSON.stringify(JSON.stringify({ issueKey: 'PROJ-9' })));
+
+    expect(read.ok && read.request.issueKey).toBe('PROJ-9');
+  });
+
   it('says that the request named no ticket when it names none', () => {
     const read = readMcpRequest({});
 
@@ -116,6 +122,15 @@ describe('reading the request of the tool', () => {
     const read = readMcpRequest({ issueKey: 'PROJ-114', detailLevel: 'deep' });
 
     expect(read.ok).toBe(false);
+    expect(!read.ok && read.error.message).toBe(REASON_MCP_BAD_DETAIL_LEVEL);
+    expect(!read.ok && read.error.expected).toBe(EXPECTED_MCP_DETAIL_LEVEL);
+  });
+
+  it('says that the detail level is not one of the two when it is null', () => {
+    const read = readMcpRequest({ issueKey: 'PROJ-114', detailLevel: null });
+
+    expect(read.ok).toBe(false);
+    expect(!read.ok && read.error.code).toBe('invalid_input');
     expect(!read.ok && read.error.message).toBe(REASON_MCP_BAD_DETAIL_LEVEL);
     expect(!read.ok && read.error.expected).toBe(EXPECTED_MCP_DETAIL_LEVEL);
   });

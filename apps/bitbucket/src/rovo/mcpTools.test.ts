@@ -398,6 +398,27 @@ describe('the clearance tool', () => {
     expect(failure.error.code).toBe('invalid_input');
     expect(failure.error.message).toContain("detailLevel must be 'compact' or 'full'");
   });
+
+  it('says that the detail level is not one of the two when it is null', async () => {
+    storeState(state());
+
+    const result = await prClearanceResult({
+      payload: { repoUuid: REPO_UUID, prId: PR_ID },
+      detailLevel: null,
+    });
+
+    const failure = failureOf(result);
+    expect(failure.error.code).toBe('invalid_input');
+    expect(failure.error.message).toContain("detailLevel must be 'compact' or 'full'");
+  });
+
+  it('reads a request that arrived as a JSON string of a JSON string', async () => {
+    storeState(state());
+
+    const result = await prClearanceResult(JSON.stringify(JSON.stringify(request())));
+
+    expect(result.ok).toBe(true);
+  });
 });
 
 describe('the reading-guide tool', () => {

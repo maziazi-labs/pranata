@@ -60,6 +60,23 @@ import {
   REASON_GUIDE_DROPPED_PATHS,
 } from '../modules/decide/readingGuide';
 import type { CachedReadingGuide, ReadingGuide, ReadingGuideEntry } from '../modules/decide/readingGuide';
+import {
+  firstMcpString,
+  firstMcpValue,
+  mcpJson,
+  mcpMessage,
+  readMcpRequest as readMcpRequestOf,
+} from '../../../../src/core/mcpTool';
+import type {
+  McpDetailLevel as CoreMcpDetailLevel,
+  McpRequestEnvelope,
+  McpRequestRead as CoreMcpRequestRead,
+  McpRequestVocabulary,
+  McpToolError as CoreMcpToolError,
+  McpToolFailure as CoreMcpToolFailure,
+  McpToolResult as CoreMcpToolResult,
+  McpToolSuccess as CoreMcpToolSuccess,
+} from '../../../../src/core/mcpTool';
 
 /**
  * What went wrong, in the words a caller branches on.
@@ -79,40 +96,19 @@ export type McpToolErrorCode =
   | 'run_failed';
 
 /** What went wrong, in the words a caller reads. */
-export interface McpToolError {
-  /** What went wrong, in the words a caller branches on. */
-  readonly code: McpToolErrorCode;
-  /** One sentence, in the app's own voice. */
-  readonly message: string;
-  /** The format hint: what a caller may pass to recover. */
-  readonly expected?: string;
-}
+export type McpToolError = CoreMcpToolError<McpToolErrorCode>;
 
 /** An answer a tool gave. */
-export interface McpToolSuccess<T> {
-  /** Whether the tool answered. */
-  readonly ok: true;
-  /** The tool that answered. */
-  readonly tool: string;
-  /** What it answered. */
-  readonly data: T;
-}
+export type McpToolSuccess<T> = CoreMcpToolSuccess<T>;
 
 /** A failure a tool gave. */
-export interface McpToolFailure {
-  /** Whether the tool answered. */
-  readonly ok: false;
-  /** The tool that failed. */
-  readonly tool: string;
-  /** What went wrong. */
-  readonly error: McpToolError;
-}
+export type McpToolFailure = CoreMcpToolFailure<McpToolErrorCode>;
 
 /** What a tool returns: an answer or a failure, never an exception. */
-export type McpToolResult<T> = McpToolSuccess<T> | McpToolFailure;
+export type McpToolResult<T> = CoreMcpToolResult<T, McpToolErrorCode>;
 
 /** How much of the answer the caller wants. */
-export type McpDetailLevel = 'compact' | 'full';
+export type McpDetailLevel = CoreMcpDetailLevel;
 
 /** The request of a tool, as it was read. */
 export interface McpRequest {
@@ -127,9 +123,7 @@ export interface McpRequest {
 }
 
 /** What a read of the request found. */
-export type McpRequestRead =
-  | { readonly ok: true; readonly request: McpRequest }
-  | { readonly ok: false; readonly error: McpToolError };
+export type McpRequestRead = CoreMcpRequestRead<McpRequest>;
 
 /** One gap between the ticket and the diff. */
 export interface ClearanceGap {
@@ -301,34 +295,30 @@ export const EXPECTED_MCP_NOT_CHECKED =
  * @returns the request, or the failure that stands in for it
  */
 export function readMcpRequest(input: unknown): McpRequestRead {
-  const root = record(input);
-  if (root === null) {
-    return { ok: false, error: invalidInput(REASON_MCP_NO_TARGET, EXPECTED_MCP_TARGET) };
-  }
-  const payload = record(root['payload']);
+  return readMcpRequestOf(input, VOCABULARY, readTarget);
+}
 
-  const repoUuid = repoUuidOf(root, payload);
-  const prId = prIdOf(root, payload);
-  if (repoUuid === null || prId === null) {
-    return { ok: false, error: invalidInput(REASON_MCP_NO_TARGET, EXPECTED_MCP_TARGET) };
-  }
+/**
+ * The sentences of this app, in its own voice.
+ */
+const VOCABULARY: McpRequestVocabulary = {
+  noTarget: { message: REASON_MCP_NO_TARGET, expected: EXPECTED_MCP_TARGET },
+  badDetailLevel: { message: REASON_MCP_BAD_DETAIL_LEVEL, expected: EXPECTED_MCP_DETAIL_LEVEL },
+};
 
-  const rawLevel = firstDefined(payload?.['detailLevel'], root['detailLevel']);
-  let detailLevel: McpDetailLevel = 'compact';
-  if (rawLevel !== undefined) {
-    if (rawLevel !== 'compact' && rawLevel !== 'full') {
-      return {
-        ok: false,
-        error: invalidInput(REASON_MCP_BAD_DETAIL_LEVEL, EXPECTED_MCP_DETAIL_LEVEL),
-      };
-    }
-    detailLevel = rawLevel;
-  }
-
-  return {
-    ok: true,
-    request: { repoUuid, prId, detailLevel, filePath: filePathOf(root, payload) },
-  };
+/**
+ * The pull request the request names.
+ *
+ * @param envelope the request the platform delivered
+ * @returns the pull request, or `null` when the request names none
+ */
+function readTarget(
+  envelope: McpRequestEnvelope,
+): { readonly repoUuid: string; readonly prId: number; readonly filePath: string | null } | null {
+  const repoUuid = repoUuidOf(envelope.root, envelope.payload);
+  const prId = prIdOf(envelope.root, envelope.payload);
+  if (repoUuid === null || prId === null) return null;
+  return { repoUuid, prId, filePath: filePathOf(envelope.root, envelope.payload) };
 }
 
 /**
@@ -381,7 +371,7 @@ export async function prClearanceResult(
       }),
     };
   } catch (error) {
-    console.warn(`pranata: the mcp clearance tool fell over: ${messageOf(error)}`);
+    console.warn(`pranata: the mcp clearance tool fell over: ${mcpMessage(error)}`);
     return { ok: false, tool, error: runFailed() };
   }
 }
@@ -423,7 +413,7 @@ export async function readingGuideResult(
     try {
       cached = await readGuideCache(diffHash, cachedReadingGuideParser);
     } catch (error) {
-      console.warn(`pranata: the mcp reading guide could not read the cache: ${messageOf(error)}`);
+      console.warn(`pranata: the mcp reading guide could not read the cache: ${mcpMessage(error)}`);
       return { ok: false, tool, error: storeUnreadable() };
     }
     if (cached.kind !== 'hit') {
@@ -441,7 +431,7 @@ export async function readingGuideResult(
       }),
     };
   } catch (error) {
-    console.warn(`pranata: the mcp reading guide tool fell over: ${messageOf(error)}`);
+    console.warn(`pranata: the mcp reading guide tool fell over: ${mcpMessage(error)}`);
     return { ok: false, tool, error: runFailed() };
   }
 }
@@ -495,7 +485,7 @@ export async function probableCauseResult(
       }),
     };
   } catch (error) {
-    console.warn(`pranata: the mcp cause tool fell over: ${messageOf(error)}`);
+    console.warn(`pranata: the mcp cause tool fell over: ${mcpMessage(error)}`);
     return { ok: false, tool, error: runFailed() };
   }
 }
@@ -507,7 +497,7 @@ export async function probableCauseResult(
  * @returns the answer, as JSON
  */
 export const getPrClearance = async (input: unknown): Promise<string> =>
-  JSON.stringify(await prClearanceResult(input));
+  mcpJson(await prClearanceResult(input));
 
 /**
  * The handler of the reading-guide tool.
@@ -516,7 +506,7 @@ export const getPrClearance = async (input: unknown): Promise<string> =>
  * @returns the answer, as JSON
  */
 export const getReadingGuide = async (input: unknown): Promise<string> =>
-  JSON.stringify(await readingGuideResult(input));
+  mcpJson(await readingGuideResult(input));
 
 /**
  * The handler of the probable-cause tool.
@@ -525,7 +515,7 @@ export const getReadingGuide = async (input: unknown): Promise<string> =>
  * @returns the answer, as JSON
  */
 export const findProbableCause = async (input: unknown): Promise<string> =>
-  JSON.stringify(await probableCauseResult(input));
+  mcpJson(await probableCauseResult(input));
 
 /**
  * The clearance answer, built from what the app decided and what it read.
@@ -633,7 +623,7 @@ async function readGapsOf(
   try {
     last = await readLastLlmRun(request.repoUuid, request.prId);
   } catch (error) {
-    console.warn(`pranata: the mcp clearance tool could not read the store: ${messageOf(error)}`);
+    console.warn(`pranata: the mcp clearance tool could not read the store: ${mcpMessage(error)}`);
     degraded.push({ status: 'unknown', reason: REASON_MCP_GAPS_NOT_CACHED });
     return { gaps: [], degraded };
   }
@@ -650,7 +640,7 @@ async function readGapsOf(
   try {
     cached = await readAuditCache(last.run.diffHash, last.run.contextDigest, cachedAuditParser);
   } catch (error) {
-    console.warn(`pranata: the mcp clearance tool could not read the cache: ${messageOf(error)}`);
+    console.warn(`pranata: the mcp clearance tool could not read the cache: ${mcpMessage(error)}`);
     degraded.push({ status: 'unknown', reason: REASON_MCP_GAPS_NOT_CACHED });
     return { gaps: [], degraded };
   }
@@ -779,33 +769,6 @@ function cap<T>(items: readonly T[], detailLevel: McpDetailLevel): T[] {
 }
 
 /**
- * A value that is an object and not an array.
- *
- * A JSON string of an object is read as one too, because the platform does
- * not document whether it delivers a payload as an object or as text.
- *
- * @param value the value to look at
- * @returns the object, or `null` when the value is not one
- */
-function record(value: unknown): Record<string, unknown> | null {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed.startsWith('{')) {
-      return null;
-    }
-    try {
-      return record(JSON.parse(trimmed) as unknown);
-    } catch {
-      return null;
-    }
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
-
-/**
  * The UUID of the repository the request names.
  *
  * @param root the request
@@ -816,7 +779,7 @@ function repoUuidOf(
   root: Record<string, unknown>,
   payload: Record<string, unknown> | null,
 ): string | null {
-  const value = firstString(
+  const value = firstMcpString(
     payload?.['repoUuid'],
     payload?.['repositoryUuid'],
     root['repoUuid'],
@@ -837,7 +800,7 @@ function repoUuidOf(
  * @returns the number, or `null` when none is named
  */
 function prIdOf(root: Record<string, unknown>, payload: Record<string, unknown> | null): number | null {
-  const value = firstDefined(
+  const value = firstMcpValue(
     payload?.['prId'],
     payload?.['pullRequestId'],
     root['prId'],
@@ -864,53 +827,12 @@ function filePathOf(
   root: Record<string, unknown>,
   payload: Record<string, unknown> | null,
 ): string | null {
-  const value = firstString(payload?.['filePath'], root['filePath']);
+  const value = firstMcpString(payload?.['filePath'], root['filePath']);
   if (value === null) {
     return null;
   }
   const path = value.trim();
   return path.length > 0 ? path : null;
-}
-
-/**
- * The first of several values that is there.
- *
- * @param values the values to look at, in order
- * @returns the value, or `undefined` when none is there
- */
-function firstDefined(...values: (unknown | undefined)[]): unknown {
-  for (const value of values) {
-    if (value !== undefined && value !== null) {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The first of several values that is a text.
- *
- * @param values the values to look at, in order
- * @returns the text, or `null` when none is one
- */
-function firstString(...values: (unknown | undefined)[]): string | null {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return value;
-    }
-  }
-  return null;
-}
-
-/**
- * The failure of a request that does not say what it means.
- *
- * @param message the sentence a caller reads
- * @param expected the format a caller may pass to recover
- * @returns the failure
- */
-function invalidInput(message: string, expected: string): McpToolError {
-  return { code: 'invalid_input', message, expected };
 }
 
 /** The failure of a pull request nobody checked. */
@@ -943,16 +865,4 @@ function guideNotCached(): McpToolError {
 /** The failure of a tool that fell over. */
 function runFailed(): McpToolError {
   return { code: 'run_failed', message: REASON_MCP_RUN_FAILED };
-}
-
-/**
- * The message of what was thrown.
- *
- * @param error what the platform threw
- * @returns the message, or a short line when there is none
- */
-function messageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
-  return 'the failure was not a message';
 }

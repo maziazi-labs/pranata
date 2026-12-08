@@ -34,6 +34,23 @@ import { readBrief } from '../modules/brief/briefCompiler';
 import type { BriefAnswer } from '../modules/brief/briefCompiler';
 import { parsePrBrief } from '../../../../src/core/pranataBrief';
 import type { BriefRule } from '../../../../src/core/pranataBrief';
+import {
+  firstMcpValue,
+  mcpJson,
+  mcpMessage,
+  readMcpRequest as readMcpRequestOf,
+} from '../../../../src/core/mcpTool';
+import type {
+  McpDetailLevel,
+  McpRequestEnvelope,
+  McpRequestRead as CoreMcpRequestRead,
+  McpRequestVocabulary,
+  McpToolError,
+  McpToolErrorCode,
+  McpToolFailure,
+  McpToolResult,
+  McpToolSuccess,
+} from '../../../../src/core/mcpTool';
 import type { Degradation } from '../../../../src/core/types';
 
 /**
@@ -43,43 +60,22 @@ import type { Degradation } from '../../../../src/core/types';
  *   is not one of the two.
  * - `run_failed` — something fell over that was not planned for.
  */
-export type McpToolErrorCode = 'invalid_input' | 'run_failed';
+export type { McpToolErrorCode };
 
 /** What went wrong, in the words a caller reads. */
-export interface McpToolError {
-  /** What went wrong, in the words a caller branches on. */
-  readonly code: McpToolErrorCode;
-  /** One sentence, in the app's own voice. */
-  readonly message: string;
-  /** The format hint: what a caller may pass to recover. */
-  readonly expected?: string;
-}
+export type { McpToolError };
 
 /** An answer a tool gave. */
-export interface McpToolSuccess<T> {
-  /** Whether the tool answered. */
-  readonly ok: true;
-  /** The tool that answered. */
-  readonly tool: string;
-  /** What it answered. */
-  readonly data: T;
-}
+export type { McpToolSuccess };
 
 /** A failure a tool gave. */
-export interface McpToolFailure {
-  /** Whether the tool answered. */
-  readonly ok: false;
-  /** The tool that failed. */
-  readonly tool: string;
-  /** What went wrong. */
-  readonly error: McpToolError;
-}
+export type { McpToolFailure };
 
 /** What a tool returns: an answer or a failure, never an exception. */
-export type McpToolResult<T> = McpToolSuccess<T> | McpToolFailure;
+export type { McpToolResult };
 
 /** How much of the answer the caller wants. */
-export type McpDetailLevel = 'compact' | 'full';
+export type { McpDetailLevel };
 
 /** The request of the tool, as it was read. */
 export interface McpRequest {
@@ -90,9 +86,7 @@ export interface McpRequest {
 }
 
 /** The request of the tool, or the failure that stands in for it. */
-export type McpRequestRead =
-  | { readonly ok: true; readonly request: McpRequest }
-  | { readonly ok: false; readonly error: McpToolError };
+export type McpRequestRead = CoreMcpRequestRead<McpRequest>;
 
 /** What the tool answers about a ticket. */
 export interface BriefData {
@@ -146,7 +140,7 @@ export const EXPECTED_MCP_DETAIL_LEVEL = "detailLevel is 'compact' or 'full'.";
  * @returns the answer, as JSON
  */
 export const compilePrBrief = async (input: unknown): Promise<string> =>
-  JSON.stringify(await compilePrBriefResult(input));
+  mcpJson(await compilePrBriefResult(input));
 
 /**
  * Answers what the brief of a ticket is.
@@ -170,7 +164,7 @@ export async function compilePrBriefResult(input: unknown): Promise<McpToolResul
 
     return { ok: true, tool: TOOL, data: briefDataOf(answer, read.request.detailLevel) };
   } catch (error) {
-    console.warn(`pranata: the mcp brief tool fell over: ${messageOf(error)}`);
+    console.warn(`pranata: the mcp brief tool fell over: ${mcpMessage(error)}`);
     return {
       ok: false,
       tool: TOOL,
@@ -216,6 +210,14 @@ export function briefDataOf(answer: BriefAnswer, detailLevel: McpDetailLevel): B
 }
 
 /**
+ * The sentences of this app, in its own voice.
+ */
+const VOCABULARY: McpRequestVocabulary = {
+  noTarget: { message: REASON_MCP_NO_TARGET, expected: EXPECTED_MCP_TARGET },
+  badDetailLevel: { message: REASON_MCP_BAD_DETAIL_LEVEL, expected: EXPECTED_MCP_DETAIL_LEVEL },
+};
+
+/**
  * Reads the request of the tool, tolerantly.
  *
  * The platform does not document the shape of the payload a Rovo action
@@ -231,97 +233,19 @@ export function briefDataOf(answer: BriefAnswer, detailLevel: McpDetailLevel): B
  * @returns the request, or the failure that stands in for it
  */
 export function readMcpRequest(input: unknown): McpRequestRead {
-  const root = recordOf(input);
-  if (root === null) {
-    return { ok: false, error: invalidInput(REASON_MCP_NO_TARGET, EXPECTED_MCP_TARGET) };
-  }
-  const payload = recordOf(root['payload']);
-
-  const issueKey = issueKeyOf(root, payload);
-  if (issueKey === null) {
-    return { ok: false, error: invalidInput(REASON_MCP_NO_TARGET, EXPECTED_MCP_TARGET) };
-  }
-
-  const rawLevel = firstDefined(payload?.['detailLevel'], root['detailLevel']);
-  let detailLevel: McpDetailLevel = 'compact';
-  if (rawLevel !== undefined) {
-    if (rawLevel !== 'compact' && rawLevel !== 'full') {
-      return {
-        ok: false,
-        error: invalidInput(REASON_MCP_BAD_DETAIL_LEVEL, EXPECTED_MCP_DETAIL_LEVEL),
-      };
-    }
-    detailLevel = rawLevel;
-  }
-
-  return { ok: true, request: { issueKey, detailLevel } };
+  return readMcpRequestOf(input, VOCABULARY, readTarget);
 }
 
 /**
  * The key of the ticket the request names.
  *
- * @param root the request the platform delivered
- * @param payload the payload of the request, when it carries one
+ * @param envelope the request the platform delivered
  * @returns the key of the ticket, or `null` when the request names none
  */
-function issueKeyOf(
-  root: Record<string, unknown>,
-  payload: Record<string, unknown> | null,
-): string | null {
-  const raw = firstDefined(payload?.['issueKey'], root['issueKey']);
+function readTarget(envelope: McpRequestEnvelope): { readonly issueKey: string } | null {
+  const raw = firstMcpValue(envelope.payload?.['issueKey'], envelope.root['issueKey']);
   if (typeof raw !== 'string') return null;
   const key = raw.trim();
   if (key.length === 0 || key.length > 64) return null;
-  return key;
-}
-
-/**
- * The first of two values that is there.
- *
- * @param first the first value
- * @param second the second value
- * @returns the value that is there, or `undefined` when neither is
- */
-function firstDefined(first: unknown, second: unknown): unknown {
-  return first !== undefined && first !== null ? first : second;
-}
-
-/**
- * A record, when the value is one.
- *
- * @param value the value to read
- * @returns the record, or `null` when the value is not one
- */
-function recordOf(value: unknown): Record<string, unknown> | null {
-  if (typeof value === 'string') {
-    try {
-      return recordOf(JSON.parse(value) as unknown);
-    } catch {
-      return null;
-    }
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
-
-/**
- * The failure of a request that named no ticket, or asked for the wrong
- * shape.
- *
- * @param message the sentence the caller reads
- * @param expected the format the caller may pass to recover
- * @returns the failure
- */
-function invalidInput(message: string, expected: string): McpToolError {
-  return { code: 'invalid_input', message, expected };
-}
-
-/**
- * The message of whatever fell over.
- *
- * @param error what fell over
- * @returns the message of it
- */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return { issueKey: key };
 }
