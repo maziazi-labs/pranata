@@ -35,7 +35,7 @@
 - Write to `@forge/kvs` on state transitions only (never on panel render), unwrap repository `{uuid}` once at the boundary, and clean up `pr:{repoUuid}:{prId}:*` keys when a PR is fulfilled or rejected.
 - Follow `@forge/sql` rules: no foreign keys, one statement per query, `SELECT` under 5 seconds, `LIMIT 10` on bug attribution, and paginated dashboard queries.
 - Call `requestTeamworkGraph()` `asUser()` only from UI resolvers or Rovo actions (never triggers), prefer curated queries with `pranata_` `operationName`, check HTTP 200 `errors[]`, and keep automatic Jira REST fallback.
-- Keep `rovo:mcp` limited to the 3 outcome-oriented tools (`get-pr-clearance`, `get-reading-guide`, `find-probable-cause`) with compact default payloads (< 300–400 tokens) and recoverable error objects.
+- Keep `rovo:mcp` limited to the 4 tools it exposes today — the 3 outcome-oriented tools of the pull request app (`get-pr-clearance`, `get-reading-guide`, `find-probable-cause`) and the 1 tool of the site app (`compile-pr-brief`) — with compact default payloads (< 300–400 tokens) and recoverable error objects.
 - Never use `any` at integration boundaries; validate external payloads and model JSON responses into declared types.
 - Do not invent unmeasured performance numbers.
 - Keep all repository code, comments, commit messages, and tracked documentation in English.
