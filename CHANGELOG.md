@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/maziazi-labs/pranata/compare/v1.9.0...v1.10.0) (2026-12-08)
+
+
+### Features
+
+* **core:** share the MCP tool contract between the two apps ([#105](https://github.com/maziazi-labs/pranata/issues/105)) ([8b05dc7](https://github.com/maziazi-labs/pranata/commit/8b05dc72bdbe3e006521d846332fe9ee7941b276))
+
 ## [1.9.0](https://github.com/maziazi-labs/pranata/compare/v1.8.0...v1.9.0) (2026-12-08)
 
 
