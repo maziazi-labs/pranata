@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.2](https://github.com/maziazi-labs/pranata/compare/v1.11.1...v1.11.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **data:** do not write the list of the keys of the index when it cannot be read ([#127](https://github.com/maziazi-labs/pranata/issues/127)) ([0b62ace](https://github.com/maziazi-labs/pranata/commit/0b62ace16a6181289fd595df5bd11168aa54682d))
+
 ## [1.11.1](https://github.com/maziazi-labs/pranata/compare/v1.11.0...v1.11.1) (2026-12-09)
 
 
