@@ -28,9 +28,8 @@ import {
   readPullRequestOwnership,
   resolveRepository,
 } from '../../api/bitbucket';
-import type { RepositoryRef } from '../../api/bitbucket';
+import { repositoryRefOfEvent } from '../../api/repositoryRef';
 import { issueKeyIn } from '../../../../../src/core/issueKey';
-import { unwrapUuid } from '../../../../../src/core/uuid';
 import { cleanupPullRequest, eventScope } from '../../../../../src/data/kvsStore';
 import type { EventScope } from '../../../../../src/data/kvsStore';
 import {
@@ -75,7 +74,9 @@ export interface MergedEvent {
   /** The event that happened, for example `avi:bitbucket:fulfilled:pullrequest`. */
   eventType?: string;
   /** The repository the pull request belongs to. */
-  repository?: { uuid?: string };
+  repository?: { uuid?: string; slug?: string };
+  /** The workspace the repository is in. */
+  workspace?: { uuid?: string };
   /** The pull request itself. */
   pullrequest?: { id?: number };
 }
@@ -94,7 +95,7 @@ export interface MergedEvent {
 export async function onMergedFanout(event: MergedEvent): Promise<void> {
   if (event.selfGenerated) return;
 
-  const repository = repositoryOf(event);
+  const repository = repositoryRefOfEvent(event);
   if (repository === null) return;
 
   const prId = prIdOf(event);
@@ -448,22 +449,6 @@ function summaryBudget(fixed: OwnershipParts): number {
  */
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
-}
-
-/**
- * The repository the event is about.
- *
- * The braces the platform spells the uuid with are taken off here, once:
- * the store refuses them, and the reads of the repository take them either
- * way.
- *
- * @param event the event the platform delivered
- * @returns the repository, or `null` when the event carries none
- */
-function repositoryOf(event: MergedEvent): RepositoryRef | null {
-  const uuid = event.repository?.uuid;
-  if (typeof uuid !== 'string' || uuid.length === 0) return null;
-  return { uuid: unwrapUuid(uuid) };
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   readPullRequestOwnership,
   resolveRepository,
 } from './bitbucket';
+import { repositoryRefOfEvent } from './repositoryRef';
 import type { RepositoryRef } from './bitbucket';
 
 /**
@@ -254,6 +255,24 @@ describe('the Bitbucket client', () => {
     await readPullRequest({ uuid: 'repo-uuid-1', workspace: 'pranata-demo', slug: 'pranata-demo' }, 7);
 
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/pranata-demo/pranata-demo/pullrequests/7');
+  });
+
+  it('addresses the repository by its workspace and its braced uuid when the slug is not known', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    await readPullRequest({ uuid: 'repo-uuid-1', workspace: 'pranata-demo' }, 7);
+
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/pranata-demo/%7Brepo-uuid-1%7D/pullrequests/7');
+  });
+
+  it('addresses the repository by the uuid of its workspace when the workspace is a uuid', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    await readPullRequest({ uuid: 'repo-uuid-1', workspace: '{workspace-uuid-1}' }, 7);
+
+    expect(fake.calls[0]?.url).toBe(
+      '/2.0/repositories/%7Bworkspace-uuid-1%7D/%7Brepo-uuid-1%7D/pullrequests/7',
+    );
   });
 
   it('refuses a repository whose uuid cannot go into a path', async () => {
@@ -1386,6 +1405,56 @@ describe('the Bitbucket client', () => {
 
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe('the repository an event is about', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+    fake.handlers.clear();
+  });
+
+  it('addresses the repository of the event by its workspace and its slug', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    const ref = repositoryRefOfEvent({
+      repository: { uuid: '{repo-uuid-1}', slug: 'pranata-demo' },
+      workspace: { uuid: '{workspace-uuid-1}' },
+    });
+    expect(ref).not.toBeNull();
+    if (ref === null) return;
+
+    await readPullRequest(ref, 7);
+
+    // The workspace is a uuid in the event, so the path is the braced
+    // workspace and the slug.
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/%7Bworkspace-uuid-1%7D/pranata-demo/pullrequests/7');
+  });
+
+  it('keeps the address the repository answered with', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        uuid: '{repo-uuid-1}',
+        slug: 'pranata-demo',
+        full_name: 'pranata-demo/pranata-demo',
+        workspace: { slug: 'pranata-demo', uuid: '{workspace-uuid-1}' },
+      }),
+    );
+
+    const resolved = await resolveRepository({
+      uuid: 'repo-uuid-1',
+      workspace: '{workspace-uuid-1}',
+      slug: 'pranata-demo',
+    });
+
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.value.workspace).toBe('pranata-demo');
+    expect(resolved.value.slug).toBe('pranata-demo');
+    expect(resolved.value.root).toBe('{workspace-uuid-1}/pranata-demo');
   });
 });
 

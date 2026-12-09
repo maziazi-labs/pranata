@@ -5,14 +5,13 @@
  * no user to run as: the checks run on the pull request event, and the event
  * is the app's own work.
  *
- * The repository is addressed by its **UUID**. The pull request event carries
- * the repository's UUID and no slug, and the slug form of the path
- * (`/2.0/repositories/{workspace}/{slug}`) is only usable when the caller
- * knows both halves of it — the panel knows them from the page's URL, a
- * trigger does not. The platform spells its uuid in more than one way, and
- * the spellings are tried in turn: a spelling the platform does not know
- * answers that there is no such thing, and the read goes on with the next
- * one.
+ * The repository is addressed by its **path**. The pull request event carries
+ * the repository's UUID and slug, and the workspace's UUID, so the path
+ * `/2.0/repositories/{workspace}/{slug}` is the one that is tried first
+ * (measured 2026-12-09 against the Bitbucket Cloud API). The platform spells
+ * its uuid in more than one way, and the spellings are tried in turn: a
+ * spelling the platform does not know answers that there is no such thing,
+ * and the read goes on with the next one.
  *
  * Every path is built with `route`, and every segment that goes into one is
  * checked first: `route` refuses a segment that would change the path by
@@ -41,6 +40,10 @@ import {
   safeSegment,
 } from '../../../../src/api/http';
 import type { ApiFailure, ApiResult } from '../../../../src/api/http';
+import type { RepositoryRef } from './repositoryRef';
+
+export type { RepositoryRef } from './repositoryRef';
+export { repositoryRefOfEvent } from './repositoryRef';
 
 /** How many files one page of a list holds. */
 const PAGE_SIZE = 100;
@@ -63,37 +66,6 @@ const MAX_TREE_ROUNDS = 3;
  * when the calls are spent and says that it is a part of the tree.
  */
 const MAX_TREE_CALLS = 40;
-
-/**
- * The repository a read is about.
- *
- * The UUID is the one thing every caller has. The two slugs are used when
- * they are known, and the UUID is the fallback.
- */
-export interface RepositoryRef {
-  /** The repository's UUID — with or without the braces the platform spells it with. */
-  uuid: string;
-  /** The workspace slug, when the caller knows it. */
-  workspace?: string;
-  /** The repository slug, when the caller knows it. */
-  slug?: string;
-  /**
-   * The spelling of the repository's path, when the caller knows it.
-   *
-   * A caller that reads more than one thing of the same repository resolves
-   * the spelling once — `resolveRepository()` — and carries it here, so that
-   * the other reads do not ask again for a spelling the platform has already
-   * refused.
-   *
-   * The spelling is carried as **text** — the path of the repository under
-   * `/2.0/repositories` — and not as a `Route`. A `Route` is an object the
-   * platform's own tooling cannot carry: a spelling that came back from a
-   * round trip through JSON is a plain object, and a plain object written
-   * into a path becomes `[object Object]`. Text survives that trip, and the
-   * path is written from the text here, where it is checked.
-   */
-  root?: string;
-}
 
 /** What the platform says about a pull request, as the checks need it. */
 export interface PullRequestSummary {
@@ -250,11 +222,47 @@ export async function resolveRepository(
   );
   if (!answer.answer.ok) return answer.answer;
 
+  const body = readRecord(answer.answer.value);
   return {
     ok: true,
-    value: { ...repository, root: answer.spelling.text },
+    value: {
+      ...repository,
+      ...(body === null ? {} : addressOf(body)),
+      root: answer.spelling.text,
+    },
     status: answer.answer.status,
   };
+}
+
+/**
+ * The address the platform answers with.
+ *
+ * The answer of a repository carries its own address: the slug of the
+ * repository, and the slug and the uuid of the workspace it is in. Keeping
+ * them means a later read of the same repository does not have to be
+ * discovered again, and does not depend on the event that named it.
+ *
+ * @param answer the body the platform answered with
+ * @returns the address it carried, and nothing when it carried none
+ */
+function addressOf(answer: Record<string, unknown>): Partial<RepositoryRef> {
+  const address: Partial<RepositoryRef> = {};
+
+  const workspace = readRecord(answer.workspace);
+  if (workspace !== null) {
+    const slug = readString(workspace.slug);
+    if (slug !== null && slug.length > 0) {
+      address.workspace = slug;
+    } else {
+      const uuid = readString(workspace.uuid);
+      if (uuid !== null && uuid.length > 0) address.workspace = uuid;
+    }
+  }
+
+  const slug = readString(answer.slug);
+  if (slug !== null && slug.length > 0) address.slug = slug;
+
+  return address;
 }
 
 /**
@@ -1396,19 +1404,30 @@ function repositorySpellings(repository: RepositoryRef): RepositorySpelling[] {
 
   const workspace = readString(repository.workspace);
   const slug = readString(repository.slug);
-  if (workspace !== null && slug !== null) {
-    const safeWorkspace = safeSegment(workspace);
-    const safeSlug = safeSegment(slug);
-    if (safeWorkspace !== null && safeSlug !== null) {
-      spellings.push({
-        text: `${safeWorkspace}/${safeSlug}`,
-        route: route`/2.0/repositories/${safeWorkspace}/${safeSlug}`,
-      });
-    }
+  // The workspace is known under its slug and under its uuid, and it spells
+  // the uuid with braces. The platform answers a repository under the
+  // workspace and the repository, and never under the repository alone
+  // (measured 2026-12-09 against the Bitbucket Cloud API).
+  const workspaceSegment = workspace === null ? null : workspaceOf(workspace);
+  const safeSlug = slug === null ? null : safeSegment(slug);
+  if (workspaceSegment !== null && safeSlug !== null) {
+    spellings.push({
+      text: `${workspaceSegment.text}/${safeSlug}`,
+      route: route`/2.0/repositories/${workspaceSegment.segment}/${safeSlug}`,
+    });
   }
 
   const uuid = uuidOf(repository.uuid);
   if (uuid !== null) {
+    // The workspace is known and the slug is not: the platform answers the
+    // repository uuid — spelled with the braces it uses — as the second
+    // segment of the path.
+    if (workspaceSegment !== null) {
+      spellings.push({
+        text: `${workspaceSegment.text}/{${uuid}}`,
+        route: route`/2.0/repositories/${workspaceSegment.segment}/${encodeURIComponent(`{${uuid}}`)}`,
+      });
+    }
     spellings.push({ text: uuid, route: route`/2.0/repositories/${uuid}` });
     // The braces of the uuid are written into the path encoded: the path
     // holds them, and a path may not hold them raw.
@@ -1419,6 +1438,25 @@ function repositorySpellings(repository: RepositoryRef): RepositorySpelling[] {
   }
 
   return spellings;
+}
+
+/**
+ * The workspace, as the segments of a path.
+ *
+ * The platform knows a workspace under its slug and under its uuid, and it
+ * spells the uuid with braces — the same spelling the repository uuid has.
+ * A workspace that is neither is a workspace this client cannot address,
+ * and it is refused here rather than in a call that throws.
+ *
+ * @param workspace the workspace the caller gave
+ * @returns the workspace as text and as the segment of a path, or `null`
+ */
+function workspaceOf(workspace: string): { text: string; segment: string } | null {
+  const slug = safeSegment(workspace);
+  if (slug !== null) return { text: slug, segment: slug };
+  const uuid = uuidOf(workspace);
+  if (uuid === null) return null;
+  return { text: `{${uuid}}`, segment: encodeURIComponent(`{${uuid}}`) };
 }
 
 /**

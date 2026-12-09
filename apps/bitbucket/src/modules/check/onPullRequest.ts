@@ -16,8 +16,7 @@
  * when the check itself could not run at all.
  */
 
-import type { RepositoryRef } from '../../api/bitbucket';
-import { unwrapUuid } from '../../../../../src/core/uuid';
+import { repositoryRefOfEvent } from '../../api/repositoryRef';
 import { eventScope } from '../../../../../src/data/kvsStore';
 import { runCheck } from './pipeline';
 import type { CheckRunResult } from './pipeline';
@@ -26,7 +25,9 @@ import type { CheckRunResult } from './pipeline';
  * The payload of a pull request event.
  *
  * Only the fields the handler reads are named; the rest of the payload is
- * carried by the platform and is not used here.
+ * carried by the platform and is not used here. The shape of the payload was
+ * measured on 2026-12-09, on the payload the platform delivered to the
+ * recon probe in the development workspace.
  */
 export interface PullRequestEvent {
   /** Whether the app itself caused this event. */
@@ -34,7 +35,9 @@ export interface PullRequestEvent {
   /** The event that happened, for example `avi:bitbucket:created:pullrequest`. */
   eventType?: string;
   /** The repository the pull request belongs to. */
-  repository?: { uuid?: string };
+  repository?: { uuid?: string; slug?: string };
+  /** The workspace the repository is in. */
+  workspace?: { uuid?: string };
   /** The pull request itself. */
   pullrequest?: { id?: number };
 }
@@ -48,7 +51,7 @@ export interface PullRequestEvent {
 export async function onPullRequest(event: PullRequestEvent): Promise<void> {
   if (event.selfGenerated) return;
 
-  const repository = repositoryOf(event);
+  const repository = repositoryRefOfEvent(event);
   if (repository === null) {
     // The event is not about a pull request this app can read, and there is
     // nothing to check. The platform will not be told about it: a trigger
@@ -124,20 +127,4 @@ function isPullRequestEvent(event: PullRequestEvent): boolean {
   const type = event.eventType;
   if (typeof type !== 'string') return false;
   return type.startsWith('avi:bitbucket:') && type.endsWith(':pullrequest');
-}
-
-/**
- * The repository the event is about.
- *
- * The event carries the repository as a UUID, wrapped in the braces the
- * platform spells it with. The braces are taken off here, once: the store
- * refuses them, and the reads of the repository take them either way.
- *
- * @param event the event the platform delivered
- * @returns the repository, or `null` when the event carries none
- */
-function repositoryOf(event: PullRequestEvent): RepositoryRef | null {
-  const uuid = event.repository?.uuid;
-  if (typeof uuid !== 'string' || uuid.length === 0) return null;
-  return { uuid: unwrapUuid(uuid) };
 }
