@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onPullRequest } from './onPullRequest';
 import type { PullRequestEvent } from './onPullRequest';
@@ -228,7 +228,18 @@ function writtenState(): { status: string; failures: string[] } | null {
   return value;
 }
 
+/** The lines the runs left in the log of the app. */
+const said: string[] = [];
+
 beforeEach(() => {
+  // Every run of the pipeline leaves one line in the log. The lines are kept
+  // here, so that the tests can read them and the output of the suite stays
+  // quiet.
+  said.length = 0;
+  vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    said.push(args.map((arg) => String(arg)).join(' '));
+  });
+
   clients.calls.length = 0;
   clients.repository = {
     ok: true,
@@ -305,6 +316,10 @@ beforeEach(() => {
   store.setCalls.length = 0;
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('the trigger of the check', () => {
   it('does nothing when the app caused the event itself', async () => {
     await onPullRequest(event({ selfGenerated: true }));
@@ -364,17 +379,15 @@ describe('the trigger of the check', () => {
   });
 
   it('says out loud what the check could not tell', async () => {
-    const said = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
+    // The run leaves one line, and the line carries the reason a check could
+    // not give: before the panel of the pull request exists, the log is the
+    // only place where a check that could not tell is visible.
     clients.comments = { ok: false, failure: { code: 'forbidden', status: 403 } };
     await onPullRequest(event());
 
-    const lines = said.mock.calls.map((call) => String(call[0]));
-    expect(lines.some((line) => line.includes('the comments of the ticket could not be read'))).toBe(
+    expect(said.some((line) => line.includes('the comments of the ticket could not be read'))).toBe(
       true,
     );
-
-    said.mockRestore();
   });
 
   it('returns quietly when the pull request has no number', async () => {
@@ -418,19 +431,15 @@ describe('the trigger of the check', () => {
     // it again — or the pull request would stay locked out of the model
     // until the claim goes cold.
     store.refuse = prLastLlmRunAtKey('repo-uuid', 2);
-    const said = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     await expect(onPullRequest(event())).resolves.toBeUndefined();
 
-    const lines = said.mock.calls.map((call) => String(call[0]));
-    expect(lines.some((line) => line.includes('the app could not read what it remembers'))).toBe(
+    expect(said.some((line) => line.includes('the app could not read what it remembers'))).toBe(
       true,
     );
     expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
     // The run does not know what the store remembers, and it does not spend
     // a credit as if it did.
     expect(model.chatCalls).toHaveLength(0);
-
-    said.mockRestore();
   });
 });

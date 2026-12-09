@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mergeCheck } from './mergeCheck';
 import { onPullRequest } from './onPullRequest';
@@ -329,7 +329,18 @@ async function askedMessage(files: number, lines: number, prId: number): Promise
   return asked?.messages.find((message) => message.role === 'user')?.content ?? '';
 }
 
+/** The lines the runs left in the log of the app. */
+const said: string[] = [];
+
 beforeEach(() => {
+  // Every run of the pipeline leaves one line in the log. The lines are kept
+  // here, so that the tests can read them and the output of the suite stays
+  // quiet.
+  said.length = 0;
+  vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    said.push(args.map((arg) => String(arg)).join(' '));
+  });
+
   clients.repository = {
     ok: true,
     value: { uuid: 'repo-uuid', root: '/2.0/repositories/repo-uuid' },
@@ -408,6 +419,10 @@ beforeEach(() => {
   database.statements.length = 0;
 
   store.entries.clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('a site without Rovo', () => {
@@ -504,22 +519,19 @@ describe('a site without Rovo', () => {
     expect(gate.message).toContain('Blocked by Pranata');
   });
 
-  it('says out loud what the trigger could not tell', async () => {    // The trigger handler does not return the verdict, so the sentences it
-    // says out loud are the only place where the degradation is visible
-    // before the panel exists.
+  it('says out loud what the trigger could not tell', async () => {
+    // The trigger handler does not return the verdict, so the line the run
+    // leaves is the only place where the degradation is visible before the
+    // panel exists.
     model.error = {
       status: 403,
       code: 'MODULE_NOT_FOUND',
       message: "the llm module is not enabled on this site",
     };
-    const said = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     await onPullRequest(payload() as { eventType: string });
 
-    const lines = said.mock.calls.map((call) => String(call[0]));
-    expect(lines.some((line) => line.includes('Rovo'))).toBe(true);
-
-    said.mockRestore();
+    expect(said.some((line) => line.includes('Rovo'))).toBe(true);
   });
 
   it('neither blocks the merge nor clears it when the model is unavailable', async () => {

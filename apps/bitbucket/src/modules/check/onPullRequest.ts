@@ -19,7 +19,6 @@
 import { repositoryRefOfEvent } from '../../api/repositoryRef';
 import { eventScope } from '../../../../../src/data/kvsStore';
 import { runCheck } from './pipeline';
-import type { CheckRunResult } from './pipeline';
 
 /**
  * The payload of a pull request event.
@@ -80,9 +79,8 @@ export async function onPullRequest(event: PullRequestEvent): Promise<void> {
 
   const scope = eventScope(event);
 
-  let result: CheckRunResult;
   try {
-    result = await runCheck({
+    await runCheck({
       repository,
       pr: { repoUuid: repository.uuid, prId },
       scope,
@@ -95,13 +93,11 @@ export async function onPullRequest(event: PullRequestEvent): Promise<void> {
     return;
   }
 
-  // The result of the check is written down, but the sentences a person reads
-  // are worth saying out loud as well: until the panel of the pull request
-  // exists, the log is the only place where a check that could not tell is
-  // visible.
-  for (const degradation of result.degradations) {
-    console.warn(`pranata: check of ${repository.uuid}#${prId}: ${degradation.reason}`);
-  }
+  // The run says what it decided: the pipeline leaves one line per run —
+  // the pull request, the verdict, the checks that could not tell and why,
+  // and whether the model answered from the cache. The handler adds nothing
+  // to it: a second line would say the degradations twice, and the run that
+  // decided nothing would still leave no trace of a verdict.
 }
 
 /**

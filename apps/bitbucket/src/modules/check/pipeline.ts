@@ -22,6 +22,11 @@
  * What is written is a **transition**: the store skips a write that would
  * say the same thing as the one it already holds, so a check that found
  * nothing new costs nothing.
+ *
+ * What is **said** is one line per run: the pull request, the state the run
+ * reached — or the fact that it reached none — the checks that could not
+ * tell and why, and whether the audit answered from the cache. A run that
+ * decides nothing writes no state, and the line is the only trace of it.
  */
 
 import {
@@ -93,6 +98,8 @@ import {
 import type { LlmClaim, WriteScope } from '../../../../../src/data/kvsStore';
 import { readBugHistory } from '../../../../../src/data/ownershipRepo';
 import { toAuditResult } from './audit';
+import { traceLine } from './trace';
+import type { AuditAnswer, CheckTrace, TraceDegradation } from './trace';
 import {
   REASON_MODEL_UNREACHABLE,
   REASON_NO_CHANGED_FILES,
@@ -157,12 +164,42 @@ export interface CheckRunResult {
 }
 
 /**
+ * What one run of the pipeline concluded, and what it says about itself.
+ */
+interface CheckRun {
+  /** What the run concluded. */
+  result: CheckRunResult;
+  /** What the run says about itself, in one line. */
+  trace: CheckTrace;
+}
+
+/**
  * Runs the check of one pull request.
  *
  * @param input the pull request, the scope and the moment to judge from
  * @returns where the pull request stands, and what the check could not tell
  */
 export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
+  const run = await runCheckOnce(input);
+  // One line per run: the pull request, the state the run reached — or the
+  // fact that it reached none — the checks that could not tell and why, and
+  // whether the audit answered from the cache or from the model.
+  //
+  // The line is the trace of the run, and it is written here, in the
+  // pipeline, so that every caller leaves it: the trigger, the panel and the
+  // agent. A run that decided nothing writes no state, and the state store
+  // cannot tell it apart from a run that never happened.
+  console.log(traceLine(run.trace));
+  return run.result;
+}
+
+/**
+ * The check of one pull request, and the trace it leaves.
+ *
+ * @param input the pull request, the scope and the moment to judge from
+ * @returns what the run concluded, and what it says about itself
+ */
+async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   const now = input.now ?? Date.now();
   const prId = input.pr.prId;
   const criteriaFields = input.criteriaFields ?? ACCEPTANCE_CRITERIA_FIELDS;
@@ -405,12 +442,45 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // that could not answer says so as well, and the audit's own degradation
   // is in its heuristic. The run's own degradations are added to them: they
   // are what the run could not do, and they are said out loud all the same.
-  return {
+  const result: CheckRunResult = {
     status,
     verdict,
     written,
     degradations: [...verdictDegradations(verdict), ...ownDegradations],
   };
+  return { result, trace: traceOf(verdict, status, ownDegradations, audit.answer) };
+}
+
+/**
+ * The trace of a run that reached a verdict.
+ *
+ * The checks that could not tell are named by the verdict itself: a check
+ * and a heuristic each carry one degradation, and the name of the one that
+ * degraded is the name of the check. The degradations the run carries on
+ * its own belong to no check, and they are said as the run's own.
+ *
+ * @param verdict the verdict the run reached
+ * @param status the state the run reached, or `null` when it reached none
+ * @param own the degradations the run carries on its own
+ * @param answer where the answer of the audit came from
+ * @returns what the run says about itself
+ */
+function traceOf(
+  verdict: CheckVerdict,
+  status: PullRequestStatus | null,
+  own: Degradation[],
+  answer: AuditAnswer,
+): CheckTrace {
+  const degraded: TraceDegradation[] = [
+    ...verdict.checks.flatMap((check) =>
+      check.degraded === null ? [] : [{ name: check.check, reason: check.degraded.reason }],
+    ),
+    ...verdict.heuristics.flatMap((heuristic) =>
+      heuristic.degraded === null ? [] : [{ name: heuristic.heuristic, reason: heuristic.degraded.reason }],
+    ),
+    ...own.map((degradation) => ({ name: null, reason: degradation.reason })),
+  ];
+  return { pr: verdict.pr, status, degraded, answer };
 }
 
 /**
@@ -427,6 +497,15 @@ interface AuditRun {
    * well says it here, so that it is not lost.
    */
   degradations: Degradation[];
+  /**
+   * Where the answer of the audit came from.
+   *
+   * The cache is checked before every call to the model, and the run says
+   * which of the two happened: an answer that was already in the cache
+   * spends nothing, and a run that asked the model spends a credit the app
+   * cannot count.
+   */
+  answer: AuditAnswer;
 }
 
 /** What the audit needs to know. */
@@ -913,7 +992,14 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
       degradations.push({ status: 'skipped', reason: REASON_BUG_HISTORY_UNREADABLE });
     }
   }
-  return { result, degradations };
+  // The answer came from the cache when it was already in it, and from the
+  // model when it was not: the run says which of the two it was, so that a
+  // cache hit and a cache miss do not look the same in the log.
+  return {
+    result,
+    degradations,
+    answer: answer.fromCache ? 'from-cache' : 'from-model',
+  };
 }
 
 /** How many times the diff is packed again when the message does not fit. */
@@ -1003,6 +1089,7 @@ function unknownAudit(reason: string): AuditRun {
       degraded: { status: 'unknown', reason },
     },
     degradations: [],
+    answer: 'none',
   };
 }
 
@@ -1034,6 +1121,7 @@ function skippedAudit(reason: string): AuditRun {
       degraded: { status: 'skipped', reason },
     },
     degradations: [],
+    answer: 'none',
   };
 }
 
@@ -1057,11 +1145,22 @@ function storeUnreadable(): Degradation {
  * @param own the degradations the run carries on its own
  * @returns a run that decided nothing and wrote nothing
  */
-function undecided(pr: PrRef, reason: string, own: Degradation[] = []): CheckRunResult {
+function undecided(pr: PrRef, reason: string, own: Degradation[] = []): CheckRun {
   return {
-    status: null,
-    verdict: { pr, checks: [], heuristics: [] },
-    written: false,
-    degradations: [{ status: 'unknown', reason }, ...own],
+    result: {
+      status: null,
+      verdict: { pr, checks: [], heuristics: [] },
+      written: false,
+      degradations: [{ status: 'unknown', reason }, ...own],
+    },
+    trace: {
+      pr,
+      status: null,
+      degraded: [
+        { name: null, reason },
+        ...own.map((degradation) => ({ name: null, reason: degradation.reason })),
+      ],
+      answer: 'none',
+    },
   };
 }
