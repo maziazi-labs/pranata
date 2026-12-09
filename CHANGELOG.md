@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.1](https://github.com/maziazi-labs/pranata/compare/v1.10.0...v1.10.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **bitbucket:** address a repository by its workspace and its braced UUID ([#113](https://github.com/maziazi-labs/pranata/issues/113)) ([deef17c](https://github.com/maziazi-labs/pranata/commit/deef17cdca30b584e1987af89c87f377e09af535))
+
 ## [1.10.0](https://github.com/maziazi-labs/pranata/compare/v1.9.0...v1.10.0) (2026-12-08)
 
 
