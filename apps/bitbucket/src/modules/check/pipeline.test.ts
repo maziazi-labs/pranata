@@ -504,6 +504,35 @@ describe('the gate of the check', () => {
     expect(writtenState()?.status).toBe('READY_FOR_LEAD');
   });
 
+  it('does not tell whether the pull request is one change when the commits are a part of one', async () => {
+    // The platform could not deliver the whole list of the commits: a title
+    // that was not read may carry the second intent of the pull request. The
+    // heuristic is given no titles at all, so that it says it could not tell
+    // instead of telling from a part of the list.
+    clients.commits = {
+      ok: true,
+      value: {
+        commits: [{ hash: 'abc1234', title: 'fix: write the timezone of the user' }],
+        complete: false,
+      },
+      status: 200,
+    };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const mixed = result.verdict.heuristics.find((h) => h.heuristic === 'mixed-intent');
+    expect(mixed?.outcome).toBe('unknown');
+    expect(mixed?.findings.map((finding) => finding.kind)).toContain('intent-unknown');
+    // The run is neither a pass nor a hold: the deterministic checks answered
+    // and found nothing to fix, and the advisory one could not tell.
+    expect(result.status).toBe('CHECKED_WITH_GAPS');
+    expect(writtenState()?.status).toBe('CHECKED_WITH_GAPS');
+  });
+
   it('clears a pull request whose only finding is advisory', async () => {
     // The model flagged a second intent and named a file the diff changed.
     // The flag is a note for the reviewer: it never holds the pull request,
