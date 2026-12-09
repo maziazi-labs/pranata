@@ -2068,7 +2068,11 @@ describe('kvsStore — the state of the list of the open pull requests', () => {
 
   it('refuses a state written by a person asking', async () => {
     await expect(
-      writeOpenPrIndexState(pressScope({ payload: { panelAction: 'runCheck' } }), true, null),
+      writeOpenPrIndexState(
+        pressScope({ payload: { panelAction: 'runCheck' } }) as never,
+        true,
+        null,
+      ),
     ).rejects.toBeInstanceOf(KvsStoreError);
   });
 });
@@ -2103,6 +2107,17 @@ describe('kvsStore — the cleanup of a pull request', () => {
 
     expect(result.deletedKeys).toContain(openPrKey(REPO, 7));
     expect((await readOpenPrIndex()).entries).toHaveLength(0);
+    expect(fake.store.get(OPEN_PR_MANIFEST_KEY)).toEqual({ keys: [] });
+  });
+
+  it('names the pull request as a survivor when the list of the index could not be written', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    fake.refusedWrites.add(OPEN_PR_MANIFEST_KEY);
+
+    const result = await cleanupPullRequest(eventScope(EVENT), REPO, 7);
+
+    expect(result.deletedKeys).toContain(openPrKey(REPO, 7));
+    expect(result.survivors).toContain(openPrKey(REPO, 7));
   });
 
   it('leaves the keys of another pull request alone', async () => {

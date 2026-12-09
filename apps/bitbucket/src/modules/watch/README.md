@@ -115,10 +115,11 @@ schedule, and a line in a log nobody reads is not a report.
 ### The scope of the sweep
 
 The store hands the sweep a scope of its own, the narrowest one it has: it
-may write **one** key — the reminder of a stale pull request — and nothing
-else. It may not write the state of a pull request, its file list, or a
-cache, and the scope is kept in a registry of its own so that it can never be
-handed to a write an event or a person may make.
+may write **two** keys — the reminder of a stale pull request, and what it
+knows about the list of the open pull requests — and nothing else. It may
+not write the state of a pull request, its file list, or a cache, and the
+scope is kept in a registry of its own so that it can never be handed to a
+write an event or a person may make.
 
 ## The sentences
 
@@ -152,7 +153,7 @@ who did something wrong.
 | leaves out an entry whose moment cannot be read | A moment that cannot be read is not a quiet pull request. |
 | survives a comment that could not be posted | The claim stands, and the gap is reported. |
 | survives a reminder that could not be written | The sweep does not crash. |
-| writes no key other than the reminder | The scope of the sweep is narrow. |
+| writes no key other than the reminder and the state of the list | The scope of the sweep is narrow. |
 | says how long the pull request has been quiet | The comment holds the measured quiet time. |
 
 `src/modules/watch/overlapRadar.test.ts`:

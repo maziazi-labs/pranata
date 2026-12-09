@@ -33,13 +33,16 @@ event that writes the entries, and it is written **first**: a list that names
 a key that is not there yet loses nothing, while an entry that is not in the
 list is a pull request nobody can see. The write is checked — the list is
 read back, and a key that is not there is written again — because two events
-that run in the same instant can each write the list they read.
+that run in the same instant can each write the list they read. The list
+shrinks as well: the cleanup of a pull request drops its key from the list,
+so that the list does not go on naming a pull request that is no longer
+open.
 
 `watch:open-pr-state` says whether the list could be read whole. It is what
 the panel shows when the Watch module could not compare the open pull
 requests, so that the blindness is not a line in a log nobody reads. Only
-the Watch module writes it: the overlap radar on the event of a merge, and
-the hourly sweep on its schedule.
+the hourly sweep writes it: it reads the whole list on its schedule, and it
+says what it could not read. A person asking in the panel does not write it.
 
 `repoUuid` is stored **unwrapped**: Forge storage rejects the `{...}` form, so
 `unwrapUuid` runs once, at the boundary, and every key builder applies it

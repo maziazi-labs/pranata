@@ -328,8 +328,8 @@ stale watchdog — and both of them need the whole list of them. When that
 list could not be read whole, the panel says so next to the standing of the
 pull request: a person who reads "cleared" must not read it as "everything
 was compared". The state comes from the store (`watch:open-pr-state`), which
-is where the Watch module leaves what it knows; the panel reads it and does
-not import the Watch module.
+is where the hourly sweep of the Watch module leaves what it knows; the
+panel reads it and does not import the Watch module.
 
 **A render and a press are different paths.** The platform cannot tell them
 apart — both are the same kind of request to a resolver. What tells them

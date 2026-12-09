@@ -405,7 +405,13 @@ export interface CleanupResult {
   deletedKeys: string[];
   /** The keys that could not be deleted. */
   failedKeys: string[];
-  /** The keys that were still there when the cleanup looked again. */
+  /**
+   * The keys that were still there when the cleanup looked again.
+   *
+   * The key of the pull request in the index is named here as well when the
+   * list of the keys of the index could not be written: the list still names
+   * the pull request, so the pull request has not gone out of the index.
+   */
   survivors: string[];
   /**
    * Whether every key of the pull request could be listed.
@@ -667,8 +673,6 @@ export type KvsStoreErrorCode =
   | 'not-an-event-scope'
   /** The write belongs to the hourly sweep, not to an event or a person. */
   | 'not-a-scheduled-scope'
-  /** The write belongs to the Watch module, not to a person asking. */
-  | 'not-a-watch-scope'
   /** The number is not a pull request number. */
   | 'bad-pull-request-number'
   /** The state that was handed over is not the shape this module stores. */
@@ -1691,7 +1695,7 @@ async function updateOpenPrManifest(add: string | null, remove: string | null): 
       }
       await setValue(OPEN_PR_MANIFEST_KEY, { keys: next });
       const confirmed = await readOpenPrManifest();
-      if (confirmed !== null && holdsEveryKey(confirmed, next)) {
+      if (confirmed !== null && holdsEveryKey(confirmed, next) && holdsNoKey(confirmed, remove)) {
         return;
       }
       lastError = new Error('the list that was written was not the list that was read back');
@@ -1744,10 +1748,25 @@ function holdsEveryKey(held: string[], wanted: string[]): boolean {
 }
 
 /**
+ * Whether a list still holds a key that was to be dropped.
+ *
+ * A list that holds the key that was dropped has not changed, whatever the
+ * write said: a key that was dropped and is still there is a key that goes
+ * on naming a pull request that is no longer open.
+ *
+ * @param held the list that was read back
+ * @param dropped the key that was to be dropped, when one was
+ * @returns whether the key is still there
+ */
+function holdsNoKey(held: string[], dropped: string | null): boolean {
+  return dropped === null || !held.includes(dropped);
+}
+
+/**
  * What the Watch module knows about the list of the open pull requests.
  *
- * The state is written by the two things that read the list — the overlap
- * radar and the stale sweep — and it is read by the panel, which is where a
+ * The state is written by the hourly sweep — the one thing that reads the
+ * whole list on a schedule — and it is read by the panel, which is where a
  * person looks. A list that could not be read whole is a fact about the
  * whole installation, not about one pull request, and it has to be said
  * somewhere a person reads.
@@ -1764,10 +1783,10 @@ export interface OpenPrIndexState {
 /**
  * Write what the Watch module knows about the list of the open pull requests.
  *
- * Only the Watch module's own work writes it: the radar, on the event of a
- * merge, and the sweep, on its schedule. A person asking in the panel does
- * not write it — the panel reads it. The scope that is handed over is
- * refused unless it is one of those two.
+ * Only the hourly sweep writes it: it reads the whole list on its schedule,
+ * and it says what it could not read. A person asking in the panel does not
+ * write it — the panel reads it. The scope that is handed over is refused
+ * unless it is the scope of the sweep.
  *
  * @param scope the scope the write happens under
  * @param complete whether the list could be read whole
@@ -1775,12 +1794,12 @@ export interface OpenPrIndexState {
  * @param now the moment the state was written
  */
 export async function writeOpenPrIndexState(
-  scope: WriteScope | ScheduledScope,
+  scope: ScheduledScope,
   complete: boolean,
   reason: string | null,
   now: number = Date.now(),
 ): Promise<void> {
-  requireWatchScope(scope);
+  requireScheduledScope(scope);
   const at = requireMoment(now);
   await setValue(OPEN_PR_STATE_KEY, {
     at: new Date(at).toISOString(),
@@ -1827,7 +1846,8 @@ export async function readOpenPrIndexState(): Promise<OpenPrIndexState | null> {
  * module did not write, because a pull request that was merged must leave
  * nothing behind that the merge check could still read. The pull request is
  * also dropped from the open index, so the stale-PR watchdog stops watching
- * it.
+ * it, and it is dropped from the list of the keys of the index, so that the
+ * list does not go on naming a pull request that is no longer open.
  *
  * When the install has no query API, only the keys this module writes are
  * looked at, and the result says so: a key another part of the app wrote
@@ -1836,9 +1856,11 @@ export async function readOpenPrIndexState(): Promise<OpenPrIndexState | null> {
  * The keys are deleted first and the index afterwards. A delete that fails
  * does not stop the cleanup: the failure is reported in the result, and the
  * index entry still goes, because a merged pull request must not go on
- * being watched. The keys are looked at once more when the cleanup is done,
- * so a key that survived is named in the result rather than left quietly
- * behind.
+ * being watched. The list of the keys is changed last, and a list that could
+ * not be changed is reported the same way: the pull request is named as a
+ * survivor, because the list still names it. The keys are looked at once more
+ * when the cleanup is done, so a key that survived is named in the result
+ * rather than left quietly behind.
  */
 export async function cleanupPullRequest(
   scope: EventScope,
@@ -1901,6 +1923,19 @@ export async function cleanupPullRequest(
   const survivors = new Set(lastListing.keys);
   for (const key of failed) {
     survivors.add(key);
+  }
+
+  // The index names the pull request in two places: the key of its entry and
+  // the list of the keys of the index. The entry is deleted first, so that a
+  // pull request that was closed stops being watched even when the list
+  // cannot be written; the list is changed afterwards, so that it does not go
+  // on naming a pull request that is no longer open — a list that only grows
+  // is a list nobody can read. A list that could not be changed is reported by
+  // naming the pull request as a survivor: the list still names it.
+  try {
+    await updateOpenPrManifest(null, membership);
+  } catch {
+    survivors.add(membership);
   }
 
   return {
@@ -2852,27 +2887,6 @@ function requireEventScope(scope: unknown): void {
     throw new KvsStoreError(
       'This write belongs to the pull request event, not to a person asking.',
       'not-an-event-scope',
-    );
-  }
-}
-
-/**
- * Refuse a write that does not come from the Watch module's own work.
- *
- * The state of the list of the open pull requests is written by the two
- * things that read the list: the overlap radar, on the event of a merge, and
- * the sweep, on its schedule. A person asking in the panel does not write it.
- */
-function requireWatchScope(scope: unknown): void {
-  const kind = (scope as { kind?: unknown } | null)?.kind;
-  const issued =
-    typeof scope === 'object' &&
-    scope !== null &&
-    (issuedScopes.has(scope) || issuedScheduledScopes.has(scope));
-  if (!issued || (kind !== 'event' && kind !== 'scheduled')) {
-    throw new KvsStoreError(
-      'This write belongs to the Watch module, not to a person asking.',
-      'not-a-watch-scope',
     );
   }
 }
