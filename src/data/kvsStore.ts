@@ -53,6 +53,30 @@ export const PR_KEY_PREFIX = 'pr:';
 /** The prefix every key of the open-pull-request index shares. */
 export const OPEN_PR_KEY_PREFIX = 'openpr:';
 
+/**
+ * The key that holds the list of the keys of the open-pull-request index.
+ *
+ * The index is one key per open pull request, and the list of those keys is
+ * the only way to read the whole index on an install where the query API is
+ * missing: the platform cannot list the keys of a prefix there, and an index
+ * that cannot be listed is an index nobody can read.
+ *
+ * The list is written by the same event that writes the entries, so the two
+ * are about the same pull requests. The key is **not** under the prefix of
+ * the index: a key that is not an entry must never be read as one.
+ */
+export const OPEN_PR_MANIFEST_KEY = 'watch:open-pr-manifest';
+
+/**
+ * The key that holds what the Watch module knows about the list of the open
+ * pull requests.
+ *
+ * The state says whether the list could be read whole. It is what a person
+ * reads: the panel shows it when the Watch module could not see the whole
+ * list, so that the blindness is not a line in a log nobody reads.
+ */
+export const OPEN_PR_STATE_KEY = 'watch:open-pr-state';
+
 /** How long a cached model verdict may be reused: seven days. */
 export const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -109,6 +133,18 @@ export const MAX_CLEANUP_ATTEMPTS = 3;
 
 /** How many keys one listing pass reads at a time. */
 const LIST_PAGE_SIZE = 200;
+
+/**
+ * How often the list of the keys of the index is written again when the write
+ * cannot be seen.
+ *
+ * Two events that run in the same instant can each write the list they read,
+ * and the one that writes last can lose the other's pull request. The list
+ * is read back after the write, and a list that does not hold what was
+ * written is written again: the number is how often that is tried before the
+ * write is given up on and reported.
+ */
+const MANIFEST_ATTEMPTS = 3;
 
 /** One millisecond in a day, for turning a lifetime into a TTL option. */
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -432,8 +468,10 @@ export interface PressScope {
  *
  * The sweep is neither an event nor a person asking: the platform calls it
  * on a schedule, and nobody is there when it runs. It is the **narrowest**
- * capability this module hands out — it may write one key, the reminder of a
- * stale pull request, and nothing else: no state, no file list, no cache.
+ * capability this module hands out — it may write two keys: the reminder of
+ * a stale pull request, and what it knows about the list of the open pull
+ * requests. Nothing else: no state of a pull request, no file list, no
+ * cache.
  *
  * The scope is kept in its own registry, so a scope the sweep holds can
  * never be handed to a write that an event or a person may make.
@@ -603,8 +641,9 @@ function leadPressMarkerOf(request: unknown): string | null {
  *
  * The sweep is called by the platform on a schedule, so there is nothing in
  * a request that could prove where the write comes from. What keeps the
- * scope narrow is not the payload but **what it may write**: only
- * {@link writeStaleReminder} takes this scope, and it writes one key.
+ * scope narrow is not the payload but **what it may write**: the reminder of
+ * a stale pull request, and what the sweep knows about the list of the open
+ * pull requests.
  *
  * @returns the scope of the sweep
  */
@@ -628,6 +667,8 @@ export type KvsStoreErrorCode =
   | 'not-an-event-scope'
   /** The write belongs to the hourly sweep, not to an event or a person. */
   | 'not-a-scheduled-scope'
+  /** The write belongs to the Watch module, not to a person asking. */
+  | 'not-a-watch-scope'
   /** The number is not a pull request number. */
   | 'bad-pull-request-number'
   /** The state that was handed over is not the shape this module stores. */
@@ -1485,7 +1526,7 @@ export async function writeGuideCache<T>(
  * was being read.
  */
 export async function readOpenPrIndex(): Promise<OpenPrIndex> {
-  const listing = await listKeys(OPEN_PR_KEY_PREFIX, null);
+  const listing = await listOpenPrKeys();
   if (!listing.complete) {
     return { entries: [], complete: false };
   }
@@ -1540,8 +1581,14 @@ export async function upsertOpenPr(
   const id = normalizePrId(prId);
   const at = requireMoment(now);
   const bare = unwrapUuid(repoUuid);
+  const key = openPrKey(repoUuid, id);
+  // The list of the keys is written **first**: a list that names a key that
+  // is not there yet loses nothing — the read skips a key that is gone —
+  // while an entry that is not in the list is a pull request nobody can
+  // see on an install where the platform cannot list the keys.
+  await updateOpenPrManifest(key, null);
   return setWithTtl(
-    openPrKey(repoUuid, id),
+    key,
     {
       repoUuid: bare,
       prId: id,
@@ -1558,7 +1605,219 @@ export async function removeOpenPr(
   prId: number | string,
 ): Promise<void> {
   requireEventScope(scope);
-  await kvs.delete(openPrKey(repoUuid, normalizePrId(prId)));
+  const key = openPrKey(repoUuid, normalizePrId(prId));
+  await updateOpenPrManifest(null, key);
+  await kvs.delete(key);
+}
+
+/**
+ * The keys of the index of the open pull requests.
+ *
+ * The query API is asked first: where it works, it is the whole truth, and
+ * the list this module keeps is only the fallback for the installs where it
+ * does not.
+ *
+ * The fallback is the list of the keys the module wrote itself. It is the
+ * whole truth of the index there, because the module is the only writer of
+ * the keys under the prefix of the index — but only once the list has been
+ * written: an install where the list is missing has no list to read, and an
+ * index that cannot be read is reported as such rather than as empty.
+ */
+async function listOpenPrKeys(): Promise<{ keys: string[]; complete: boolean }> {
+  try {
+    return { keys: await queryKeys(OPEN_PR_KEY_PREFIX), complete: true };
+  } catch {
+    const manifest = await readOpenPrManifest();
+    if (manifest === null) {
+      return { keys: [], complete: false };
+    }
+    return { keys: manifest, complete: true };
+  }
+}
+
+/**
+ * The list of the keys of the index, as it is kept in the store.
+ *
+ * `null` when the list is not there or is not the shape this module writes:
+ * a list that cannot be read is a list that cannot be used, and an index
+ * that cannot be listed is reported as unreadable rather than as empty.
+ */
+async function readOpenPrManifest(): Promise<string[] | null> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(OPEN_PR_MANIFEST_KEY);
+  } catch {
+    return null;
+  }
+  if (stored === undefined || stored === null) {
+    return null;
+  }
+  if (typeof stored !== 'object' || stored === null) {
+    return null;
+  }
+  const keys = (stored as { keys?: unknown }).keys;
+  if (!Array.isArray(keys)) {
+    return null;
+  }
+  if (!keys.every((key) => typeof key === 'string')) {
+    return null;
+  }
+  return keys as string[];
+}
+
+/**
+ * Change the list of the keys of the index.
+ *
+ * The list is read, changed and written back, and the write is **checked**:
+ * the list is read once more, and a change that is not there is written
+ * again. Two events that run in the same instant can each write the list
+ * they read, and one of them can lose the other's pull request; the check is
+ * what catches that and repairs it.
+ *
+ * A change that is already there is not written: the list is written when it
+ * changes and never otherwise.
+ *
+ * @param add the key to add, when one is added
+ * @param remove the key to drop, when one is dropped
+ */
+async function updateOpenPrManifest(add: string | null, remove: string | null): Promise<void> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < MANIFEST_ATTEMPTS; attempt += 1) {
+    try {
+      const current = await readOpenPrManifest();
+      const next = nextManifestKeys(current ?? [], add, remove);
+      if (sameManifestKeys(current ?? [], next)) {
+        return;
+      }
+      await setValue(OPEN_PR_MANIFEST_KEY, { keys: next });
+      const confirmed = await readOpenPrManifest();
+      if (confirmed !== null && holdsEveryKey(confirmed, next)) {
+        return;
+      }
+      lastError = new Error('the list that was written was not the list that was read back');
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new KvsStoreError(
+    `the list of the open pull requests could not be written (${messageOf(lastError)})`,
+    'store-refused',
+  );
+}
+
+/**
+ * The list with one key added and one key dropped.
+ *
+ * @param current the list as it is now
+ * @param add the key to add, when one is added
+ * @param remove the key to drop, when one is dropped
+ * @returns the list as it should be
+ */
+function nextManifestKeys(current: string[], add: string | null, remove: string | null): string[] {
+  const keys = remove === null ? [...current] : current.filter((key) => key !== remove);
+  if (add !== null && !keys.includes(add)) {
+    keys.push(add);
+  }
+  return keys;
+}
+
+/**
+ * Whether two lists hold the same keys.
+ *
+ * @param left one list
+ * @param right the other list
+ * @returns whether the two hold the same keys
+ */
+function sameManifestKeys(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((key) => right.includes(key));
+}
+
+/**
+ * Whether a list holds every key of another list.
+ *
+ * @param held the list that was read back
+ * @param wanted the keys the list should hold
+ * @returns whether every wanted key is there
+ */
+function holdsEveryKey(held: string[], wanted: string[]): boolean {
+  return wanted.every((key) => held.includes(key));
+}
+
+/**
+ * What the Watch module knows about the list of the open pull requests.
+ *
+ * The state is written by the two things that read the list — the overlap
+ * radar and the stale sweep — and it is read by the panel, which is where a
+ * person looks. A list that could not be read whole is a fact about the
+ * whole installation, not about one pull request, and it has to be said
+ * somewhere a person reads.
+ */
+export interface OpenPrIndexState {
+  /** When the state was written. */
+  at: string;
+  /** Whether the list could be read whole. */
+  complete: boolean;
+  /** Why the list could not be read whole, when it could not. */
+  reason: string | null;
+}
+
+/**
+ * Write what the Watch module knows about the list of the open pull requests.
+ *
+ * Only the Watch module's own work writes it: the radar, on the event of a
+ * merge, and the sweep, on its schedule. A person asking in the panel does
+ * not write it — the panel reads it. The scope that is handed over is
+ * refused unless it is one of those two.
+ *
+ * @param scope the scope the write happens under
+ * @param complete whether the list could be read whole
+ * @param reason why the list could not be read whole, when it could not
+ * @param now the moment the state was written
+ */
+export async function writeOpenPrIndexState(
+  scope: WriteScope | ScheduledScope,
+  complete: boolean,
+  reason: string | null,
+  now: number = Date.now(),
+): Promise<void> {
+  requireWatchScope(scope);
+  const at = requireMoment(now);
+  await setValue(OPEN_PR_STATE_KEY, {
+    at: new Date(at).toISOString(),
+    complete,
+    reason,
+  });
+}
+
+/**
+ * Read what the Watch module knows about the list of the open pull requests.
+ *
+ * `null` when the state is not there or could not be read: a state that
+ * cannot be read is no state, and the panel then says nothing about the
+ * Watch module rather than something it does not know.
+ *
+ * @returns the state, or `null` when there is none to read
+ */
+export async function readOpenPrIndexState(): Promise<OpenPrIndexState | null> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(OPEN_PR_STATE_KEY);
+  } catch {
+    return null;
+  }
+  if (typeof stored !== 'object' || stored === null) {
+    return null;
+  }
+  const candidate = stored as { at?: unknown; complete?: unknown; reason?: unknown };
+  if (typeof candidate.at !== 'string' || typeof candidate.complete !== 'boolean') {
+    return null;
+  }
+  const reason = candidate.reason;
+  return {
+    at: candidate.at,
+    complete: candidate.complete,
+    reason: typeof reason === 'string' ? reason : null,
+  };
 }
 
 /**
@@ -2424,23 +2683,7 @@ async function listKeys(
   fallback: readonly string[] | null,
 ): Promise<{ keys: string[]; complete: boolean }> {
   try {
-    const keys: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const builder = kvs
-        .query()
-        .where('key', WhereConditions.beginsWith(prefix))
-        .limit(LIST_PAGE_SIZE);
-      if (cursor !== undefined) {
-        builder.cursor(cursor);
-      }
-      const page = await builder.getMany<unknown>();
-      for (const item of page.results) {
-        keys.push(item.key);
-      }
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
-    return { keys, complete: true };
+    return { keys: await queryKeys(prefix), complete: true };
   } catch {
     if (fallback === null) {
       return { keys: [], complete: false };
@@ -2454,6 +2697,35 @@ async function listKeys(
       complete: false,
     };
   }
+}
+
+/**
+ * The keys that begin with a prefix, as the platform lists them.
+ *
+ * The query API is not available on every install, so this throws there: the
+ * caller decides what to do when the platform cannot list the keys.
+ *
+ * @param prefix the prefix the keys begin with
+ * @returns the keys
+ */
+async function queryKeys(prefix: string): Promise<string[]> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const builder = kvs
+      .query()
+      .where('key', WhereConditions.beginsWith(prefix))
+      .limit(LIST_PAGE_SIZE);
+    if (cursor !== undefined) {
+      builder.cursor(cursor);
+    }
+    const page = await builder.getMany<unknown>();
+    for (const item of page.results) {
+      keys.push(item.key);
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return keys;
 }
 
 /**
@@ -2580,6 +2852,27 @@ function requireEventScope(scope: unknown): void {
     throw new KvsStoreError(
       'This write belongs to the pull request event, not to a person asking.',
       'not-an-event-scope',
+    );
+  }
+}
+
+/**
+ * Refuse a write that does not come from the Watch module's own work.
+ *
+ * The state of the list of the open pull requests is written by the two
+ * things that read the list: the overlap radar, on the event of a merge, and
+ * the sweep, on its schedule. A person asking in the panel does not write it.
+ */
+function requireWatchScope(scope: unknown): void {
+  const kind = (scope as { kind?: unknown } | null)?.kind;
+  const issued =
+    typeof scope === 'object' &&
+    scope !== null &&
+    (issuedScopes.has(scope) || issuedScheduledScopes.has(scope));
+  if (!issued || (kind !== 'event' && kind !== 'scheduled')) {
+    throw new KvsStoreError(
+      'This write belongs to the Watch module, not to a person asking.',
+      'not-a-watch-scope',
     );
   }
 }

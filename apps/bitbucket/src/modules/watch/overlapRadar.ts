@@ -34,6 +34,7 @@ import { runTool } from '../../../../../src/llm/client';
 import type { BuiltPrompt } from '../../../../../src/llm/prompts';
 import { OVERLAP_SUMMARY_TOOL } from '../../../../../src/llm/schemas';
 import type { ParseResult } from '../../../../../src/llm/schemas';
+import type { WatchState } from '../../../../../src/core/types';
 import { findOverlaps } from './overlap';
 import type { MergedPullRequest, OverlapCollision } from './overlap';
 
@@ -58,13 +59,15 @@ export interface OverlapRadarResult {
   /** The open pull requests that overlap with the one that landed. */
   collisions: OverlapCollision[];
   /**
-   * Whether every open pull request could be looked at.
+   * Whether the radar could compare every open pull request.
    *
-   * `false` means the radar may have missed a collision — the index of the
-   * open pull requests could not be read whole, or the file list of one of
-   * them is not there.
+   * `not-compared` means the radar may have missed a collision — the index
+   * of the open pull requests could not be read whole, or the file list of
+   * one of them is not there. The state is named, and not left to a flag: a
+   * caller that reads an empty list of collisions has to be able to tell
+   * "nothing overlapped" from "nothing could be compared".
    */
-  complete: boolean;
+  state: WatchState;
   /**
    * What could not be done, in one sentence per gap.
    *
@@ -347,7 +350,7 @@ export async function runOverlapRadar(
   } catch (error) {
     return {
       collisions: [],
-      complete: false,
+      state: 'not-compared',
       reason: `the open pull requests could not be looked at (${messageOf(error)})`,
       transitioned: 0,
       notified: 0,
@@ -365,7 +368,7 @@ export async function runOverlapRadar(
     // is spent.
     return {
       collisions: found.collisions,
-      complete: found.complete,
+      state: found.state,
       reason: gaps.length === 0 ? null : gaps.join('; '),
       transitioned: 0,
       notified: 0,
@@ -431,7 +434,7 @@ export async function runOverlapRadar(
 
   return {
     collisions: found.collisions,
-    complete: found.complete,
+    state: found.state,
     reason: gaps.length === 0 ? null : gaps.join('; '),
     transitioned,
     notified,

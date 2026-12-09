@@ -24,6 +24,19 @@ export const PULL_REQUEST_STATUSES = [
 export type PullRequestStatus = (typeof PULL_REQUEST_STATUSES)[number];
 
 /**
+ * What the Watch module could do with the list of the open pull requests.
+ *
+ * `compared` — every open pull request was looked at, and the answer is the
+ * whole truth.
+ *
+ * `not-compared` — the list could not be looked at whole, so the answer may
+ * be missing a collision. A radar that could not compare is not a radar that
+ * found nothing: the two are told apart, so that an empty answer is never
+ * read as "there is no overlap".
+ */
+export type WatchState = 'compared' | 'not-compared';
+
+/**
  * The decisions the app records.
  *
  * One row of `delivery_event` per decision. The list is written down once

@@ -244,7 +244,7 @@ async function warnAboutOverlaps(
     // the failure is said out loud and the handler goes on.
     return;
   }
-  if (!result.complete) {
+  if (result.state !== 'compared') {
     console.warn(`pranata: the overlap of ${prKey} was not checked whole: ${result.reason}`);
   }
   if (result.reason !== null) {

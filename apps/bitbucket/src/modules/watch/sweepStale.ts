@@ -34,10 +34,12 @@
  */
 
 import { postPullRequestComment } from '../../api/bitbucket';
+import type { WatchState } from '../../../../../src/core/types';
 import {
   readOpenPrIndex,
   readStaleReminder,
   scheduledScope,
+  writeOpenPrIndexState,
   writeStaleReminder,
 } from '../../../../../src/data/kvsStore';
 import type { StaleReminderRead } from '../../../../../src/data/kvsStore';
@@ -96,13 +98,17 @@ export interface StaleCandidate {
 /** What one sweep of the watchdog found, and what it could not tell. */
 export interface SweepResult {
   /**
-   * Whether the list of the open pull requests could be read whole.
+   * Whether the sweep could compare every open pull request.
    *
-   * `false` means the sweep may have missed a pull request: the index could
-   * not be listed, or one of its entries is not the shape this app writes.
-   * The sweep still looks at the entries it did read.
+   * `not-compared` means the sweep may have missed a pull request: the index
+   * could not be listed, or one of its entries is not the shape this app
+   * writes. The sweep still looks at the entries it did read.
+   *
+   * The state is named, and not left to a flag: the state is what a person
+   * reads, and "the sweep could not compare" and "the sweep found nothing
+   * to say" are not the same thing.
    */
-  complete: boolean;
+  state: WatchState;
   /**
    * Why the sweep could not say everything, when it could not.
    *
@@ -187,6 +193,18 @@ interface ReminderPost {
 }
 
 /**
+ * The message of what was thrown.
+ *
+ * @param error what the platform threw
+ * @returns the message, or a short line when there is none
+ */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return 'the failure was not a message';
+}
+
+/**
  * The key a candidate is filed under.
  *
  * @param candidate the candidate
@@ -218,6 +236,21 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
     reasons.push(REASON_INDEX_INCOMPLETE);
   }
 
+  // What the sweep knows about the list is written down, because it is what
+  // a person reads: the panel shows it when the Watch module could not see
+  // the whole list, so the blindness is not a line in a log nobody reads.
+  const scope = scheduledScope();
+  try {
+    await writeOpenPrIndexState(
+      scope,
+      index.complete,
+      index.complete ? null : REASON_INDEX_INCOMPLETE,
+      now,
+    );
+  } catch (error) {
+    reasons.push(`the state of the list of the open pull requests could not be written (${messageOf(error)})`);
+  }
+
   const candidates: StaleCandidate[] = [];
   for (const entry of index.entries) {
     const updatedAt = Date.parse(entry.updatedAt);
@@ -246,7 +279,6 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
     })),
   );
 
-  const scope = scheduledScope();
   const claims = await Promise.all(
     reads
       .filter((read) => read.reminder.kind === 'missing')
@@ -333,7 +365,7 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
   }
 
   return {
-    complete: index.complete,
+    state: index.complete ? 'compared' : 'not-compared',
     reason: reasons.length === 0 ? null : reasons.join('; '),
     scanned: index.entries.length,
     reminded,

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { OPEN_PR_STATE_KEY } from '../../../../../src/data/kvsStore';
 import { sweepStale, staleReminderBody, STALE_AFTER_MS } from './sweepStale';
 
 /**
@@ -223,7 +224,7 @@ describe('the stale-pull-request watchdog', () => {
     expect(result.candidates).toEqual([]);
     expect(result.reminded).toBe(0);
     expect(result.scanned).toBe(1);
-    expect(result.complete).toBe(true);
+    expect(result.state).toBe('compared');
     expect(result.reason).toBeNull();
     expect(bitbucket.calls).toHaveLength(0);
   });
@@ -324,7 +325,7 @@ describe('the stale-pull-request watchdog', () => {
 
     const result = await sweepStale(NOW);
 
-    expect(result.complete).toBe(false);
+    expect(result.state).toBe('not-compared');
     expect(result.reason).toContain('the list of the open pull requests could not be read whole');
     expect(result.candidates.map((candidate) => candidate.prId)).toEqual([7]);
     expect(result.reminded).toBe(1);
@@ -370,15 +371,35 @@ describe('the stale-pull-request watchdog', () => {
     expect(bitbucket.calls).toHaveLength(0);
   });
 
-  it('writes no key other than the reminder', async () => {
+  it('writes what it knows about the list of the open pull requests', async () => {
+    openPullRequest(7, 60_000);
+
+    await sweepStale(NOW);
+
+    expect(fake.store.get(OPEN_PR_STATE_KEY)).toMatchObject({ complete: true, reason: null });
+  });
+
+  it('writes that the list could not be read whole when it could not', async () => {
+    brokenEntry(8, { prId: 8 });
+
+    await sweepStale(NOW);
+
+    expect(fake.store.get(OPEN_PR_STATE_KEY)).toMatchObject({
+      complete: false,
+      reason: 'the list of the open pull requests could not be read whole',
+    });
+  });
+
+  it('writes no key other than the reminder and the state of the list', async () => {
     openPullRequest(7, STALE_AFTER_MS);
     openPullRequest(9, 60_000);
 
     const result = await sweepStale(NOW);
 
     expect(result.reminded).toBe(1);
-    expect(fake.counters.writes).toBe(1);
+    expect(fake.counters.writes).toBe(2);
     expect([...fake.store.keys()].filter((key) => !key.startsWith('openpr:'))).toEqual([
+      OPEN_PR_STATE_KEY,
       reminderKey(7),
     ]);
   });

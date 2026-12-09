@@ -18,10 +18,11 @@ import { decidePanel } from '../../../../../src/core/checkPanel';
 import type { PanelAnswer, PanelDecision, PanelStateRead, PanelView } from '../../../../../src/core/checkPanel';
 import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../../src/core/panelContext';
 import type { PanelTarget } from '../../../../../src/core/panelContext';
-import { pressScope, readPrState } from '../../../../../src/data/kvsStore';
+import { pressScope, readOpenPrIndexState, readPrState } from '../../../../../src/data/kvsStore';
 import type { PressScope } from '../../../../../src/data/kvsStore';
 import { runCheck } from './pipeline';
 import type { CheckRunResult } from './pipeline';
+import type { Degradation } from '../../../../../src/core/types';
 import {
   PANEL_BADGE_BEHIND_MAIN,
   PANEL_BADGE_CHECKED_WITH_GAPS,
@@ -40,6 +41,7 @@ import {
   REASON_PANEL_GAPS,
   REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
+  REASON_PANEL_WATCH_BLIND,
   checkedAtSentence,
   panelHoldingHeadline,
 } from './reasons';
@@ -84,7 +86,28 @@ export function panelTargetOf(payload: unknown, context: unknown): PanelTarget |
  */
 export async function readPanelAnswer(target: PanelTarget): Promise<PanelAnswer> {
   const read = await readStateWithDeadline(target.repoUuid, target.prId);
-  return { view: toPanelView(read), degradations: [] };
+  const watch = await readWatchDegradation();
+  return { view: toPanelView(read), degradations: watch === null ? [] : [watch] };
+}
+
+/**
+ * What the panel says about the Watch module, when the Watch module could
+ * not compare the open pull requests.
+ *
+ * The state is in the store, and the store is where the Watch module leaves
+ * what it knows: the panel reads it, and it says so next to the standing of
+ * the pull request. A state that cannot be read is no state — the panel then
+ * says nothing about the Watch module rather than something it does not
+ * know.
+ *
+ * @returns the degradation, or `null` when there is nothing to say
+ */
+async function readWatchDegradation(): Promise<Degradation | null> {
+  const state = await readOpenPrIndexState();
+  if (state === null || state.complete) {
+    return null;
+  }
+  return { status: 'unknown', reason: REASON_PANEL_WATCH_BLIND };
 }
 
 /**
@@ -175,7 +198,11 @@ export async function runCheckNow(
   // The state is read again, because the run may have written it: the panel
   // shows what the store holds now, not what it held before.
   const read = await readStateWithDeadline(target.repoUuid, target.prId);
-  return { view: toPanelView(read), degradations: result.degradations };
+  const watch = await readWatchDegradation();
+  return {
+    view: toPanelView(read),
+    degradations: watch === null ? result.degradations : [...result.degradations, watch],
+  };
 }
 
 /**

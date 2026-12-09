@@ -21,6 +21,8 @@ import {
   MAX_STATE_FAILURES,
   MIN_CLAIM_HOLD_MS,
   normalizePrId,
+  OPEN_PR_MANIFEST_KEY,
+  OPEN_PR_STATE_KEY,
   OPEN_PR_TTL_DAYS,
   openPrKey,
   prClaimKey,
@@ -35,6 +37,7 @@ import {
   readGuideCache,
   readLastLlmRun,
   readOpenPrIndex,
+  readOpenPrIndexState,
   readPrFiles,
   readPrState,
   readStaleReminder,
@@ -46,6 +49,7 @@ import {
   writeAuditCache,
   writeCutOffMarker,
   writeGuideCache,
+  writeOpenPrIndexState,
   writeStaleReminder,
   type ActionScope,
   type CacheParser,
@@ -1962,6 +1966,110 @@ describe('kvsStore — the open pull-request index', () => {
     const index = await readOpenPrIndex();
 
     expect(index.complete).toBe(false);
+  });
+});
+
+describe('kvsStore — the list of the keys of the index', () => {
+  it('reads the index when the platform cannot list the keys', async () => {
+    fake.switches.failQuery = true;
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(true);
+    expect(index.entries).toHaveLength(1);
+    expect(index.entries[0]).toMatchObject({ repoUuid: BARE_REPO, prId: 7 });
+  });
+
+  it('keeps the list of the keys of the index', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+
+    expect(fake.store.get(OPEN_PR_MANIFEST_KEY)).toEqual({ keys: [openPrKey(REPO, 7)] });
+  });
+
+  it('drops the key of a pull request that is no longer open', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    await removeOpenPr(eventScope(EVENT), REPO, 7);
+
+    expect(fake.store.get(OPEN_PR_MANIFEST_KEY)).toEqual({ keys: [] });
+  });
+
+  it('says the index is not complete when the list is not there', async () => {
+    fake.switches.failQuery = true;
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(false);
+    expect(index.entries).toEqual([]);
+  });
+
+  it('says the index is not complete when the list cannot be read', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    fake.switches.failQuery = true;
+    fake.unreadableKeys.add(OPEN_PR_MANIFEST_KEY);
+
+    const index = await readOpenPrIndex();
+
+    expect(index.complete).toBe(false);
+    expect(index.entries).toEqual([]);
+  });
+
+  it('writes the list again when another event took the key of this one', async () => {
+    // Two events in the same instant: the second one writes the list it
+    // read, and the key of the first one is not in it. The list is read back
+    // after the write, and a key that is not there is written again.
+    let taken = false;
+    fake.switches.onSet = (key) => {
+      if (key === OPEN_PR_MANIFEST_KEY && !taken) {
+        taken = true;
+        fake.store.set(OPEN_PR_MANIFEST_KEY, { keys: ['openpr:another:1'] });
+      }
+    };
+
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+
+    expect(fake.store.get(OPEN_PR_MANIFEST_KEY)).toEqual({
+      keys: ['openpr:another:1', openPrKey(REPO, 7)],
+    });
+  });
+
+  it('refuses to write the list when the store refuses the write', async () => {
+    fake.refusedWrites.add(OPEN_PR_MANIFEST_KEY);
+
+    await expect(upsertOpenPr(eventScope(EVENT), REPO, 7)).rejects.toBeInstanceOf(KvsStoreError);
+  });
+});
+
+describe('kvsStore — the state of the list of the open pull requests', () => {
+  it('writes what the Watch module knows about the list', async () => {
+    await writeOpenPrIndexState(
+      scheduledScope(),
+      false,
+      'the list of the open pull requests could not be read whole',
+      1_700_000_000_000,
+    );
+
+    expect(await readOpenPrIndexState()).toEqual({
+      at: new Date(1_700_000_000_000).toISOString(),
+      complete: false,
+      reason: 'the list of the open pull requests could not be read whole',
+    });
+  });
+
+  it('says nothing when there is no state', async () => {
+    expect(await readOpenPrIndexState()).toBeNull();
+  });
+
+  it('says nothing when the state cannot be read', async () => {
+    fake.unreadableKeys.add(OPEN_PR_STATE_KEY);
+
+    expect(await readOpenPrIndexState()).toBeNull();
+  });
+
+  it('refuses a state written by a person asking', async () => {
+    await expect(
+      writeOpenPrIndexState(pressScope({ payload: { panelAction: 'runCheck' } }), true, null),
+    ).rejects.toBeInstanceOf(KvsStoreError);
   });
 });
 
