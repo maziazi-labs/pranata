@@ -38,6 +38,8 @@ export interface PullRequestEvent {
   repository?: { uuid?: string; slug?: string };
   /** The workspace the repository is in. */
   workspace?: { uuid?: string };
+  /** The site this event happened on. */
+  context?: { cloudId?: string };
   /** The pull request itself. */
   pullrequest?: { id?: number };
 }
