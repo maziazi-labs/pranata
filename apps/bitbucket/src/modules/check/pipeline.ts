@@ -279,9 +279,16 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   const heuristics: HeuristicResult[] = [
     toHeuristicResult(
       evaluateMixedIntent({
-        commitTitles: commits.ok
-          ? commits.value.commits.map((commit) => commit.title)
-          : undefined,
+        // The commits are a part of the list when the platform could not
+        // deliver the whole list: a title that was not read may carry the
+        // second intent of the pull request. The heuristic is given no titles
+        // at all in that case, so that it says it could not tell instead of
+        // telling from a part of the list — the same rule the two
+        // neighbouring listings follow.
+        commitTitles:
+          commits.ok && commits.value.complete
+            ? commits.value.commits.map((commit) => commit.title)
+            : undefined,
         changedFiles: changedFiles.map((file) => file.path),
       }),
     ),
