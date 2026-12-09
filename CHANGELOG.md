@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.3](https://github.com/maziazi-labs/pranata/compare/v1.10.2...v1.10.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **check:** do not tell one change from a part of the list of the commits ([#120](https://github.com/maziazi-labs/pranata/issues/120)) ([03a76ac](https://github.com/maziazi-labs/pranata/commit/03a76ac29fb895e915948d6d4746a0cbf5758866))
+
 ## [1.10.2](https://github.com/maziazi-labs/pranata/compare/v1.10.1...v1.10.2) (2026-12-09)
 
 
