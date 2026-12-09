@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.1](https://github.com/maziazi-labs/pranata/compare/v1.11.0...v1.11.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **watch:** read the index of the open pull requests without the query API ([#124](https://github.com/maziazi-labs/pranata/issues/124)) ([bb15ed7](https://github.com/maziazi-labs/pranata/commit/bb15ed7623fd20007129d070fbb6c5b5493c7a73))
+
 ## [1.11.0](https://github.com/maziazi-labs/pranata/compare/v1.10.3...v1.11.0) (2026-12-09)
 
 
