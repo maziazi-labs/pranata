@@ -1589,7 +1589,10 @@ export async function upsertOpenPr(
   // The list of the keys is written **first**: a list that names a key that
   // is not there yet loses nothing — the read skips a key that is gone —
   // while an entry that is not in the list is a pull request nobody can
-  // see on an install where the platform cannot list the keys.
+  // see on an install where the platform cannot list the keys. The two go
+  // together for the same reason: a list that cannot be read is a list that
+  // cannot be written, and the entry is not written either, because an
+  // entry that is not in the list is an entry nobody can see.
   await updateOpenPrManifest(key, null);
   return setWithTtl(
     key,
@@ -1632,41 +1635,52 @@ async function listOpenPrKeys(): Promise<{ keys: string[]; complete: boolean }> 
     return { keys: await queryKeys(OPEN_PR_KEY_PREFIX), complete: true };
   } catch {
     const manifest = await readOpenPrManifest();
-    if (manifest === null) {
+    if (manifest.status !== 'read') {
       return { keys: [], complete: false };
     }
-    return { keys: manifest, complete: true };
+    return { keys: manifest.keys, complete: true };
   }
 }
 
 /**
- * The list of the keys of the index, as it is kept in the store.
+ * The list of the keys of the index, as it was read.
  *
- * `null` when the list is not there or is not the shape this module writes:
- * a list that cannot be read is a list that cannot be used, and an index
- * that cannot be listed is reported as unreadable rather than as empty.
+ * A list that is **not there** and a list that **cannot be read** are told
+ * apart: the first is a list to create, the second is a list that cannot be
+ * written — and a list that cannot be written is left as it is, because
+ * building a new list on an unreadable one drops every key it holds.
+ *
+ * A list that is there but is not the shape this module writes is a list
+ * that cannot be used, and a list that cannot be used is a list that cannot
+ * be written.
  */
-async function readOpenPrManifest(): Promise<string[] | null> {
+type OpenPrManifestRead =
+  | { status: 'read'; keys: string[] }
+  | { status: 'missing' }
+  | { status: 'unreadable' };
+
+/** The list of the keys of the index, as it was read. */
+async function readOpenPrManifest(): Promise<OpenPrManifestRead> {
   let stored: unknown;
   try {
     stored = await kvs.get<unknown>(OPEN_PR_MANIFEST_KEY);
   } catch {
-    return null;
+    return { status: 'unreadable' };
   }
   if (stored === undefined || stored === null) {
-    return null;
+    return { status: 'missing' };
   }
   if (typeof stored !== 'object' || stored === null) {
-    return null;
+    return { status: 'unreadable' };
   }
   const keys = (stored as { keys?: unknown }).keys;
   if (!Array.isArray(keys)) {
-    return null;
+    return { status: 'unreadable' };
   }
   if (!keys.every((key) => typeof key === 'string')) {
-    return null;
+    return { status: 'unreadable' };
   }
-  return keys as string[];
+  return { status: 'read', keys: keys as string[] };
 }
 
 /**
@@ -1681,6 +1695,13 @@ async function readOpenPrManifest(): Promise<string[] | null> {
  * A change that is already there is not written: the list is written when it
  * changes and never otherwise.
  *
+ * A list that **cannot be read** is not changed: the write is refused and
+ * reported, and the list is left as it is. Building a new list on a list
+ * that could not be read would drop every key it holds — every other open
+ * pull request would leave the index — and the check of the write would not
+ * see it, because the list it reads back is the one it has just written.
+ * A list that is **not there** is a list to create.
+ *
  * @param add the key to add, when one is added
  * @param remove the key to drop, when one is dropped
  */
@@ -1689,13 +1710,26 @@ async function updateOpenPrManifest(add: string | null, remove: string | null): 
   for (let attempt = 0; attempt < MANIFEST_ATTEMPTS; attempt += 1) {
     try {
       const current = await readOpenPrManifest();
-      const next = nextManifestKeys(current ?? [], add, remove);
-      if (sameManifestKeys(current ?? [], next)) {
+      if (current.status === 'unreadable') {
+        // A list that cannot be read is a list that cannot be written: the
+        // write is refused, and the list is left as it is. The read is
+        // tried again — a store that cannot be reached for a moment may be
+        // reached for the next one — but it is never written blind.
+        lastError = new Error('the list of the open pull requests could not be read');
+        continue;
+      }
+      const keys = current.status === 'missing' ? [] : current.keys;
+      const next = nextManifestKeys(keys, add, remove);
+      if (sameManifestKeys(keys, next)) {
         return;
       }
       await setValue(OPEN_PR_MANIFEST_KEY, { keys: next });
       const confirmed = await readOpenPrManifest();
-      if (confirmed !== null && holdsEveryKey(confirmed, next) && holdsNoKey(confirmed, remove)) {
+      if (
+        confirmed.status === 'read' &&
+        holdsEveryKey(confirmed.keys, next) &&
+        holdsNoKey(confirmed.keys, remove)
+      ) {
         return;
       }
       lastError = new Error('the list that was written was not the list that was read back');

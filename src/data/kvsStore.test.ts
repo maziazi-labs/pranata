@@ -2038,6 +2038,56 @@ describe('kvsStore — the list of the keys of the index', () => {
 
     await expect(upsertOpenPr(eventScope(EVENT), REPO, 7)).rejects.toBeInstanceOf(KvsStoreError);
   });
+
+  it('refuses to write the list when the list cannot be read', async () => {
+    // The refusal says why: the list could not be read. A write that went
+    // through on an unreadable list would leave a list that holds one key
+    // where it held many.
+    fake.unreadableKeys.add(OPEN_PR_MANIFEST_KEY);
+
+    await expect(upsertOpenPr(eventScope(EVENT), REPO, 7)).rejects.toThrowError(
+      /the list of the open pull requests could not be read/,
+    );
+    await expect(upsertOpenPr(eventScope(EVENT), REPO, 7)).rejects.toBeInstanceOf(KvsStoreError);
+  });
+
+  it('writes no entry when the list cannot be read', async () => {
+    // The list is written first, and the entry goes with it: an entry that
+    // is not in the list is an entry nobody can see on an install where the
+    // platform cannot list the keys.
+    fake.unreadableKeys.add(OPEN_PR_MANIFEST_KEY);
+
+    await expect(upsertOpenPr(eventScope(EVENT), REPO, 7)).rejects.toBeInstanceOf(KvsStoreError);
+
+    expect(fake.store.get(openPrKey(REPO, 7))).toBeUndefined();
+  });
+
+  it('keeps the keys the list holds when the list cannot be read', async () => {
+    // A list that cannot be read is a list that cannot be written. The new
+    // key is not written, and the list keeps the keys it holds: building a
+    // new list on an unreadable one would drop every other open pull
+    // request from the index.
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    await upsertOpenPr(eventScope(EVENT), REPO, 8, 1_700_000_000_000);
+    fake.unreadableKeys.add(OPEN_PR_MANIFEST_KEY);
+
+    await expect(upsertOpenPr(eventScope(EVENT), REPO, 9)).rejects.toBeInstanceOf(KvsStoreError);
+
+    fake.unreadableKeys.clear();
+    expect(fake.store.get(OPEN_PR_MANIFEST_KEY)).toEqual({
+      keys: [openPrKey(REPO, 7), openPrKey(REPO, 8)],
+    });
+  });
+
+  it('names the pull request as a survivor when the list cannot be read', async () => {
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    fake.unreadableKeys.add(OPEN_PR_MANIFEST_KEY);
+
+    const result = await cleanupPullRequest(eventScope(EVENT), REPO, 7);
+
+    expect(result.deletedKeys).toContain(openPrKey(REPO, 7));
+    expect(result.survivors).toContain(openPrKey(REPO, 7));
+  });
 });
 
 describe('kvsStore — the state of the list of the open pull requests', () => {

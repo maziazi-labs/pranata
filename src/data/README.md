@@ -36,7 +36,12 @@ read back, and a key that is not there is written again — because two events
 that run in the same instant can each write the list they read. The list
 shrinks as well: the cleanup of a pull request drops its key from the list,
 so that the list does not go on naming a pull request that is no longer
-open.
+open. A list that **cannot be read** is not changed at all: the write is
+refused and reported, and the list is left as it is. A list that is **not
+there** is a list to create. Building a new list on a list that could not be
+read would drop every other open pull request from the index — and the check
+of the write would not see it, because the list it reads back is the one it
+has just written.
 
 `watch:open-pr-state` says whether the list could be read whole. It is what
 the panel shows when the Watch module could not compare the open pull
