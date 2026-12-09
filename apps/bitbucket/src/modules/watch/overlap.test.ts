@@ -46,7 +46,7 @@ describe('the overlap radar', () => {
     expect(result.collisions).toEqual([
       { prKey: 'repo-uuid-1:9', prId: 9, files: ['src/gate.ts'] },
     ]);
-    expect(result.complete).toBe(true);
+    expect(result.state).toBe('compared');
     expect(result.reason).toBeNull();
   });
 
@@ -60,7 +60,7 @@ describe('the overlap radar', () => {
     const result = await findOverlaps(merged);
 
     expect(result.collisions).toEqual([]);
-    expect(result.complete).toBe(true);
+    expect(result.state).toBe('compared');
   });
 
   it('leaves out the pull request that landed', async () => {
@@ -92,7 +92,7 @@ describe('the overlap radar', () => {
 
     const result = await findOverlaps(merged);
 
-    expect(result.complete).toBe(false);
+    expect(result.state).toBe('not-compared');
     expect(result.reason).toContain('open pull requests could not be read whole');
   });
 
@@ -108,7 +108,7 @@ describe('the overlap radar', () => {
     const result = await findOverlaps(merged);
 
     expect(result.collisions).toEqual([]);
-    expect(result.complete).toBe(false);
+    expect(result.state).toBe('not-compared');
     expect(result.reason).toContain('file list');
   });
 

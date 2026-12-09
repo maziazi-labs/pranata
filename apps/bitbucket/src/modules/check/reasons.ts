@@ -327,6 +327,19 @@ export const REASON_PANEL_NO_TARGET =
 export const REASON_PANEL_RUN_FAILED = "Couldn't run the check — the app could not answer.";
 
 /**
+ * The list of the open pull requests could not be read whole.
+ *
+ * The Watch module compares the open pull requests with each other — the
+ * rebase radar and the stale watchdog — and both of them need the whole
+ * list. A list that could not be read whole is a fact about the whole
+ * installation, and it is said here, next to the standing of the pull
+ * request: a person who reads "cleared" must not read it as "everything was
+ * compared".
+ */
+export const REASON_PANEL_WATCH_BLIND =
+  "Couldn't see the whole list of open pull requests — the rebase radar and the stale watchdog could not compare them.";
+
+/**
  * The clipboard was not reachable.
  *
  * The instructions are on the screen either way, so the person can take

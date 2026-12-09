@@ -322,6 +322,15 @@ the platform's context         extension.pullRequest.id, extension.repository.uu
                                 the state again
 ```
 
+**The panel also says what the Watch module could not do.** The Watch module
+compares the open pull requests with each other — the rebase radar and the
+stale watchdog — and both of them need the whole list of them. When that
+list could not be read whole, the panel says so next to the standing of the
+pull request: a person who reads "cleared" must not read it as "everything
+was compared". The state comes from the store (`watch:open-pr-state`), which
+is where the hourly sweep of the Watch module leaves what it knows; the
+panel reads it and does not import the Watch module.
+
 **A render and a press are different paths.** The platform cannot tell them
 apart — both are the same kind of request to a resolver. What tells them
 apart is the **path**: `getCheckStatus` takes no scope and writes nothing,

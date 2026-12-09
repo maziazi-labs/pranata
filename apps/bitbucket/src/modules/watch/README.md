@@ -23,11 +23,11 @@ repository rather than in a plan document.
 
 | File | What it holds |
 |---|---|
-| `overlap.ts` | The detection of a collision: the open pull requests that change a file the landed pull request changed. |
+| `overlap.ts` | The detection of a collision: the open pull requests that change a file the landed pull request changed, and the state of the comparison. |
 | `overlapRadar.ts` | What the module does with a collision: the state move, the comment, and the advice of the model. |
 | `sweepStale.ts` | The hourly sweep: which open pull requests have gone quiet, and the reminder that is given once. |
 | `../../core/overlap.ts` | The rule of the overlap: which files of two pull requests are the same file. |
-| `../../data/kvsStore.ts` | The store of the app: the scope of the sweep, the reminder of a stale pull request, and the move to "behind `main`". |
+| `../../data/kvsStore.ts` | The store of the app: the scope of the sweep, the reminder of a stale pull request, the list of the keys of the index, the state of that list, and the move to "behind `main`". |
 | `../../api/bitbucket.ts` | The write that tells an author: a comment on a pull request. |
 | `../../llm/client.ts` | The one door to the model. The radar asks it once per merge event. |
 | `../trace/onMergedFanout.ts` | The call site of the radar: the fan-out of the merge event. |
@@ -91,13 +91,35 @@ The sweep never scans arbitrary keys of the store. It reads the **index of
 the open pull requests** and nothing else, and when that index could not be
 read whole, the sweep says so and still looks at the entries it did read.
 
+The index is one key per open pull request, and the list of those keys is
+what makes it readable where the platform cannot list the keys of a prefix:
+the query API is not available on every install, and an index that cannot be
+listed is an index nobody can read. The list is kept in the store, next to
+the index (`watch:open-pr-manifest`), and the event that writes an entry
+writes the list too.
+
+### The state of the list
+
+Both of the things that read the list — the radar and the sweep — answer
+with a **state**: `compared` when every open pull request was looked at, and
+`not-compared` when the list could not be looked at whole. The state is
+named, and not left to a flag, because an empty answer has to be told apart
+from an answer that could not be made: a radar that could not compare is not
+a radar that found nothing.
+
+The sweep writes what it knows about the list into the store
+(`watch:open-pr-state`), and the **panel** shows it when the list could not
+be read whole. That is where a person reads it: the sweep runs on a
+schedule, and a line in a log nobody reads is not a report.
+
 ### The scope of the sweep
 
 The store hands the sweep a scope of its own, the narrowest one it has: it
-may write **one** key — the reminder of a stale pull request — and nothing
-else. It may not write the state of a pull request, its file list, or a
-cache, and the scope is kept in a registry of its own so that it can never be
-handed to a write an event or a person may make.
+may write **two** keys — the reminder of a stale pull request, and what it
+knows about the list of the open pull requests — and nothing else. It may
+not write the state of a pull request, its file list, or a cache, and the
+scope is kept in a registry of its own so that it can never be handed to a
+write an event or a person may make.
 
 ## The sentences
 
@@ -127,10 +149,11 @@ who did something wrong.
 | does not give a reminder whose guard cannot be read | A guard that could not be read is a reminder that is not given. |
 | does not give a reminder whose guard cannot be reached | The same, when the store is out of reach. |
 | sweeps what it read when the list of the open pull requests is a part | A partial index is swept, and the gap is reported. |
+| writes what it knows about the list of the open pull requests | The state of the list is in the store, so that the panel can show it. |
 | leaves out an entry whose moment cannot be read | A moment that cannot be read is not a quiet pull request. |
 | survives a comment that could not be posted | The claim stands, and the gap is reported. |
 | survives a reminder that could not be written | The sweep does not crash. |
-| writes no key other than the reminder | The scope of the sweep is narrow. |
+| writes no key other than the reminder and the state of the list | The scope of the sweep is narrow. |
 | says how long the pull request has been quiet | The comment holds the measured quiet time. |
 
 `src/modules/watch/overlapRadar.test.ts`:

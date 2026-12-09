@@ -20,8 +20,29 @@ sees when the store cannot answer.
 | `pr:{repoUuid}:{prId}:lastLlmRunAt` | `{ id, at, diffHash, contextDigest }` — the last run | Same |
 | `pr:{repoUuid}:{prId}:claim` | `{ id, at, diffHash, contextDigest }` — the claim on the next run | Released when the run ends |
 | `openpr:{repoUuid}:{prId}` | `{ repoUuid, prId, updatedAt }` — one entry per open pull request | 30 days |
+| `watch:open-pr-manifest` | `{ keys: string[] }` — the list of the keys of the index | Same |
+| `watch:open-pr-state` | `{ at, complete, reason }` — what the Watch module knows about the list | Same |
 | `audit:{diffHash}:{contextDigest}` | `{ value, writtenAt }` — the validated verdict and the moment it was reached | 7 days |
 | `guide:{diffHash}` | `{ value, writtenAt }` — the validated reading guide | 7 days |
+
+The list of the keys of the index (`watch:open-pr-manifest`) is what makes
+the index readable on an install where the platform cannot list the keys of a
+prefix: the query API is not available on every install, and an index that
+cannot be listed is an index nobody can read. The list is written by the same
+event that writes the entries, and it is written **first**: a list that names
+a key that is not there yet loses nothing, while an entry that is not in the
+list is a pull request nobody can see. The write is checked — the list is
+read back, and a key that is not there is written again — because two events
+that run in the same instant can each write the list they read. The list
+shrinks as well: the cleanup of a pull request drops its key from the list,
+so that the list does not go on naming a pull request that is no longer
+open.
+
+`watch:open-pr-state` says whether the list could be read whole. It is what
+the panel shows when the Watch module could not compare the open pull
+requests, so that the blindness is not a line in a log nobody reads. Only
+the hourly sweep writes it: it reads the whole list on its schedule, and it
+says what it could not read. A person asking in the panel does not write it.
 
 `repoUuid` is stored **unwrapped**: Forge storage rejects the `{...}` form, so
 `unwrapUuid` runs once, at the boundary, and every key builder applies it
@@ -56,6 +77,12 @@ A write needs a scope, and only two things hold one:
   to carry `payload.actionId`, `payload.actionToken` or `payload.actionVerb`.
   Which of them the platform delivers has not been measured against a live
   install.
+
+- `scheduledScope()` — for the hourly sweep of the Watch module. Nothing in
+  a request can prove where that write comes from, so the scope is narrow by
+  **what it may write**: the reminder of a stale pull request, and what the
+  sweep knows about the list of the open pull requests. Nothing else — no
+  state of a pull request, no file list, no cache.
 
 The scopes are handed out by this module and kept in a private registry, so a
 scope that was written by hand is refused at runtime — the compiler cannot

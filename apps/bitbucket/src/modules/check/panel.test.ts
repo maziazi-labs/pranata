@@ -28,8 +28,9 @@ import {
   REASON_PANEL_HOLD_NO_FIX,
   REASON_PANEL_NO_TARGET,
   REASON_PANEL_RUN_FAILED,
+  REASON_PANEL_WATCH_BLIND,
 } from './reasons';
-import { prStateKey } from '../../../../../src/data/kvsStore';
+import { OPEN_PR_STATE_KEY, prStateKey } from '../../../../../src/data/kvsStore';
 import type { PanelStateRead } from '../../../../../src/core/checkPanel';
 import type * as KvsStore from '../../../../../src/data/kvsStore';
 
@@ -246,10 +247,40 @@ describe('reading the panel', () => {
 
     await readPanelAnswer(TARGET);
 
-    expect(fake.counters.reads).toBe(1);
+    // Two reads: the state of the pull request, and what the Watch module
+    // knows about the list of the open pull requests.
+    expect(fake.counters.reads).toBe(2);
     expect(fake.counters.writes).toBe(0);
     expect(fake.counters.deletes).toBe(0);
     expect(pipeline.calls).toHaveLength(0);
+  });
+
+  it('says that the Watch module could not compare the open pull requests', async () => {
+    storeState(7, state());
+    fake.store.set(OPEN_PR_STATE_KEY, {
+      at: '2026-12-09T00:00:00.000Z',
+      complete: false,
+      reason: 'the list of the open pull requests could not be read whole',
+    });
+
+    const answer = await readPanelAnswer(TARGET);
+
+    expect(answer.degradations).toEqual([
+      { status: 'unknown', reason: REASON_PANEL_WATCH_BLIND },
+    ]);
+  });
+
+  it('says nothing about the Watch module when the list was read whole', async () => {
+    storeState(7, state());
+    fake.store.set(OPEN_PR_STATE_KEY, {
+      at: '2026-12-09T00:00:00.000Z',
+      complete: true,
+      reason: null,
+    });
+
+    const answer = await readPanelAnswer(TARGET);
+
+    expect(answer.degradations).toEqual([]);
   });
 
   it('shows what the check wrote', async () => {

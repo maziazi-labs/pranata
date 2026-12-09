@@ -17,6 +17,7 @@
  */
 
 import { overlappingFiles } from '../../../../../src/core/overlap';
+import type { WatchState } from '../../../../../src/core/types';
 import { readOpenPrIndex, readPrFiles } from '../../../../../src/data/kvsStore';
 
 /** The pull request that landed. */
@@ -44,14 +45,18 @@ export interface OverlapResult {
   /** The open pull requests that overlap with the one that landed. */
   collisions: OverlapCollision[];
   /**
-   * Whether every open pull request could be looked at.
+   * Whether the radar could compare every open pull request.
    *
-   * `false` means the radar may have missed a collision: the index of the
-   * open pull requests could not be read whole, or the file list of one of
-   * them is not there. A pull request that was never checked has no cached
+   * `not-compared` means the radar may have missed a collision: the index of
+   * the open pull requests could not be read whole, or the file list of one
+   * of them is not there. A pull request that was never checked has no cached
    * file list, and "no list" is not "no overlap".
+   *
+   * The state is named, and not left to a flag: a caller that reads an empty
+   * list of collisions has to be able to tell "nothing overlapped" from
+   * "nothing could be compared".
    */
-  complete: boolean;
+  state: WatchState;
   /** Why the radar could not look at everything, when it could not. */
   reason: string | null;
 }
@@ -107,7 +112,7 @@ export async function findOverlaps(merged: MergedPullRequest): Promise<OverlapRe
 
   return {
     collisions,
-    complete,
+    state: complete ? 'compared' : 'not-compared',
     reason: reasons.length === 0 ? null : reasons.join('; '),
   };
 }
