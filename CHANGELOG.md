@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0](https://github.com/maziazi-labs/pranata/compare/v1.10.3...v1.11.0) (2026-12-09)
+
+
+### Features
+
+* **check:** leave one line per run, and say what it decided ([#122](https://github.com/maziazi-labs/pranata/issues/122)) ([4fc75c2](https://github.com/maziazi-labs/pranata/commit/4fc75c236ef13fe52a8b090a44759d3c28c69ff1))
+
 ## [1.10.3](https://github.com/maziazi-labs/pranata/compare/v1.10.2...v1.10.3) (2026-12-09)
 
 
