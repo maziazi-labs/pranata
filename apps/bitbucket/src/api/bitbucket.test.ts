@@ -570,14 +570,10 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(true);
     expect(answer.value.paths).toEqual(['README.md', 'src/index.ts', 'src/core/client.test.ts']);
-    expect(fake.calls[0]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100&page=1',
-    );
-    expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100&page=1',
-    );
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100');
     expect(fake.calls[2]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src/core?pagelen=100&page=1',
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/core?pagelen=100',
     );
   });
 
@@ -730,7 +726,7 @@ describe('the Bitbucket client', () => {
         200,
         JSON.stringify({
           values: [{ hash: `abc${page}`, message: { raw: 'fix: one' } }],
-          next: 'https://api.bitbucket.org/2.0/next',
+          next: `https://api.bitbucket.org/2.0/next?page=cursor${page}`,
         }),
       );
     }
@@ -744,8 +740,59 @@ describe('the Bitbucket client', () => {
     expect(answer.status).toBe(200);
   });
 
+  it('asks for the commits without a cursor, and for the next page with the cursor the answer named', async () => {
+    // The commits of a pull request are addressed by a cursor: the first page
+    // is asked for without one, and the next page carries the cursor of the
+    // `next` link of the answer before it.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ hash: 'abc1', message: { raw: 'fix: one' } }],
+        next: 'https://api.bitbucket.org/2.0/next?page=67Fg',
+      }),
+    );
+    queue('bitbucket', 200, JSON.stringify({ values: [{ hash: 'abc2', message: { raw: 'fix: two' } }] }));
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7/commits?pagelen=100');
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/pullrequests/7/commits?pagelen=100&page=67Fg',
+    );
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.commits).toHaveLength(2);
+    expect(answer.value.complete).toBe(true);
+  });
+
+  it('says the commits are a part of the list when the answer names a next page without a cursor', async () => {
+    // The answer names a next page and does not say how to ask for it: the
+    // commits are a part of the list, and the listing says so.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ hash: 'abc1', message: { raw: 'fix: one' } }],
+        next: 'https://api.bitbucket.org/2.0/next',
+      }),
+    );
+
+    const answer = await readPullRequestCommits(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.commits).toHaveLength(1);
+    expect(fake.calls).toHaveLength(1);
+  });
+
   it('says the whole read failed when a page of commits after the first cannot be read', async () => {
-    queue('bitbucket', 200, JSON.stringify({ values: [], next: 'https://api.bitbucket.org/next' }));
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [], next: 'https://api.bitbucket.org/next?page=cursor1' }),
+    );
     queue('bitbucket', 500, 'oops');
 
     const answer = await readPullRequestCommits(repository, 7);
@@ -759,7 +806,7 @@ describe('the Bitbucket client', () => {
       200,
       JSON.stringify({
         values: [{ path: 'a.ts', type: 'commit_file' }],
-        next: 'https://api.bitbucket.org/next',
+        next: 'https://api.bitbucket.org/next?page=cursor1',
       }),
     );
     queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'b.ts', type: 'commit_file' }] }));
@@ -773,6 +820,52 @@ describe('the Bitbucket client', () => {
     expect(fake.calls).toHaveLength(2);
   });
 
+  it('asks for a directory without a cursor, and for the next page with the cursor the answer named', async () => {
+    // The listing of a directory is addressed by a cursor, the same way the
+    // commits of a pull request are.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ path: 'a.ts', type: 'commit_file' }],
+        next: 'https://api.bitbucket.org/next?page=67Fg',
+      }),
+    );
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'b.ts', type: 'commit_file' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[1]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100&page=67Fg',
+    );
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.paths).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('says the listing is a part of the tree when the answer names a next page without a cursor', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ path: 'a.ts', type: 'commit_file' }],
+        next: 'https://api.bitbucket.org/next',
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.paths).toEqual(['a.ts']);
+    // The directory is a part of one, and it is named.
+    expect(answer.value.unreadDirectories).toEqual(['.']);
+    expect(fake.calls).toHaveLength(1);
+  });
+
   it('says the listing is a part of the tree when a directory has more pages than the bound', async () => {
     for (let page = 0; page < 20; page += 1) {
       queue(
@@ -780,7 +873,7 @@ describe('the Bitbucket client', () => {
         200,
         JSON.stringify({
           values: [{ path: `a${page}.ts`, type: 'commit_file' }],
-          next: 'https://api.bitbucket.org/next',
+          next: `https://api.bitbucket.org/next?page=cursor${page}`,
         }),
       );
     }
@@ -826,7 +919,7 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['my folder/a.ts']);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder?pagelen=100&page=1',
+      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder?pagelen=100',
     );
   });
 
@@ -847,15 +940,17 @@ describe('the Bitbucket client', () => {
       // The name of the directory is the last segment of the path: a
       // directory of a directory is named by its own name.
       const name = path.split('/').pop() ?? '';
-      const page = /[?&]page=(\d+)/.exec(url);
-      const number = page === null ? 1 : Number(page[1]);
+      // The listing is addressed by a cursor: a request that carries none is
+      // the first page of the directory, and one that carries one is a page
+      // after it.
+      const first = /[?&]page=/.test(url) === false;
       if (name.startsWith('dir-')) {
-        if (number === 1) {
+        if (first) {
           return {
             status: 200,
             body: JSON.stringify({
               values: [{ path: `${name}.ts`, type: 'commit_file' }],
-              next: 'https://api.bitbucket.org/next',
+              next: `https://api.bitbucket.org/next?page=cursor-${name}`,
             }),
           };
         }
@@ -927,10 +1022,10 @@ describe('the Bitbucket client', () => {
     // the spelling that answered, and not under the one that did not.
     expect(fake.calls).toHaveLength(3);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123?pagelen=100&page=1',
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123?pagelen=100',
     );
     expect(fake.calls[2]?.url).toBe(
-      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src?pagelen=100&page=1',
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src?pagelen=100',
     );
   });
 
@@ -979,7 +1074,7 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/api/client.ts']);
     expect(answer.value.complete).toBe(false);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src/api?pagelen=100&page=1',
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/api?pagelen=100',
     );
   });
 
@@ -1172,7 +1267,7 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['a/b/c/client.ts']);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c?pagelen=100&page=1',
+      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c?pagelen=100',
     );
   });
 
@@ -1379,7 +1474,7 @@ describe('the Bitbucket client', () => {
         200,
         JSON.stringify({
           values: [{ path: `a${page}.ts`, type: 'commit_file' }],
-          next: 'https://api.bitbucket.org/next',
+          next: `https://api.bitbucket.org/next?page=cursor${page}`,
         }),
       );
     }

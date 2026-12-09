@@ -666,13 +666,17 @@ export async function readPullRequestCommits(
   let complete = true;
   let status = 200;
   let settled: RepositorySpelling | undefined;
+  // The commits of a pull request are addressed by a cursor: the first page
+  // is asked for without one, and every page after it carries the cursor the
+  // answer of the last one named.
+  let cursor: string | null = null;
 
-  for (let number = 1; number <= MAX_PAGES; number += 1) {
+  for (let round = 1; round <= MAX_PAGES; round += 1) {
     const read = (candidate: Route): Promise<ApiResult<unknown>> =>
       readJson(
         () =>
           api.asApp().requestBitbucket(
-            route`${candidate}/pullrequests/${target}/commits?${pageOf(number)}`,
+            route`${candidate}/pullrequests/${target}/commits?${cursorPageOf(cursor)}`,
           ),
         isPagedList,
       );
@@ -702,6 +706,15 @@ export async function readPullRequestCommits(
     const page = readPage(envelope, entries.length);
     if (page.full && !page.next) complete = false;
     if (!page.next) return { ok: true, value: { commits, complete }, status };
+
+    const next = nextCursor(envelope);
+    if (next === null || next === cursor) {
+      // The answer names a next page and does not say how to ask for it: the
+      // commits are a part of the list, and the listing says so.
+      complete = false;
+      return { ok: true, value: { commits, complete }, status };
+    }
+    cursor = next;
   }
 
   return { ok: true, value: { commits, complete: false }, status };
@@ -933,8 +946,12 @@ async function readDirectory(
   const unread: string[] = [];
   let complete = true;
   let status: number | null = null;
+  // The listing of a directory is addressed by a cursor: the first page is
+  // asked for without one, and every page after it carries the cursor the
+  // answer of the last one named.
+  let cursor: string | null = null;
 
-  for (let number = 1; number <= MAX_PAGES; number += 1) {
+  for (let round = 1; round <= MAX_PAGES; round += 1) {
     const read = async (candidate: Route): Promise<TreeRead> => {
       if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
@@ -953,7 +970,7 @@ async function readDirectory(
       budget.used += 1;
 
       const result = await readJson(
-        () => api.asApp().requestBitbucket(route`${path}?${pageOf(number)}`),
+        () => api.asApp().requestBitbucket(route`${path}?${cursorPageOf(cursor)}`),
         isPagedList,
       );
       return { kind: 'answer', result };
@@ -1061,6 +1078,16 @@ async function readDirectory(
     if (!page.next) {
       return { files, directories, unread, complete, status, failure: null };
     }
+
+    const next = nextCursor(envelope);
+    if (next === null || next === cursor) {
+      // The answer names a next page and does not say how to ask for it: the
+      // directory is a part of one, and it is named.
+      complete = false;
+      unread.push(labelOf(segments));
+      return { files, directories, unread, complete, status, failure: null };
+    }
+    cursor = next;
   }
 
   // The pages of the directory ran out: the directory is a part of one, and
@@ -1374,6 +1401,51 @@ function isPagedList(value: unknown): boolean {
  */
 function pageOf(page: number): URLSearchParams {
   return new URLSearchParams({ pagelen: String(PAGE_SIZE), page: String(page) });
+}
+
+/**
+ * The query of one page of a list that is addressed by a **cursor**.
+ *
+ * The platform's `page` parameter is not a page number: it is the cursor the
+ * answer of the previous page carried, and the platform answers `Invalid
+ * page` to a number (measured 2026-12-09: `?pagelen=100&page=1` on the
+ * commits of a pull request answers `400`, while `?pagelen=100&page=67Fg`
+ * — the cursor of the `next` link — answers `200`). The first page of such a
+ * list is therefore asked for without a cursor at all.
+ *
+ * The endpoints that speak in numbers keep `pageOf()`: the diffstat of a pull
+ * request answers `200` to `?pagelen=100&page=1` and names the next page as
+ * `page=2` (measured the same day).
+ *
+ * @param cursor the cursor of the page, when the answer of the last one named it
+ * @returns the query, ready to be put into a path
+ */
+function cursorPageOf(cursor: string | null): URLSearchParams {
+  const query = new URLSearchParams({ pagelen: String(PAGE_SIZE) });
+  if (cursor !== null) query.set('page', cursor);
+  return query;
+}
+
+/**
+ * The cursor of the next page, as the answer of a list carries it.
+ *
+ * The answer names its next page as a link, and the cursor is the `page` of
+ * that link. A link that names no cursor is a link this client cannot follow.
+ *
+ * @param envelope the body of the answer
+ * @returns the cursor, or `null` when the answer names no next page
+ */
+function nextCursor(envelope: Record<string, unknown> | null): string | null {
+  if (envelope === null) return null;
+  const next = readString(envelope['next']);
+  if (next === null || next.length === 0) return null;
+  try {
+    const cursor = new URL(next).searchParams.get('page');
+    return cursor === null || cursor.length === 0 ? null : cursor;
+  } catch {
+    // A link that cannot be read is a link this client cannot follow.
+    return null;
+  }
 }
 
 /**
