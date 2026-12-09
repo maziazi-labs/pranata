@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.2](https://github.com/maziazi-labs/pranata/compare/v1.10.1...v1.10.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **bitbucket:** ask for the next page with the cursor the platform names ([#116](https://github.com/maziazi-labs/pranata/issues/116)) ([6be504e](https://github.com/maziazi-labs/pranata/commit/6be504eb98cfdc711afff29dfbbfe78b6ae8940e))
+
 ## [1.10.1](https://github.com/maziazi-labs/pranata/compare/v1.10.0...v1.10.1) (2026-12-09)
 
 
