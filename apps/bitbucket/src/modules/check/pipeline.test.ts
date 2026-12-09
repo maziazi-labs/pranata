@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCheck } from './pipeline';
 import {
@@ -343,6 +343,9 @@ const ADVISORY_ANSWER: LlmOutcome<PrAudit> = {
   grounding: null,
 };
 
+/** The lines the runs left in the log of the app. */
+const said: string[] = [];
+
 /** The scope a run from a pull request event is made under. */
 function scope(): WriteScope {
   return eventScope({
@@ -360,6 +363,14 @@ function writtenState(): { status: string; failures: string[] } | null {
 }
 
 beforeEach(() => {
+  // Every run of the pipeline leaves one line in the log. The lines are kept
+  // here, so that the tests can read them and the output of the suite stays
+  // quiet.
+  said.length = 0;
+  vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    said.push(args.map((arg) => String(arg)).join(' '));
+  });
+
   clients.repository = {
     ok: true,
     value: { uuid: 'repo-uuid', root: '/2.0/repositories/repo-uuid' },
@@ -447,6 +458,10 @@ beforeEach(() => {
   store.refuse = null;
   claims.mode = 'real';
   claims.released = 0;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('the gate of the check', () => {
@@ -1677,5 +1692,101 @@ describe('the brief in the description of the pull request', () => {
 
     expect(result.status).toBe('CHECKED_WITH_GAPS');
     expect(result.degradations.length).toBeGreaterThan(0);
+  });
+});
+
+describe('the trace of the check', () => {
+  it('names the pull request and the verdict it reached', async () => {
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    // One line per run, and the line says what the run decided.
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('pranata: check of repo-uuid#2');
+    expect(said[0]).toContain('READY_FOR_LEAD');
+  });
+
+  it('says that a run that reached no verdict reached none', async () => {
+    // The changes could not be read: the run decides nothing and writes
+    // nothing, and the line says so. Nothing in the state store could tell
+    // this run apart from a run that never happened.
+    clients.diffstat = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const result = await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(result.status).toBeNull();
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('no verdict');
+    expect(said[0]).toContain(REASON_CHANGES_UNREADABLE);
+  });
+
+  it('names the checks that degraded and the reason they gave', async () => {
+    // The list of the changed files is a part of the whole: the check that
+    // looks for the test of a changed file could not conclude, and the line
+    // names it and the reason it gave.
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: false,
+      },
+      status: 200,
+    };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('test-evidence');
+    expect(said[0]).toContain(REASON_CHANGES_UNREADABLE);
+  });
+
+  it('says that the audit answered from the cache', async () => {
+    // The claim says the pull request was already audited: the run holds no
+    // claim and reads the cache, and the line says that the model was not
+    // asked.
+    claims.mode = 'already-audited';
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(0);
+    expect(said[0]).toContain('audit: from the cache');
+  });
+
+  it('says that the audit ran the model', async () => {
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests).toHaveLength(1);
+    expect(said[0]).toContain('audit: from the model');
+  });
+
+  it('says nothing about credits or duration', async () => {
+    // The app cannot observe a credit or a duration: the AI meters are the
+    // only source of truth for credits, and they live in the console.
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(said[0]).not.toMatch(/credit|duration|second|millisecond|\bms\b/i);
   });
 });
