@@ -232,7 +232,9 @@ decisions and not one row with the reason of the first lost.
 There are **no foreign keys** — the engine does not support them — so a
 delete removes the rows of `pr_ownership_file` first and the row of
 `pr_ownership` after. The reverse order would leave files behind that
-point at nothing.
+point at nothing. `deleteOwnership()` removes those two tables and
+answers `{ removed, failed }` like every other scope — the decisions and
+the bug history are left alone, and their count in the answer is zero.
 
 Every table is created by a **named migration**. The names are stable, and
 the platform's runner remembers the names it has applied, so applying the
@@ -259,10 +261,10 @@ statement is a query that fails.
 | `deleteOwnershipFiles` | one `DELETE` of the files of the pull request, run before the new ones go in, so a pull request that changed fewer files the second time does not keep the files it no longer has |
 | `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE` so a file that is already there is updated rather than refused |
 | `deleteOwnership` | one `DELETE` of the pull request, after its files |
-| `deleteDeliveryEvents`, `deleteFileBugHistory` | one `DELETE` each: the decisions of the pull request, and the rows of the bug history that name it |
-| `deleteOwnershipFilesOfRepository`, `deleteOwnershipOfRepository`, `deleteDeliveryEventsOfRepository`, `deleteFileBugHistoryOfRepository` | one `DELETE` each, with `WHERE pr_key LIKE ?` (or `last_pr_key LIKE ?`) and the pattern `{repoUuid}:%`. The uuid carries no wildcard — a uuid that does is refused — so the pattern names the rows of one repository and the rows of no other |
+| `deleteDeliveryEvents` | one `DELETE` of the decisions of the pull request |
+| `deleteOwnershipFilesOfRepository`, `deleteOwnershipOfRepository`, `deleteDeliveryEventsOfRepository` | one `DELETE` each, with `WHERE pr_key LIKE ?` and the pattern `{repoUuid}:%`. The uuid carries no wildcard — a uuid that does is refused — so the pattern names the rows of one repository and the rows of no other |
 | `deleteAllOwnershipFiles`, `deleteAllOwnership`, `deleteAllDeliveryEvents`, `deleteAllFileBugHistory` | one `DELETE` each, with no condition: every row of the table |
-| `countOwnershipOfPullRequest`, `countOwnershipFilesOfPullRequest`, `countDeliveryEventsOfPullRequest`, `countFileBugHistoryOfPullRequest`, `countOwnershipOfRepository`, `countOwnershipFilesOfRepository`, `countDeliveryEventsOfRepository`, `countFileBugHistoryOfRepository`, `countAllOwnership`, `countAllOwnershipFiles`, `countAllDeliveryEvents`, `countAllFileBugHistory` | one `SELECT COUNT(*)` each: the rows a delete is about to remove |
+| `countOwnershipOfPullRequest`, `countOwnershipFilesOfPullRequest`, `countDeliveryEventsOfPullRequest`, `countOwnershipOfRepository`, `countOwnershipFilesOfRepository`, `countDeliveryEventsOfRepository`, `countAllOwnership`, `countAllOwnershipFiles`, `countAllDeliveryEvents`, `countAllFileBugHistory` | one `SELECT COUNT(*)` each: the rows a delete is about to remove. The count of the whole installation carries a condition that is true of every row, so that its statement is not the same text as the statement of one pull request |
 | `recordDeliveryEvent` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a trigger that is retried writes one decision |
 | `insertFileBugHistory` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date **and** the pull request, so the two always belong to the same bug |
 | `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
@@ -291,9 +293,9 @@ Trace module of the pull request app owns that, in
 
 | Scope | What is removed |
 |---|---|
-| one pull request | its ownership row, its files, its decisions and the rows of the bug history that name it |
+| one pull request | its ownership row, its files and its decisions |
 | one repository | every row whose key begins with the uuid of that repository and a colon |
-| the whole installation | every row of every table of this app's database |
+| the whole installation | every row of every table of this app's database, the bug history among them |
 
 **The answer says how many rows were removed.** The rows are counted
 before the delete, and the number the engine reports for the write is
@@ -302,6 +304,26 @@ of rows has said nothing about the count, and the count taken before the
 delete is used then. The count is by table, because the tables are what
 the trail is made of: `prOwnership`, `prOwnershipFile`, `deliveryEvent`
 and `fileBugHistory`.
+
+**The answer says what could not be removed, too.** The engine has no
+transaction that spans the tables, so a delete that fails halfway leaves
+the rows it did remove gone. Every table stands on its own: a delete that
+fails does not stop the deletes that follow, and the rows that could not be
+removed are named in the answer rather than hidden behind the failure of
+another table. A count that cannot be read means the delete cannot run, so
+nothing of that table was removed either, and that is reported the same
+way. The answer of a scope is `{ removed, failed }`, and `removed` is
+always a number per table — never a count that was invented.
+
+**The bug history is not part of the trail of a pull request, nor of the
+trail of a repository.** The rows of that table are keyed by the path of a
+file, and their count is a total over every pull request that ever touched
+that file: a row cannot be split between the pull requests that filled it.
+Deleting it would take the counts of the pull requests that were not
+named, and keeping it leaves a row that names a pull request that is
+gone. The counter of the files belongs to the files — so the whole
+installation is the only scope that takes it with it, because the
+installation is every file there is.
 
 **What a delete does not do** is as much a part of the contract as what
 it does: it does not touch the pull request, its comments, its diff or the

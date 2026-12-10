@@ -135,21 +135,32 @@ deleted** — the data layer below it is the hand that does it.
 
 | Scope | What is removed |
 |---|---|
-| one pull request | its ownership row, its files, its decisions and the rows of the bug history that name it |
+| one pull request | its ownership row, its files and its decisions |
 | one repository | every row whose key begins with the uuid of that repository and a colon |
-| the whole installation | every row of every table of this app's database |
+| the whole installation | every row of every table of this app's database, the bug history among them |
 
 Three rules shape it:
 
 - **A delete is a request from the site, and it is reported.** The request
   carries the account that asked for it, and a request without one is
   refused: the app never deletes its own record on its own. The answer
-  carries the number of rows that were removed.
-- **The app deletes its own record and nothing else.** A forgotten pull
-  request is still a pull request, its comments are still there and the
-  ticket is still the ticket. The answer says so out loud.
+  carries the number of rows that were removed, and what could not be
+  removed — the engine has no transaction that spans the tables, so a
+  delete that fails halfway leaves the rows that went gone, and the answer
+  says so instead of reporting a delete that was not one.
+- **The app deletes its own record in its database and nothing else.** A
+  forgotten pull request is still a pull request, its comments are still
+  there and the ticket is still the ticket. The answer says so out loud.
 - **The two apps do not share a database.** What this app forgets is what
   this app holds; the rows of the other app are its own.
+
+The **counter of the files that have carried a bug** is not part of the
+trail of a pull request, nor of the trail of a repository: its rows are
+keyed by the path of a file and their count is a total over every pull
+request that ever touched that file, so a row cannot be split between the
+pull requests that filled it. The whole installation is the only scope that
+takes it with it, because the installation is every file there is. The
+answer names that as well, so a site is not left to guess.
 
 The surface that carries the request is not part of this module: it is the
 decision of the platform where a person may press something, and the
@@ -172,4 +183,7 @@ manifest of the app is where that is written down.
 | Nothing is read when the event carries no repository, no number, or is not about a pull request | A handler that reads the outside world for an event it was not written for. |
 | A declined pull request writes nothing down | An ownership that is written for a pull request that delivered nothing. |
 | A request that does not say who asked for it is refused, and nothing is deleted | The app deleting its own record on its own. |
+| A request that is not a request, that names no scope, or that names a scope the app does not know, is refused | The app reading a request it does not understand. |
 | The answer names the pull request, the comments and the diff as things that are **not** removed | A site that thinks the pull request itself is gone. |
+| A delete that fails is named in the answer, and the rows that went are still counted | A delete that is reported as done and was not. |
+| The answer says that the counter of the files is not part of the trail of a pull request | A site that thinks the counts of the other pull requests went with it. |

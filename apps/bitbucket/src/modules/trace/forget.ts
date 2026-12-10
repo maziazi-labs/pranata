@@ -15,16 +15,19 @@
  * - **A delete is a request from the site, and it is reported.** The
  *   request carries the account that asked for it, and a request without
  *   one is refused: the app never deletes its own record on its own. The
- *   answer carries the number of rows that were removed, so the site can
- *   be told what happened.
- * - **The app deletes its own record and nothing else.** A forgotten pull
- *   request is still a pull request, its comments are still there and the
- *   ticket is still the ticket. The answer says so out loud.
+ *   answer carries the account that asked, the number of rows that were
+ *   removed, and what could not be removed.
+ * - **The app deletes its own record in its database and nothing else.** A
+ *   forgotten pull request is still a pull request, its comments are still
+ *   there and the ticket is still the ticket. The answer says so out loud.
  * - **The two apps do not share a database.** What this app forgets is
  *   what this app holds; the rows of the other app are its own.
  * - **The scope is decided here, not in the data layer.** The data layer
  *   is told what to remove; the module says what "a repository" or "a pull
  *   request" is, and how the two are named.
+ * - **A request is read, not trusted.** The request comes from outside the
+ *   module, so it is read the way the platform payloads are read, and
+ *   what it says that the module does not know is refused.
  */
 
 import {
@@ -77,8 +80,21 @@ export interface TrailForgettingRequest {
 export interface TrailForgettingReport {
   /** The scope that was forgotten. */
   scope: TrailScopeKind;
+  /** What was forgotten, in the words of the request. */
+  forgotten: string;
+  /** The account that asked for it. */
+  requestedBy: string;
   /** The rows that were removed, by table. */
   removed: TrailDeletion;
+  /**
+   * What could not be removed.
+   *
+   * The engine has no transaction that spans the tables, so a delete that
+   * fails halfway leaves the rows it did remove gone. This says what was
+   * left behind, because a delete that is reported as done and was not is
+   * the one answer a site must not get.
+   */
+  failed: readonly string[];
   /**
    * What the request did not touch.
    *
@@ -96,48 +112,156 @@ export interface TrailForgettingReport {
  * scope: the app deletes its own record of a pull request, and never the
  * pull request.
  */
-const NOT_REMOVED: readonly string[] = [
+const NOT_REMOVED: readonly string[] = Object.freeze([
   'The pull request itself, its comments and its diff: what the site holds is not ours to delete.',
   'The ticket and the work items: they belong to the site.',
+  'The keys of the pull request in the store: they were cleaned when it landed or when it was declined.',
   'The rows of the other app: the two apps do not share a database.',
-];
+]);
+
+/**
+ * What a request does not touch, for the scope it names.
+ *
+ * The counter of the files that have carried a bug belongs to the file and
+ * not to the pull request, so the trail of one pull request does not take
+ * it with it. The counter of the whole installation is a different thing:
+ * the installation is every file there is.
+ *
+ * @param scope the scope that was forgotten
+ * @returns the sentences a site is told
+ */
+function notRemovedOf(scope: TrailScopeKind): readonly string[] {
+  const sentences = [...NOT_REMOVED];
+  if (scope !== 'installation') {
+    sentences.push(
+      'The counter of the files that have carried a bug: it belongs to the file, not to the pull request, and it cannot be split between them.',
+    );
+  }
+  return sentences;
+}
 
 /**
  * Forgets the trail a request names.
  *
- * @param request the request from the site
- * @returns what was removed, and what was not
+ * @param request the request from the site, as it arrived
+ * @returns what was removed, what could not be removed, and what was not touched
  */
-export async function forgetTrail(
-  request: TrailForgettingRequest,
-): Promise<TrailForgettingReport> {
-  const requestedBy = request.requestedBy.trim();
-  if (requestedBy.length === 0) {
-    // The app never deletes its own record on its own: a delete is a
-    // request from the site, and the account that made it is what makes
-    // it a request.
+export async function forgetTrail(request: unknown): Promise<TrailForgettingReport> {
+  const read = readTrailRequest(request);
+
+  switch (read.scope.kind) {
+    case 'pull-request': {
+      const prKey = pullRequestKey(read.scope.repoUuid, read.scope.prId);
+      const result = await deleteTrailOfPullRequest(prKey);
+      return report('pull-request', `the pull request ${prKey}`, read.requestedBy, result);
+    }
+    case 'repository': {
+      const repoUuid = repositoryUuid(read.scope.repoUuid);
+      const result = await deleteTrailOfRepository(repoUuid);
+      return report('repository', `the repository ${repoUuid}`, read.requestedBy, result);
+    }
+    case 'installation': {
+      const result = await deleteTrailOfInstallation();
+      return report('installation', 'every row of the installation', read.requestedBy, result);
+    }
+  }
+}
+
+/**
+ * The answer of a request.
+ *
+ * A request that could not remove everything says so out loud: the rows
+ * that went are counted, and what stayed behind is named.
+ *
+ * @param scope the scope that was forgotten
+ * @param forgotten what was forgotten, in the words of the request
+ * @param requestedBy the account that asked for it
+ * @param result what the store removed
+ * @returns the answer of the request
+ */
+function report(
+  scope: TrailScopeKind,
+  forgotten: string,
+  requestedBy: string,
+  result: { removed: TrailDeletion; failed: readonly string[] },
+): TrailForgettingReport {
+  if (result.failed.length > 0) {
+    // Something was left behind, and the site has to hear it from the
+    // answer and not only from the log.
+    console.warn(
+      `pranata: the trail of ${forgotten} was not removed whole: ${result.failed.join('; ')}`,
+    );
+  }
+  return {
+    scope,
+    forgotten,
+    requestedBy,
+    removed: result.removed,
+    failed: result.failed,
+    notRemoved: notRemovedOf(scope),
+  };
+}
+
+/**
+ * The request, as it was read.
+ *
+ * The request comes from outside the module — from a surface of the app,
+ * and from there from a person — so it is read the way the platform
+ * payloads are read: what it says that the module does not know is
+ * refused, and what it leaves out is not filled in with a guess.
+ *
+ * @param request the request as it arrived
+ * @returns the request, read
+ */
+function readTrailRequest(request: unknown): TrailForgettingRequest {
+  if (typeof request !== 'object' || request === null) {
+    throw new SqlDataError('refused', 'A request to forget the trail has to be an object.');
+  }
+  const record = request as Record<string, unknown>;
+
+  const requestedBy = textOf(record.requestedBy);
+  if (requestedBy === null) {
     throw new SqlDataError(
       'refused',
       'A request to forget the trail has to say who asked for it.',
     );
   }
 
-  const scope = request.scope;
-  switch (scope.kind) {
-    case 'pull-request': {
-      const prKey = pullRequestKey(scope.repoUuid, scope.prId);
-      const removed = await deleteTrailOfPullRequest(prKey);
-      return { scope: 'pull-request', removed, notRemoved: NOT_REMOVED };
-    }
-    case 'repository': {
-      const removed = await deleteTrailOfRepository(repositoryUuid(scope.repoUuid));
-      return { scope: 'repository', removed, notRemoved: NOT_REMOVED };
-    }
-    case 'installation': {
-      const removed = await deleteTrailOfInstallation();
-      return { scope: 'installation', removed, notRemoved: NOT_REMOVED };
-    }
+  return { scope: readScope(record.scope), requestedBy };
+}
+
+/**
+ * The scope of a request, as it was read.
+ *
+ * @param scope the scope as it arrived
+ * @returns the scope, read
+ */
+function readScope(scope: unknown): TrailScope {
+  if (typeof scope !== 'object' || scope === null) {
+    throw new SqlDataError(
+      'refused',
+      'A request to forget the trail has to name what is to be forgotten.',
+    );
   }
+  const record = scope as Record<string, unknown>;
+
+  if (record.kind === 'installation') {
+    return { kind: 'installation' };
+  }
+  if (record.kind === 'pull-request') {
+    return {
+      kind: 'pull-request',
+      repoUuid: uuidOf(record.repoUuid),
+      prId: numberOf(record.prId),
+    };
+  }
+  if (record.kind === 'repository') {
+    return { kind: 'repository', repoUuid: uuidOf(record.repoUuid) };
+  }
+  throw new SqlDataError(
+    'refused',
+    'A request to forget the trail has to name a scope the app knows.',
+  );
 }
 
 /**
@@ -152,11 +276,10 @@ export async function forgetTrail(
  * @returns the key of that pull request
  */
 function pullRequestKey(repoUuid: string, prId: number): string {
-  const uuid = repositoryUuid(repoUuid);
   if (!Number.isSafeInteger(prId) || prId <= 0) {
     throw new SqlDataError('refused', 'The number of a pull request has to be a positive number.');
   }
-  return `${uuid}:${prId}`;
+  return `${repositoryUuid(repoUuid)}:${prId}`;
 }
 
 /**
@@ -174,4 +297,43 @@ function repositoryUuid(repoUuid: string): string {
     throw new SqlDataError('refused', 'A repository needs a uuid.');
   }
   return uuid;
+}
+
+/**
+ * A text that is there.
+ *
+ * @param value the value to read
+ * @returns the text, or `null` when it is not a text that is there
+ */
+function textOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text.length === 0 ? null : text;
+}
+
+/**
+ * The uuid of a repository, as it was read.
+ *
+ * @param value the value to read
+ * @returns the uuid, without the braces
+ */
+function uuidOf(value: unknown): string {
+  const text = textOf(value);
+  if (text === null) {
+    throw new SqlDataError('refused', 'A repository needs a uuid.');
+  }
+  return repositoryUuid(text);
+}
+
+/**
+ * The number of a pull request, as it was read.
+ *
+ * @param value the value to read
+ * @returns the number of the pull request
+ */
+function numberOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new SqlDataError('refused', 'The number of a pull request has to be a positive number.');
+  }
+  return value;
 }
