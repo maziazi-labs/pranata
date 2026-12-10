@@ -165,9 +165,11 @@ site — in its own database, so it is not removed here, whatever the scope
 is. The answer names that, so a site is not left to guess.
 
 The **cached verdicts, the reading guides and the cut-off markers** are
-not removed either: they are keyed by the hash of a diff, not by a pull
-request, so a request cannot name them. The verdict and the guide are
-trusted for seven days, and the cut-off marker for an hour.
+not removed either: the verdict and the marker are keyed by the hash of a
+diff and the digest of its context, and the guide by the hash of a diff
+alone — none of them by a pull request, so a request cannot name them.
+The verdict and the guide are trusted for seven days, and the cut-off
+marker for an hour.
 
 **The caller is the authorization.** The module checks that a request says
 who asked for it, and carries that account into the answer so that the

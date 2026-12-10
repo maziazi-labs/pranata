@@ -210,7 +210,7 @@ describe('forgetTrail', () => {
     expect(installation.notRemoved.join(' ')).not.toMatch(/not to the installation/);
   });
 
-  it('names the cached verdicts and the guides as things that are not removed', async () => {
+  it('names the cached verdicts, the guides and the cut-off markers as things that are not removed', async () => {
     const report = await forgetTrail({
       scope: { kind: 'pull-request', repoUuid: 'repo-uuid', prId: 42 },
       requestedBy: 'author-1',
@@ -220,7 +220,9 @@ describe('forgetTrail', () => {
     // them and a forget cannot remove them.
     expect(report.notRemoved.join(' ')).toMatch(/cached verdicts/);
     expect(report.notRemoved.join(' ')).toMatch(/reading guides/);
+    expect(report.notRemoved.join(' ')).toMatch(/cut-off markers/);
     expect(report.notRemoved.join(' ')).toMatch(/seven days/);
+    expect(report.notRemoved.join(' ')).toMatch(/an hour/);
   });
 
   it('names the subject of the counter of the files, for the scope it names', async () => {

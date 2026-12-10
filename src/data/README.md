@@ -342,7 +342,8 @@ ticket — the app deletes its own record of them and nothing else — and it
 does not touch the rows of the other app, because the two apps do not
 share a database. It does not touch the keys of the store either: the
 cached verdicts, the reading guides and the cut-off markers are keyed by
-the hash of a diff and not by a pull request, so a request cannot name
+the hash of a diff and the digest of its context — the guide by the hash
+of the diff alone — and not by a pull request, so a request cannot name
 them. The verdict and the guide are trusted for seven days, and the
 cut-off marker for an hour.
 

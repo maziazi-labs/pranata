@@ -122,7 +122,7 @@ const NOT_REMOVED: readonly string[] = Object.freeze([
   'The pull request itself, its comments and its diff: what the site holds is not ours to delete.',
   'The ticket and the work items: they belong to the site.',
   'The keys in the store: the ones of a pull request that landed or was declined were cleaned then, and the ones of a pull request that is still open are still there — the app is still watching it.',
-  'The cached verdicts, the reading guides and the cut-off markers: they are keyed by the hash of a diff, not by a pull request, so a request cannot name them and they are not removed here. The verdict and the guide are trusted for seven days, and the marker for an hour.',
+  'The cached verdicts, the reading guides and the cut-off markers: the verdict and the marker are keyed by the hash of a diff and the digest of its context, and the guide by the hash of a diff alone — none of them by a pull request, so a request cannot name them and they are not removed here. The verdict and the guide are trusted for seven days, and the marker for an hour.',
   'The rows of the other app: the two apps do not share a database.',
 ]);
 
