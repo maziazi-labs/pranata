@@ -22,20 +22,6 @@ vi.mock('@forge/llm', () => ({
   list: async () => [],
 }));
 
-vi.mock('@forge/kvs', () => ({
-  kvs: {
-    async get() {
-      return undefined;
-    },
-    async set() {
-      return undefined;
-    },
-  },
-  WhereConditions: {
-    beginsWith: (value: string) => ({ condition: 'beginsWith', values: [value] }),
-  },
-}));
-
 /** What the database was asked, and what it answered. */
 const database = vi.hoisted(() => ({
   candidates: [] as unknown[],

@@ -56,23 +56,6 @@ vi.mock('@forge/llm', () => ({
   },
 }));
 
-vi.mock('@forge/kvs', () => ({
-  kvs: {
-    async get() {
-      return undefined;
-    },
-    async set() {
-      return undefined;
-    },
-    async delete() {
-      return undefined;
-    },
-  },
-  WhereConditions: {
-    beginsWith: (value: string) => ({ condition: 'beginsWith', values: [value] }),
-  },
-}));
-
 /** The models the platform offers, when it offers any. */
 const CATALOGUE = [
   {

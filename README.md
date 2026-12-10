@@ -13,9 +13,9 @@ Pranata is therefore **two normal apps on GA features**, each published as its o
 | App | Directory | What it owns | Scopes |
 |---|---|---|---|
 | **Pranata (Bitbucket)** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
-| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:team:atlassian`, `storage:app` |
+| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira` |
 
-The two apps **share no data**: each has its own database, its own key-value store and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
+The two apps **share no data**: each has its own database and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
 
 What that costs is written down rather than hidden: the cross-product join — the diff of a pull request read against the acceptance criteria of its ticket in one request — cannot be built, because one app may not hold both scopes. The pull request app therefore reports the ticket, the comments and the Confluence page as unreadable, and the check says `unknown` with that reason while its deterministic part still runs.
 
@@ -66,8 +66,8 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 ## Tech Stack
 
 - **Platform & Language:** Atlassian Forge (`nodejs22.x`), TypeScript (`strict: true`)
-- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events) in the pull request app; Jira (`issuePanel`, issue trigger, issue assignment), Confluence (architecture context) and Teamwork Graph (`asUser()` curated queries with granular scopes & Jira REST fallback) in the site app; Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`) in the pull request app and `rovo:mcp` in the site app
-- **Storage:** `@forge/kvs` (transition-only state, open-PR index, `audit:{diffHash}:{contextDigest}` caches) and `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, `file_bug_history`) — **one of each per app**, and the two apps never read each other's
+- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events) in the pull request app; Jira (`issuePanel`, issue trigger, issue assignment), Confluence (architecture context) and Teamwork Graph (`asUser()` curated queries with the granular scope & Jira REST fallback) in the site app; Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`) in the pull request app and `rovo:mcp` in the site app
+- **Storage:** `@forge/kvs` (transition-only state, open-PR index, `audit:{diffHash}:{contextDigest}` caches) in the pull request app only, and `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, `file_bug_history`) in each app — the two apps never read each other's
 - **Testing & Tooling:** Vitest, ESLint, Forge CLI (`>= 13.3.0` for `rovo:mcp`)
 
 ## Repository Structure
@@ -140,7 +140,7 @@ src/                       # The code both apps share
    forge deploy
    forge install --product jira
    ```
-   Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:team:atlassian`. `forge tunnel` runs one app at a time, from the directory of that app.
+   Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scope `read:graph:issue:jira`. `forge tunnel` runs one app at a time, from the directory of that app.
 
    The **throwaway probes of the platform measurement** were removed from this repository on purpose: they were registered apps of their own, and nothing in `src/` imported them. The product is deployed from `apps/site` and `apps/bitbucket`.
 6. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
@@ -192,7 +192,7 @@ This checklist is for a site that has **never run this app before** and that is 
 1. Provision a fresh developer site under the other Atlassian account, with Jira, Confluence and Bitbucket. Note whether Rovo is enabled on it.
 2. `npm install` and `forge login` as the other account, then `forge lint`.
 3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`apps/bitbucket/src/modules/check/degradation.test.ts`, `apps/site/src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`) and the manifest contract (`src/manifest.test.ts`, which holds both manifests and the scope split), must be green before anything is deployed.
-4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
+4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scope; record whether it was approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
 5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record the plan of the new site: if it does not have custom merge checks, the check cannot be added at all and the merge gate never runs — record that as a finding rather than a step that cannot be ticked. If it has them but not the *Required* option, record that too: the check then reports and never blocks the merge.
 6. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
 
@@ -203,7 +203,7 @@ Each row is turned on deliberately, one pull request is opened, and the state of
 | # | Turn this off | What must be visible on the pull request |
 |---|---------------|-------------------------------------------|
 | 1 | Rovo (disable it for the site) | The AI part of the check reports `unknown` with the reason that Rovo is not enabled; the deterministic part still runs; the merge gate still answers |
-| 2 | The Teamwork Graph scopes (decline them at install, or use a site without them) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
+| 2 | The Teamwork Graph scope (decline it at install, or use a site without it) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
 | 3 | Confluence (or link a pull request to no page) | The architecture context is reported as unreadable; the check does not claim the code matches the design |
 | 4 | The SQL history (a brand-new site has none) | The check runs; the absence of bug history is not treated as a failure |
 
@@ -270,8 +270,8 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 
 - **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner the panel names. The assignment is made **as the person who pressed it**, and it is offered only when the panel knows a person.
 - **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope.
-- **Teamwork Graph (`read:graph:issue:jira`, `read:graph:team:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
-- **Forge Storage (`storage:app`):** Its own `@forge/kvs` and its own `@forge/sql`. The two apps share no data, and neither may read the store of the other.
+- **Teamwork Graph (`read:graph:issue:jira`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
+- **Forge SQL (`@forge/sql`):** Its own database. The app declares no `storage:app` scope and keeps nothing in a key-value store. The two apps share no data, and neither may read the store of the other.
 - **No pull request scope at all.** This app may not read Bitbucket, so it asks for none.
 
 ## License

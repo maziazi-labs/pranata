@@ -1,12 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readAssignedWorkItems, readTeamMembers } from './twgClient';
+import { readAssignedWorkItems } from './twgClient';
 
 /**
  * The stand-in for `@forge/api`.
@@ -137,12 +137,6 @@ vi.mock('@forge/api', () => {
 
 /** The account id of a person, in the shape the platform gives it. */
 const ACCOUNT_ID = '602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8';
-
-/** The object id of a team. */
-const TEAM_ID = 'team-object-id';
-
-/** The name Jira names the group of the team by. */
-const TEAM_NAME = 'Platform Crew';
 
 /** A body the graph answers with. */
 function graphBody(value: unknown): { status: number; body: string } {
@@ -399,110 +393,6 @@ describe('the work items of a person', () => {
   });
 });
 
-describe('the members of a team', () => {
-  it('reads them from the graph when the graph answers', async () => {
-    fake.graph.push(
-      graphBody({
-        data: {
-          atlassianTeamMembers: connection([
-            { accountId: ACCOUNT_ID, displayName: 'Ada' },
-            { accountId: '702587424:2f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', displayName: 'Grace' },
-          ]),
-        },
-      }),
-    );
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(true);
-    expect(outcome.source).toBe('teamwork-graph');
-    expect(outcome.value).toEqual([
-      { accountId: ACCOUNT_ID, displayName: 'Ada' },
-      { accountId: '702587424:2f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', displayName: 'Grace' },
-    ]);
-  });
-
-  it('asks the graph for the curated field, under the name of the app', async () => {
-    fake.graph.push(graphBody({ data: { atlassianTeamMembers: connection([]) } }));
-
-    await readTeamMembers({ teamId: TEAM_ID, teamName: TEAM_NAME, fallbackRunner: 'app' });
-
-    const call = fake.calls[0];
-    expect(call?.operationName).toBe('pranata_teamMembers');
-    expect(call?.query).toContain('query pranata_teamMembers');
-    expect(call?.query).toContain('atlassianTeamMembers');
-    expect(call?.variables).toEqual({ teamAri: `ari:cloud:identity::team/${TEAM_ID}` });
-  });
-
-  it('falls back to Jira REST when the graph denies the read', async () => {
-    fake.graph.push({ status: 403, body: '' });
-    fake.jira.push(
-      jiraBody({ members: [{ accountId: ACCOUNT_ID, displayName: 'Ada' }], total: 1 }),
-    );
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(true);
-    expect(outcome.source).toBe('jira-rest');
-    expect(outcome.value).toEqual([{ accountId: ACCOUNT_ID, displayName: 'Ada' }]);
-    const jira = fake.calls.find((call) => call.kind === 'jira');
-    expect(jira?.url).toContain('/rest/api/3/group?');
-    expect(jira?.url).toContain('groupname=Platform+Crew');
-    expect(jira?.url).toContain('expand=members');
-  });
-
-  it('fails, and says why, when the graph and the fallback both fail', async () => {
-    fake.graph.push({ status: 401, body: '' });
-    fake.jira.push({ status: 404, body: '' });
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(false);
-    expect(outcome.value).toBeNull();
-    expect(outcome.source).toBeNull();
-    expect(outcome.failure?.code).toBe('not_found');
-    expect(outcome.failure?.reason).toContain('The Teamwork Graph answered 401.');
-  });
-
-  it('refuses a team id that does not fit, without asking anything', async () => {
-    const outcome = await readTeamMembers({
-      teamId: 'a team id with spaces',
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(false);
-    expect(outcome.failure?.code).toBe('refused');
-    expect(fake.calls).toHaveLength(0);
-  });
-
-  it('reads an empty connection as an empty list, and not as a failure', async () => {
-    fake.graph.push(graphBody({ data: { atlassianTeamMembers: connection([]) } }));
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(true);
-    expect(outcome.value).toEqual([]);
-    expect(outcome.failure).toBeNull();
-  });
-});
-
 describe('the bound of the client', () => {
   const APP = fileURLToPath(new URL('../../', import.meta.url));
   const SRC = path.join(APP, 'src');
@@ -664,19 +554,4 @@ describe('the bound of the client', () => {
     expect(reached).toContain(CLIENT);
   });
 
-  it('sees the client in a file that imports it', () => {
-    // The walk reads the imports with the compiler's parser, so it sees the
-    // one in a file of its own and it does not see one in a sentence.
-    const directory = mkdtempSync(path.join(tmpdir(), 'pranata-twg-'));
-    const file = path.join(directory, 'sample.ts');
-    writeFileSync(file, "import { readTeamMembers } from './client';\n", 'utf8');
-    const client = path.join(directory, 'client.ts');
-    writeFileSync(client, 'export const readTeamMembers = 1;\n', 'utf8');
-
-    try {
-      expect([...reachableFiles(file)]).toContain(client);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
 });

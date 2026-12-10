@@ -36,20 +36,6 @@ vi.mock('@forge/llm', () => ({
   list: async () => [],
 }));
 
-vi.mock('@forge/kvs', () => ({
-  kvs: {
-    async get() {
-      return undefined;
-    },
-    async set() {
-      return undefined;
-    },
-  },
-  WhereConditions: {
-    beginsWith: (value: string) => ({ condition: 'beginsWith', values: [value] }),
-  },
-}));
-
 /** What the model answered, and what it was asked. */
 const model = vi.hoisted(() => ({
   answers: [] as unknown[],

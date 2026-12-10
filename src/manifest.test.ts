@@ -288,7 +288,6 @@ const SITE_SCOPES = [
   'write:jira-work',
   'read:page:confluence',
   'read:graph:issue:jira',
-  'read:graph:team:atlassian',
 ];
 
 /**
@@ -562,9 +561,9 @@ describe('the split of the two apps', () => {
   it('holds the site app to the site scopes', () => {
     const scopes = site?.manifest.permissions?.scopes ?? [];
 
-    for (const scope of SITE_SCOPES) expect(scopes).toContain(scope);
-    expect(scopes).toContain('read:graph:issue:jira');
-    expect(scopes).toContain('read:graph:team:atlassian');
+    // The app holds these scopes and no others: a scope it never uses is a
+    // scope a reviewer has to ask about.
+    expect([...scopes].sort()).toEqual([...SITE_SCOPES].sort());
   });
 
   it('keeps a pull request scope and a site scope out of the same app', () => {

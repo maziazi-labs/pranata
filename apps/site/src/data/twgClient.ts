@@ -17,9 +17,9 @@
  *   the caller says, because a caller that runs in a surface where there is
  *   a person may ask for the user, and a caller that runs where there is
  *   none may ask for the app.
- * - **Untrusted text never reaches the query.** The account id and the team
- *   id are validated first, and then handed to the graph as GraphQL
- *   **variables**: only validated text is ever written into a query.
+ * - **Untrusted text never reaches the query.** The account id is validated
+ *   first, and then handed to the graph as a GraphQL **variable**: only
+ *   validated text is ever written into a query.
  * - **The answer is checked, not believed.** A 200 that carries a non-empty
  *   `errors` array, or no `data` object, is a failure — not an empty list.
  * - **Jira REST is the fallback.** A denial, a GraphQL error, an unreadable
@@ -35,7 +35,7 @@
 import api, { route } from '@forge/api';
 import type { APIResponse, Route } from '@forge/api';
 
-import { failureOfStatus, isRecord, readArray, readNumber, readRecord, readString } from '../../../../src/api/http';
+import { failureOfStatus, isRecord, readArray, readRecord, readString } from '../../../../src/api/http';
 import type { ApiFailureCode } from '../../../../src/api/http';
 import type { Degradation } from '../../../../src/core/types';
 
@@ -60,14 +60,6 @@ export const MAX_ENTRIES = 25;
 export const ASSIGNED_WORK_ITEMS_OPERATION = 'pranata_assignedWorkItems';
 
 /**
- * The operation the team-members read runs under.
- *
- * The prefix is the same rule as for the work items: the name of the
- * operation is part of the contract of the app, and not a detail of a call.
- */
-export const TEAM_MEMBERS_OPERATION = 'pranata_teamMembers';
-
-/**
  * The curated root field that holds the work items a user is assigned.
  *
  * It is a curated field of the graph and not a direct object fetch: the live
@@ -75,13 +67,6 @@ export const TEAM_MEMBERS_OPERATION = 'pranata_teamMembers';
  * 2026-11-30.
  */
 const ASSIGNED_WORK_ITEMS_FIELD = 'atlassianUserAssignedJiraWorkItems';
-
-/**
- * The curated root field that holds the members of a team.
- *
- * The catalogue says only that it holds "the users belonging to the team".
- */
-const TEAM_MEMBERS_FIELD = 'atlassianTeamMembers';
 
 /** Where a value came from. */
 export type TwgSource =
@@ -157,14 +142,6 @@ export interface WorkloadItem {
   webUrl: string | null;
 }
 
-/** One member of a team. */
-export interface TeamMember {
-  /** The account id of the member — how Jira names the person. */
-  accountId: string;
-  /** The name the person is shown under. */
-  displayName: string;
-}
-
 /** What the assigned-work-items read needs. */
 export interface AssignedWorkItemsInput {
   /** The person whose workload is read, as an Atlassian account id. */
@@ -173,16 +150,6 @@ export interface AssignedWorkItemsInput {
   fallbackRunner: TwgRunner;
   /** How many entries the read asks for. Bounded at 25. */
   first?: number | undefined;
-}
-
-/** What the team-members read needs. */
-export interface TeamMembersInput {
-  /** The id the graph names the team by — the object id of the team. */
-  teamId: string;
-  /** The name Jira names the group by — the fallback needs it. */
-  teamName: string;
-  /** How the Jira REST fallback runs when the graph does not answer. */
-  fallbackRunner: TwgRunner;
 }
 
 /**
@@ -295,93 +262,6 @@ export async function readAssignedWorkItems(
 }
 
 /**
- * Reads the members of a team.
- *
- * The graph is asked first, and Jira REST is asked when the graph does not
- * answer. The team name is what Jira names the group by, so it is needed
- * even when the graph answers.
- *
- * @param input the team to read, and how the fallback runs
- * @returns the members, or the reason there are none
- */
-export async function readTeamMembers(input: TeamMembersInput): Promise<TwgOutcome<TeamMember[]>> {
-  const teamId = safeTeamId(input.teamId);
-  if (teamId === null) {
-    return failed<TeamMember[]>(
-      'refused',
-      null,
-      'The team id is not one this client will ask the graph about.',
-    );
-  }
-  const teamName = safeTeamName(input.teamName);
-  if (teamName === null) {
-    return failed<TeamMember[]>(
-      'refused',
-      null,
-      'The team name is not one this client will ask Jira about.',
-    );
-  }
-  const first = MAX_ENTRIES;
-
-  const graph = await readGraph(
-    teamMembersQuery(first),
-    { teamAri: `ari:cloud:identity::team/${teamId}` },
-    TEAM_MEMBERS_OPERATION,
-  );
-
-  let graphFailure: TwgFailure;
-  if (graph.ok) {
-    const connection = readConnection(graph.data, TEAM_MEMBERS_FIELD);
-    if (connection.ok) {
-      const members: TeamMember[] = [];
-      let dropped = 0;
-      for (const edge of connection.edges) {
-        const member = readTeamMember(edge);
-        if (member === null) {
-          dropped += 1;
-          continue;
-        }
-        members.push(member);
-      }
-      return {
-        ok: true,
-        value: members,
-        source: 'teamwork-graph',
-        failure: null,
-        complete: dropped === 0 && !connection.hasNextPage,
-        degradations: listDegradations(dropped, connection.hasNextPage),
-      };
-    }
-    graphFailure = connection.failure;
-  } else {
-    graphFailure = graph.failure;
-  }
-
-  const fallback = await readMembersFromJira(input.fallbackRunner, teamName, first);
-  if (fallback.ok) {
-    return {
-      ok: true,
-      value: fallback.value,
-      source: 'jira-rest',
-      failure: null,
-      complete: fallback.complete,
-      degradations: [
-        {
-          status: 'unknown',
-          reason: `${graphFailure.reason} The members come from Jira REST instead.`,
-        },
-      ],
-    };
-  }
-
-  return failed<TeamMember[]>(
-    fallback.failure.code,
-    fallback.failure.status,
-    `${graphFailure.reason} ${fallback.failure.reason}`,
-  );
-}
-
-/**
  * The query that reads the work items assigned to a person.
  *
  * The account id travels as a **variable**, so the text of the query is the
@@ -394,26 +274,6 @@ export async function readTeamMembers(input: TeamMembersInput): Promise<TwgOutco
  */
 function assignedWorkItemsQuery(first: number): string {
   return `query ${ASSIGNED_WORK_ITEMS_OPERATION}($userId: ID!) { ${ASSIGNED_WORK_ITEMS_FIELD}(userId: $userId, first: ${first}) { edges { node { ... on JiraWorkItem { id key summary webUrl } } } pageInfo { hasNextPage endCursor } } }`;
-}
-
-/**
- * The query that reads the members of a team.
- *
- * The team id travels as a **variable**, so the text of the query is the
- * same for every team.
- *
- * The **fields of a member are not documented**: the catalogue says only
- * that the field holds "the users belonging to the team". The selection
- * below is therefore the closest guess the documentation allows, and the
- * answer is read tolerantly — a node that carries the fields somewhere
- * else is still read. A graph that refuses the selection has not answered,
- * so the Jira REST fallback runs and the read goes on.
- *
- * @param first how many entries the query asks for
- * @returns the query, ready to be sent
- */
-function teamMembersQuery(first: number): string {
-  return `query ${TEAM_MEMBERS_OPERATION}($teamAri: ID!) { ${TEAM_MEMBERS_FIELD}(teamAri: $teamAri, first: ${first}) { edges { node { accountId displayName } } pageInfo { hasNextPage endCursor } } }`;
 }
 
 /**
@@ -593,31 +453,6 @@ function readWorkloadItem(edge: unknown): WorkloadItem | null {
 }
 
 /**
- * Reads one member out of an edge of the connection.
- *
- * The fields of a member are not documented, so the node is read in the two
- * places it may carry them: on the node itself, and on the user the node
- * may hold. The account id is what the member is; a name that is not
- * carried falls back to the account id, because a member without a name is
- * still a member.
- *
- * @param edge the entry of the connection
- * @returns the member, or `null` when the edge cannot be read
- */
-function readTeamMember(edge: unknown): TeamMember | null {
-  const node = readRecord(readRecord(edge)?.['node']);
-  if (node === null) return null;
-
-  const held = readRecord(node['user']) ?? node;
-  const accountId = readString(held['accountId']) ?? readString(node['accountId']);
-  if (accountId === null) return null;
-
-  const displayName =
-    readString(held['displayName']) ?? readString(node['displayName']) ?? accountId;
-  return { accountId, displayName };
-}
-
-/**
  * Reads the workload of a person from Jira REST.
  *
  * The search is by assignee, and it asks for the key and the summary — the
@@ -674,57 +509,6 @@ async function readWorkloadFromJira(
     value: items,
     complete: dropped === 0 && issues.length < first,
   };
-}
-
-/**
- * Reads the members of a group from Jira REST.
- *
- * The group is asked for by name, and the members are asked for in the same
- * call. A member without a readable account id is left out; a member whose
- * name is not carried is shown under the account id.
- *
- * @param runner how the call runs
- * @param teamName the name Jira names the group by
- * @param first how many entries the read asks for
- * @returns the members, or the reason there are none
- */
-async function readMembersFromJira(
-  runner: TwgRunner,
-  teamName: string,
-  first: number,
-): Promise<{ ok: true; value: TeamMember[]; complete: boolean } | { ok: false; failure: TwgFailure }> {
-  const query = new URLSearchParams({ groupname: teamName, expand: 'members' });
-  const body = await readJiraJson(runner, route`/rest/api/3/group?${query}`);
-  if (!body.ok) return body;
-
-  const members = readArray(body.value['members']);
-  if (members === null) {
-    return {
-      ok: false,
-      failure: {
-        code: 'unreadable',
-        status: null,
-        reason: 'Jira REST answered the group without a list of members.',
-      },
-    };
-  }
-
-  const read: TeamMember[] = [];
-  let dropped = 0;
-  for (const member of members.slice(0, first)) {
-    const record = readRecord(member);
-    const accountId = readString(record?.['accountId']);
-    if (accountId === null) {
-      dropped += 1;
-      continue;
-    }
-    const displayName = readString(record?.['displayName']) ?? accountId;
-    read.push({ accountId, displayName });
-  }
-
-  const total = readNumber(body.value['total']);
-  const more = total !== null ? total > read.length : members.length >= first;
-  return { ok: true, value: read, complete: dropped === 0 && !more };
 }
 
 /**
@@ -884,34 +668,3 @@ function safeAccountId(value: string): string | null {
     : null;
 }
 
-/**
- * Whether a text is a team id this client will ask about.
- *
- * The id is the object id of the team, and it is one short token: it goes
- * into an ARI, and nothing else.
- *
- * @param value the text to check
- * @returns the team id, or `null` when it is not one
- */
-function safeTeamId(value: string): string | null {
-  return /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
-}
-
-/**
- * Whether a text is a group name this client will ask Jira about.
- *
- * The name goes into a query, and the query is written by the platform, so
- * the name may be anything that is a name — but not a control character,
- * which no group is called.
- *
- * @param value the text to check
- * @returns the name, or `null` when it is not one
- */
-function safeTeamName(value: string): string | null {
-  if (value.length === 0 || value.length > 128) return null;
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) return null;
-  }
-  return value;
-}

@@ -163,15 +163,12 @@ permissions:
     # version 2 endpoint (`src/api/confluence.ts`), and that endpoint is
     # covered by `read:page:confluence` and not by the summary scope.
     - read:page:confluence
-    # The granular scopes of the Teamwork Graph: the one way the app reads a
-    # Jira work item and a team without asking for a site scope of its own.
-    # The client of the app is `src/data/twgClient.ts`, and without these two
-    # scopes the platform's own lint warns that the app calls Teamwork Graph
-    # and does not declare that it may.
+    # The granular scope of the Teamwork Graph: the one way the app reads a
+    # Jira work item without asking for a site scope of its own. The client
+    # of the app is `src/data/twgClient.ts`, and without this scope the
+    # platform's own lint warns that the app calls Teamwork Graph and does
+    # not declare that it may.
     - read:graph:issue:jira
-    - read:graph:team:atlassian
-    # The scope of the app's own storage.
-    - storage:app
 
 resources:
   # The page of the Bug Trace panel: the pull request the bug is probably

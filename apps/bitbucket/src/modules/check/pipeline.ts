@@ -82,7 +82,7 @@ import type {
   PullRequestStatus,
   PrRef,
 } from '../../../../../src/core/types';
-import { auditDiff, readCachedAudit } from '../../../../../src/llm/client';
+import { auditDiff, readCachedAudit } from '../../../../../src/llm/audit';
 import type { LlmOutcome } from '../../../../../src/llm/client';
 import { auditDiffRoom, auditUserMessageBudget, buildAuditPrompt } from '../../../../../src/llm/prompts';
 import type { AuditPromptInput, BuiltPrompt, WrittenRule } from '../../../../../src/llm/prompts';
