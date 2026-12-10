@@ -1994,6 +1994,25 @@ describe('kvsStore — the list of the keys of the index', () => {
     expect(fake.store.get(OPEN_PR_MANIFEST_KEY)).toEqual({ keys: [] });
   });
 
+  it('asks the platform to expire the list of the keys with the index', async () => {
+    // The list lives as long as the entries it names: a list that outlives
+    // them goes on naming pull requests that are no longer open.
+    await upsertOpenPr(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+
+    expect(fake.setOptions.get(OPEN_PR_MANIFEST_KEY)?.ttl).toEqual({
+      value: OPEN_PR_TTL_DAYS,
+      unit: 'DAYS',
+    });
+  });
+
+  it('writes no list when the list cannot be read', async () => {
+    fake.unreadableKeys.add(OPEN_PR_MANIFEST_KEY);
+
+    await expect(upsertOpenPr(eventScope(EVENT), REPO, 7)).rejects.toBeInstanceOf(KvsStoreError);
+
+    expect(fake.setOptions.has(OPEN_PR_MANIFEST_KEY)).toBe(false);
+  });
+
   it('says the index is not complete when the list is not there', async () => {
     fake.switches.failQuery = true;
 
@@ -2103,6 +2122,16 @@ describe('kvsStore — the state of the list of the open pull requests', () => {
       at: new Date(1_700_000_000_000).toISOString(),
       complete: false,
       reason: 'the list of the open pull requests could not be read whole',
+    });
+  });
+
+  it('asks the platform to expire the state of the list with the index', async () => {
+    // The state describes the list, so it lives as long as the list does.
+    await writeOpenPrIndexState(scheduledScope(), true, null, 1_700_000_000_000);
+
+    expect(fake.setOptions.get(OPEN_PR_STATE_KEY)?.ttl).toEqual({
+      value: OPEN_PR_TTL_DAYS,
+      unit: 'DAYS',
     });
   });
 
