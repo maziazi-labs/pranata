@@ -19,6 +19,7 @@ repository rather than in a plan document.
 |---|---|
 | `onMergedFanout.ts` | The fan-out of the merge event: the ownership, the decision, the overlap radar and the cleanup — in that order, each of them standing on its own. |
 | `onRejected.ts` | The handler of the declined event: the cleanup, and nothing else. |
+| `forget.ts` | The forgetting of the trail: what a request from the site names, and what the app says it removed. |
 | `../../core/overlap.ts` | The rule of the overlap: which files of two pull requests are the same file. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title or its description. |
 | `../../api/bitbucket.ts` | The two reads of the platform: who wrote and approved the pull request, and which files it changed. |
@@ -122,6 +123,38 @@ request — belongs to the Watch module's own work: the fan-out calls
 `runOverlapRadar()`, and the radar of the Watch module moves the state,
 posts the comment and asks the model for one sentence.
 
+## The forgetting of the trail
+
+The trail is kept on purpose — it is the record of what a pull request
+delivered. But a customer who needs one pull request, one repository or a
+whole installation to be forgotten needs a way to ask for it that does not
+involve uninstalling the app and losing the working surface with it.
+
+`forget.ts` is that way, and it is **the decision of what is to be
+deleted** — the data layer below it is the hand that does it.
+
+| Scope | What is removed |
+|---|---|
+| one pull request | its ownership row, its files, its decisions and the rows of the bug history that name it |
+| one repository | every row whose key begins with the uuid of that repository and a colon |
+| the whole installation | every row of every table of this app's database |
+
+Three rules shape it:
+
+- **A delete is a request from the site, and it is reported.** The request
+  carries the account that asked for it, and a request without one is
+  refused: the app never deletes its own record on its own. The answer
+  carries the number of rows that were removed.
+- **The app deletes its own record and nothing else.** A forgotten pull
+  request is still a pull request, its comments are still there and the
+  ticket is still the ticket. The answer says so out loud.
+- **The two apps do not share a database.** What this app forgets is what
+  this app holds; the rows of the other app are its own.
+
+The surface that carries the request is not part of this module: it is the
+decision of the platform where a person may press something, and the
+manifest of the app is where that is written down.
+
 ## The trigger
 
 | Event | Handler | What it does |
@@ -138,3 +171,5 @@ posts the comment and asks the model for one sentence.
 | The ownership row stays under a kilobyte when the title is enormous | A title that is written whole into a row that is bound. |
 | Nothing is read when the event carries no repository, no number, or is not about a pull request | A handler that reads the outside world for an event it was not written for. |
 | A declined pull request writes nothing down | An ownership that is written for a pull request that delivered nothing. |
+| A request that does not say who asked for it is refused, and nothing is deleted | The app deleting its own record on its own. |
+| The answer names the pull request, the comments and the diff as things that are **not** removed | A site that thinks the pull request itself is gone. |

@@ -259,6 +259,10 @@ statement is a query that fails.
 | `deleteOwnershipFiles` | one `DELETE` of the files of the pull request, run before the new ones go in, so a pull request that changed fewer files the second time does not keep the files it no longer has |
 | `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE` so a file that is already there is updated rather than refused |
 | `deleteOwnership` | one `DELETE` of the pull request, after its files |
+| `deleteDeliveryEvents`, `deleteFileBugHistory` | one `DELETE` each: the decisions of the pull request, and the rows of the bug history that name it |
+| `deleteOwnershipFilesOfRepository`, `deleteOwnershipOfRepository`, `deleteDeliveryEventsOfRepository`, `deleteFileBugHistoryOfRepository` | one `DELETE` each, with `WHERE pr_key LIKE ?` (or `last_pr_key LIKE ?`) and the pattern `{repoUuid}:%`. The uuid carries no wildcard — a uuid that does is refused — so the pattern names the rows of one repository and the rows of no other |
+| `deleteAllOwnershipFiles`, `deleteAllOwnership`, `deleteAllDeliveryEvents`, `deleteAllFileBugHistory` | one `DELETE` each, with no condition: every row of the table |
+| `countOwnershipOfPullRequest`, `countOwnershipFilesOfPullRequest`, `countDeliveryEventsOfPullRequest`, `countFileBugHistoryOfPullRequest`, `countOwnershipOfRepository`, `countOwnershipFilesOfRepository`, `countDeliveryEventsOfRepository`, `countFileBugHistoryOfRepository`, `countAllOwnership`, `countAllOwnershipFiles`, `countAllDeliveryEvents`, `countAllFileBugHistory` | one `SELECT COUNT(*)` each: the rows a delete is about to remove |
 | `recordDeliveryEvent` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a trigger that is retried writes one decision |
 | `insertFileBugHistory` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date **and** the pull request, so the two always belong to the same bug |
 | `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
@@ -276,6 +280,34 @@ holds one row per decision a person took, so it grows with the decisions
 the app makes and not with the traffic it sees. A `COUNT(*)` that answers
 without a row is refused rather than read as zero: zero decisions is a
 number the dashboard would draw.
+
+### The forgetting of the trail
+
+The trail is kept on purpose, but a customer who needs it to be forgotten
+needs a way to ask. The data layer answers three scopes, and **who may
+ask and what a request means is the decision of the module above** — the
+Trace module of the pull request app owns that, in
+`apps/bitbucket/src/modules/trace/forget.ts`.
+
+| Scope | What is removed |
+|---|---|
+| one pull request | its ownership row, its files, its decisions and the rows of the bug history that name it |
+| one repository | every row whose key begins with the uuid of that repository and a colon |
+| the whole installation | every row of every table of this app's database |
+
+**The answer says how many rows were removed.** The rows are counted
+before the delete, and the number the engine reports for the write is
+preferred when it reports one — a runtime that answers a write with a list
+of rows has said nothing about the count, and the count taken before the
+delete is used then. The count is by table, because the tables are what
+the trail is made of: `prOwnership`, `prOwnershipFile`, `deliveryEvent`
+and `fileBugHistory`.
+
+**What a delete does not do** is as much a part of the contract as what
+it does: it does not touch the pull request, its comments, its diff or the
+ticket — the app deletes its own record of them and nothing else — and it
+does not touch the rows of the other app, because the two apps do not
+share a database.
 
 ### What is bounded
 

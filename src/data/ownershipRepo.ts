@@ -357,6 +357,34 @@ ON DUPLICATE KEY UPDATE
   summary = VALUES(summary)`,
   deleteOwnershipFiles: `DELETE FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key = ?`,
   deleteOwnership: `DELETE FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key = ?`,
+  /**
+   * The deletes of the rest of the trail of one pull request.
+   *
+   * The row and its files are the ownership; the decisions of the pull
+   * request and the rows of the bug history that name it are the rest of
+   * what the app keeps about it. A trail that is forgotten halfway is a
+   * trail that is still there.
+   */
+  deleteDeliveryEvents: `DELETE FROM ${DELIVERY_EVENT_TABLE} WHERE pr_key = ?`,
+  deleteFileBugHistory: `DELETE FROM ${FILE_BUG_HISTORY_TABLE} WHERE last_pr_key = ?`,
+  /**
+   * The deletes of a whole repository.
+   *
+   * A pull request is named by its key, `{repoUuid}:{prId}`, so the rows of
+   * one repository are the rows whose key begins with the uuid of that
+   * repository and a colon. The uuid carries no wildcard — the module
+   * refuses one that does — so the pattern names the rows of one
+   * repository and nothing else.
+   */
+  deleteOwnershipFilesOfRepository: `DELETE FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key LIKE ?`,
+  deleteOwnershipOfRepository: `DELETE FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key LIKE ?`,
+  deleteDeliveryEventsOfRepository: `DELETE FROM ${DELIVERY_EVENT_TABLE} WHERE pr_key LIKE ?`,
+  deleteFileBugHistoryOfRepository: `DELETE FROM ${FILE_BUG_HISTORY_TABLE} WHERE last_pr_key LIKE ?`,
+  /** The deletes of a whole installation: every row of every table. */
+  deleteAllOwnershipFiles: `DELETE FROM ${PR_OWNERSHIP_FILE_TABLE}`,
+  deleteAllOwnership: `DELETE FROM ${PR_OWNERSHIP_TABLE}`,
+  deleteAllDeliveryEvents: `DELETE FROM ${DELIVERY_EVENT_TABLE}`,
+  deleteAllFileBugHistory: `DELETE FROM ${FILE_BUG_HISTORY_TABLE}`,
   insertOwnershipFiles: `INSERT INTO ${PR_OWNERSHIP_FILE_TABLE} (pr_key, file_path, module_prefix) VALUES `,
   updateOwnershipFile: `ON DUPLICATE KEY UPDATE module_prefix = VALUES(module_prefix)`,
   recordDeliveryEvent: `INSERT INTO ${DELIVERY_EVENT_TABLE} (pr_key, event_type, actor_id, occurred_at, detail)
@@ -439,6 +467,30 @@ FROM ${PR_OWNERSHIP_TABLE}
 WHERE pr_key = ?`,
   countDeliveryEvents: `SELECT COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE}`,
   countDeliveryEventsByType: `SELECT event_type, COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE} GROUP BY event_type`,
+  /**
+   * The counts of what a delete is about to remove.
+   *
+   * A delete is asked to say how many rows it removed, and the engine
+   * answers that with the rows it changed — but the answer of a write is
+   * not the answer of every runtime, so the rows are counted before the
+   * delete as well, and the count of the engine is preferred when it comes.
+   *
+   * The count of the whole installation carries a condition that is true of
+   * every row, so that the statement of the whole installation is not the
+   * same text as the statement of one pull request.
+   */
+  countOwnershipOfPullRequest: `SELECT COUNT(*) AS total FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key = ?`,
+  countOwnershipFilesOfPullRequest: `SELECT COUNT(*) AS total FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key = ?`,
+  countDeliveryEventsOfPullRequest: `SELECT COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE} WHERE pr_key = ?`,
+  countFileBugHistoryOfPullRequest: `SELECT COUNT(*) AS total FROM ${FILE_BUG_HISTORY_TABLE} WHERE last_pr_key = ?`,
+  countOwnershipOfRepository: `SELECT COUNT(*) AS total FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key LIKE ?`,
+  countOwnershipFilesOfRepository: `SELECT COUNT(*) AS total FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key LIKE ?`,
+  countDeliveryEventsOfRepository: `SELECT COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE} WHERE pr_key LIKE ?`,
+  countFileBugHistoryOfRepository: `SELECT COUNT(*) AS total FROM ${FILE_BUG_HISTORY_TABLE} WHERE last_pr_key LIKE ?`,
+  countAllOwnership: `SELECT COUNT(*) AS total FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key IS NOT NULL`,
+  countAllOwnershipFiles: `SELECT COUNT(*) AS total FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key IS NOT NULL`,
+  countAllDeliveryEvents: `SELECT COUNT(*) AS total FROM ${DELIVERY_EVENT_TABLE} WHERE pr_key IS NOT NULL`,
+  countAllFileBugHistory: `SELECT COUNT(*) AS total FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path IS NOT NULL`,
 } as const;
 
 /**
@@ -780,18 +832,24 @@ async function selectRows<Row>(
 /**
  * Runs a statement that writes.
  *
+ * The answer of a write is the number of rows it changed, when the engine
+ * reports one. The number is handed back so that a delete can say how much
+ * it removed — and when the engine reports nothing, the number is `null`
+ * and the caller falls back to the count it took before the write.
+ *
  * @param query the statement to run
  * @param params the values to bind
  * @param subject what the statement is about, for the sentence a person reads
- * @returns nothing
+ * @returns how many rows the write changed, or `null` when the engine said nothing
  */
 async function runWrite(
   query: string,
   params: readonly unknown[],
   subject: string,
-): Promise<void> {
+): Promise<number | null> {
   try {
-    await sql.prepare<UpdateQueryResponse>(query).bindParams(...params).execute();
+    const result = await sql.prepare<UpdateQueryResponse>(query).bindParams(...params).execute();
+    return affectedRowsOf(result.rows);
   } catch (error) {
     throw new SqlDataError(
       'unavailable',
@@ -799,6 +857,50 @@ async function runWrite(
       error,
     );
   }
+}
+
+/**
+ * The number of rows a write changed.
+ *
+ * The rows of a write are the answer of the engine, and the answer is a
+ * number when the engine reports one. A runtime that hands the rows of a
+ * write back as a list has said nothing about the count, and `null` is what
+ * that is read as — a count is never invented out of a list.
+ *
+ * @param rows the rows the engine answered with
+ * @returns how many rows the write changed, or `null` when it is not known
+ */
+function affectedRowsOf(rows: unknown): number | null {
+  if (typeof rows !== 'object' || rows === null || !('affectedRows' in rows)) {
+    return null;
+  }
+  return asCount((rows as { affectedRows: unknown }).affectedRows);
+}
+
+/**
+ * How many rows a statement counts.
+ *
+ * A `COUNT(*)` answers with exactly one row, so an answer without a row is
+ * a malformed answer and not a table that holds nothing. It is refused
+ * rather than read as zero, because zero is a number the caller would
+ * report as what was removed.
+ *
+ * @param query the statement to run
+ * @param params the values to bind
+ * @param subject what the statement is about, for the sentence a person reads
+ * @returns the number of rows the statement counted
+ */
+async function countRows(
+  query: string,
+  params: readonly unknown[],
+  subject: string,
+): Promise<number> {
+  const rows = await selectRows<DeliveryEventTotalRow>(query, params, subject);
+  const total = asCount(rows[0]?.total);
+  if (total === null) {
+    throw new SqlDataError('invalid', `The count of ${subject} does not make sense.`);
+  }
+  return total;
 }
 
 /**
@@ -915,19 +1017,237 @@ export async function saveOwnership(record: OwnershipRecord): Promise<void> {
 }
 
 /**
+ * How many rows of the trail a request removed.
+ *
+ * The count is by table, because the tables are what the trail is made of:
+ * the ownership row, the files of the pull request, the decisions of the
+ * pull request and the rows of the bug history that name it.
+ */
+export interface TrailDeletion {
+  /** The rows of the ownership table. */
+  prOwnership: number;
+  /** The rows of the files of the pull requests. */
+  prOwnershipFile: number;
+  /** The rows of the delivery log. */
+  deliveryEvent: number;
+  /** The rows of the bug history that named the pull requests. */
+  fileBugHistory: number;
+}
+
+/**
  * Forgets a merged pull request.
  *
  * The engine has no foreign keys, so the files go first and the pull
  * request after: the reverse order would leave files behind that point at
  * nothing.
  *
+ * The rows are counted before they are removed, so the answer can say how
+ * many rows went even when the engine does not report what its delete
+ * changed.
+ *
  * @param prKey the pull request, as `{repoUuid}:{prId}`
- * @returns nothing
+ * @returns how many rows were removed
  */
-export async function deleteOwnership(prKey: string): Promise<void> {
+export async function deleteOwnership(
+  prKey: string,
+): Promise<Pick<TrailDeletion, 'prOwnership' | 'prOwnershipFile'>> {
   await ensureSchema();
-  await runWrite(STATEMENTS.deleteOwnershipFiles, [prKey], `the files of ${prKey}`);
-  await runWrite(STATEMENTS.deleteOwnership, [prKey], `the pull request ${prKey}`);
+  const filesBefore = await countRows(
+    STATEMENTS.countOwnershipFilesOfPullRequest,
+    [prKey],
+    `the files of ${prKey}`,
+  );
+  const ownershipBefore = await countRows(
+    STATEMENTS.countOwnershipOfPullRequest,
+    [prKey],
+    `the pull request ${prKey}`,
+  );
+  const files = await runWrite(STATEMENTS.deleteOwnershipFiles, [prKey], `the files of ${prKey}`);
+  const ownership = await runWrite(STATEMENTS.deleteOwnership, [prKey], `the pull request ${prKey}`);
+  return {
+    prOwnershipFile: files ?? filesBefore,
+    prOwnership: ownership ?? ownershipBefore,
+  };
+}
+
+/**
+ * Forgets the whole trail of one pull request.
+ *
+ * This is the trail of the pull request and nothing else: its ownership
+ * row, its files, the decisions it was part of and the rows of the bug
+ * history that name it. The pull request itself, its comments and its diff
+ * are not ours to delete — the app only deletes its own record of them.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @returns how many rows were removed, by table
+ */
+export async function deleteTrailOfPullRequest(prKey: string): Promise<TrailDeletion> {
+  await ensureSchema();
+
+  const eventsBefore = await countRows(
+    STATEMENTS.countDeliveryEventsOfPullRequest,
+    [prKey],
+    `the decisions of ${prKey}`,
+  );
+  const historyBefore = await countRows(
+    STATEMENTS.countFileBugHistoryOfPullRequest,
+    [prKey],
+    `the bug history of ${prKey}`,
+  );
+
+  const ownership = await deleteOwnership(prKey);
+  const events = await runWrite(
+    STATEMENTS.deleteDeliveryEvents,
+    [prKey],
+    `the decisions of ${prKey}`,
+  );
+  const history = await runWrite(
+    STATEMENTS.deleteFileBugHistory,
+    [prKey],
+    `the bug history of ${prKey}`,
+  );
+
+  return {
+    prOwnership: ownership.prOwnership,
+    prOwnershipFile: ownership.prOwnershipFile,
+    deliveryEvent: events ?? eventsBefore,
+    fileBugHistory: history ?? historyBefore,
+  };
+}
+
+/**
+ * Forgets the trail of every pull request of one repository.
+ *
+ * The rows of a repository are the rows whose key begins with the uuid of
+ * that repository, because a key is `{repoUuid}:{prId}`. The uuid carries
+ * no wildcard — a uuid that does is refused — so the pattern names the
+ * rows of one repository and the rows of no other.
+ *
+ * @param repoUuid the repository, as the uuid the platform spells
+ * @returns how many rows were removed, by table
+ */
+export async function deleteTrailOfRepository(repoUuid: string): Promise<TrailDeletion> {
+  const prefix = repositoryPrefix(repoUuid);
+  await ensureSchema();
+
+  const ownershipBefore = await countRows(
+    STATEMENTS.countOwnershipOfRepository,
+    [prefix],
+    'the ownership rows of the repository',
+  );
+  const filesBefore = await countRows(
+    STATEMENTS.countOwnershipFilesOfRepository,
+    [prefix],
+    'the file rows of the repository',
+  );
+  const eventsBefore = await countRows(
+    STATEMENTS.countDeliveryEventsOfRepository,
+    [prefix],
+    'the decisions of the repository',
+  );
+  const historyBefore = await countRows(
+    STATEMENTS.countFileBugHistoryOfRepository,
+    [prefix],
+    'the bug history of the repository',
+  );
+
+  const files = await runWrite(
+    STATEMENTS.deleteOwnershipFilesOfRepository,
+    [prefix],
+    'the files of the repository',
+  );
+  const ownership = await runWrite(
+    STATEMENTS.deleteOwnershipOfRepository,
+    [prefix],
+    'the pull requests of the repository',
+  );
+  const events = await runWrite(
+    STATEMENTS.deleteDeliveryEventsOfRepository,
+    [prefix],
+    'the decisions of the repository',
+  );
+  const history = await runWrite(
+    STATEMENTS.deleteFileBugHistoryOfRepository,
+    [prefix],
+    'the bug history of the repository',
+  );
+
+  return {
+    prOwnership: ownership ?? ownershipBefore,
+    prOwnershipFile: files ?? filesBefore,
+    deliveryEvent: events ?? eventsBefore,
+    fileBugHistory: history ?? historyBefore,
+  };
+}
+
+/**
+ * Forgets every row of the database of the app.
+ *
+ * This is the whole installation and nothing else: the rows of the app's
+ * own database. The other app has a database of its own — the two do not
+ * share one — so the rows of the other app are not touched by this.
+ *
+ * @returns how many rows were removed, by table
+ */
+export async function deleteTrailOfInstallation(): Promise<TrailDeletion> {
+  await ensureSchema();
+
+  const ownershipBefore = await countRows(
+    STATEMENTS.countAllOwnership,
+    [],
+    'the ownership rows of the installation',
+  );
+  const filesBefore = await countRows(
+    STATEMENTS.countAllOwnershipFiles,
+    [],
+    'the file rows of the installation',
+  );
+  const eventsBefore = await countRows(
+    STATEMENTS.countAllDeliveryEvents,
+    [],
+    'the decisions of the installation',
+  );
+  const historyBefore = await countRows(
+    STATEMENTS.countAllFileBugHistory,
+    [],
+    'the bug history of the installation',
+  );
+
+  const files = await runWrite(STATEMENTS.deleteAllOwnershipFiles, [], 'the files of the installation');
+  const ownership = await runWrite(STATEMENTS.deleteAllOwnership, [], 'the ownership rows of the installation');
+  const events = await runWrite(STATEMENTS.deleteAllDeliveryEvents, [], 'the decisions of the installation');
+  const history = await runWrite(STATEMENTS.deleteAllFileBugHistory, [], 'the bug history of the installation');
+
+  return {
+    prOwnership: ownership ?? ownershipBefore,
+    prOwnershipFile: files ?? filesBefore,
+    deliveryEvent: events ?? eventsBefore,
+    fileBugHistory: history ?? historyBefore,
+  };
+}
+
+/**
+ * The pattern that names the rows of one repository.
+ *
+ * A key is `{repoUuid}:{prId}`, so the rows of one repository are the rows
+ * whose key begins with the uuid of that repository and a colon.
+ *
+ * The uuid carries no wildcard: a `%` or an `_` in it would make the
+ * pattern name rows of another repository as well, so a uuid that carries
+ * one is refused rather than repaired.
+ *
+ * @param repoUuid the repository, as the uuid the platform spells
+ * @returns the pattern that names the rows of that repository
+ */
+function repositoryPrefix(repoUuid: string): string {
+  const uuid = repoUuid.trim();
+  if (uuid.length === 0) {
+    throw new SqlDataError('refused', 'The repository needs a uuid.');
+  }
+  if (/[%_\\]/.test(uuid)) {
+    throw new SqlDataError('refused', 'The uuid of a repository cannot carry a wildcard.');
+  }
+  return `${uuid}:%`;
 }
 
 /**

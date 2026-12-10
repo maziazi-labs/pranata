@@ -29,7 +29,7 @@ const fake = vi.hoisted(() => {
   const answers = new Map<string, unknown[]>();
   const applied = new Set<string>();
   const enqueued = new Map<string, string>();
-  const switches = { fail: false, failSchema: false };
+  const switches = { fail: false, failSchema: false, affectedRows: null as number | null };
 
   /** The rows a statement is answered with, by a word of its text. */
   function answerFor(query: string): unknown[] {
@@ -60,6 +60,12 @@ const fake = vi.hoisted(() => {
         }
         if (query.trimStart().startsWith('SELECT')) {
           return { rows: answerFor(query) };
+        }
+        if (switches.affectedRows !== null) {
+          // The answer of a write: the number of rows it changed. A
+          // runtime that hands a write back a list of rows has said
+          // nothing about the count, and that is what the switch leaves.
+          return { rows: { affectedRows: switches.affectedRows } };
         }
         return { rows: [] };
       },
@@ -134,6 +140,30 @@ function answer(fragment: string, rows: unknown[]) {
   fake.answers.set(fragment, rows);
 }
 
+/** The counts of the trail of one pull request. */
+function answerTrailCounts() {
+  answer('FROM pr_ownership WHERE pr_key = ?', [{ total: 1 }]);
+  answer('FROM pr_ownership_file WHERE pr_key = ?', [{ total: 3 }]);
+  answer('FROM delivery_event WHERE pr_key = ?', [{ total: 2 }]);
+  answer('FROM file_bug_history WHERE last_pr_key = ?', [{ total: 0 }]);
+}
+
+/** The counts of the trail of one repository. */
+function answerRepositoryCounts() {
+  answer('FROM pr_ownership WHERE pr_key LIKE ?', [{ total: 4 }]);
+  answer('FROM pr_ownership_file WHERE pr_key LIKE ?', [{ total: 5 }]);
+  answer('FROM delivery_event WHERE pr_key LIKE ?', [{ total: 6 }]);
+  answer('FROM file_bug_history WHERE last_pr_key LIKE ?', [{ total: 7 }]);
+}
+
+/** The counts of the whole installation. */
+function answerInstallationCounts() {
+  answer('FROM pr_ownership WHERE pr_key IS NOT NULL', [{ total: 8 }]);
+  answer('FROM pr_ownership_file WHERE pr_key IS NOT NULL', [{ total: 9 }]);
+  answer('FROM delivery_event WHERE pr_key IS NOT NULL', [{ total: 10 }]);
+  answer('FROM file_bug_history WHERE file_path IS NOT NULL', [{ total: 11 }]);
+}
+
 beforeEach(() => {
   // Every test gets a fresh module, so that the module's memory of having
   // applied the schema does not leak from one test into the next.
@@ -144,6 +174,7 @@ beforeEach(() => {
   fake.enqueued.clear();
   fake.switches.fail = false;
   fake.switches.failSchema = false;
+  fake.switches.affectedRows = null;
 });
 
 describe('the statements of the repository', () => {
@@ -329,6 +360,8 @@ describe('saveOwnership', () => {
 describe('deleteOwnership', () => {
   it('removes the files before the pull request', async () => {
     const repo = await import('./ownershipRepo');
+    answer('FROM pr_ownership WHERE pr_key = ?', [{ total: 1 }]);
+    answer('FROM pr_ownership_file WHERE pr_key = ?', [{ total: 2 }]);
 
     await repo.deleteOwnership(PR_KEY);
 
@@ -337,6 +370,138 @@ describe('deleteOwnership', () => {
     expect(deletes[0]?.query).toContain('pr_ownership_file');
     expect(deletes[1]?.query).toContain('pr_ownership');
     expect(deletes[0]?.params).toEqual([PR_KEY]);
+  });
+
+  it('says how many rows it removed', async () => {
+    const repo = await import('./ownershipRepo');
+    answer('FROM pr_ownership WHERE pr_key = ?', [{ total: 1 }]);
+    answer('FROM pr_ownership_file WHERE pr_key = ?', [{ total: 2 }]);
+
+    const removed = await repo.deleteOwnership(PR_KEY);
+
+    expect(removed).toEqual({ prOwnership: 1, prOwnershipFile: 2 });
+  });
+
+  it('prefers the number of the engine when the engine reports one', async () => {
+    const repo = await import('./ownershipRepo');
+    answer('FROM pr_ownership WHERE pr_key = ?', [{ total: 1 }]);
+    answer('FROM pr_ownership_file WHERE pr_key = ?', [{ total: 2 }]);
+    fake.switches.affectedRows = 7;
+
+    const removed = await repo.deleteOwnership(PR_KEY);
+
+    expect(removed).toEqual({ prOwnership: 7, prOwnershipFile: 7 });
+  });
+});
+
+describe('deleteTrailOfPullRequest', () => {
+  it('removes the row, the files, the decisions and the bug history of the pull request', async () => {
+    const repo = await import('./ownershipRepo');
+    answerTrailCounts();
+
+    await repo.deleteTrailOfPullRequest(PR_KEY);
+
+    const deletes = calls().filter((call) => call.query.startsWith('DELETE FROM'));
+    expect(deletes.map((call) => call.query)).toEqual([
+      'DELETE FROM pr_ownership_file WHERE pr_key = ?',
+      'DELETE FROM pr_ownership WHERE pr_key = ?',
+      'DELETE FROM delivery_event WHERE pr_key = ?',
+      'DELETE FROM file_bug_history WHERE last_pr_key = ?',
+    ]);
+    // Every delete names the pull request and nothing else, so a pull
+    // request that was not named is not touched.
+    for (const call of deletes) {
+      expect(call.params).toEqual([PR_KEY]);
+    }
+  });
+
+  it('says how many rows it removed', async () => {
+    const repo = await import('./ownershipRepo');
+    answerTrailCounts();
+
+    const removed = await repo.deleteTrailOfPullRequest(PR_KEY);
+
+    expect(removed).toEqual({
+      prOwnership: 1,
+      prOwnershipFile: 3,
+      deliveryEvent: 2,
+      fileBugHistory: 0,
+    });
+  });
+});
+
+describe('deleteTrailOfRepository', () => {
+  it('removes the rows of one repository and no other', async () => {
+    const repo = await import('./ownershipRepo');
+    answerRepositoryCounts();
+
+    await repo.deleteTrailOfRepository('repo-uuid');
+
+    const deletes = calls().filter((call) => call.query.startsWith('DELETE FROM'));
+    expect(deletes.map((call) => call.query)).toEqual([
+      'DELETE FROM pr_ownership_file WHERE pr_key LIKE ?',
+      'DELETE FROM pr_ownership WHERE pr_key LIKE ?',
+      'DELETE FROM delivery_event WHERE pr_key LIKE ?',
+      'DELETE FROM file_bug_history WHERE last_pr_key LIKE ?',
+    ]);
+    // The pattern names the rows of one repository: the uuid of that
+    // repository and a colon. The rows of another repository begin with
+    // another uuid, so they are not named.
+    for (const call of deletes) {
+      expect(call.params).toEqual(['repo-uuid:%']);
+    }
+  });
+
+  it('says how many rows it removed', async () => {
+    const repo = await import('./ownershipRepo');
+    answerRepositoryCounts();
+
+    const removed = await repo.deleteTrailOfRepository('repo-uuid');
+
+    expect(removed).toEqual({
+      prOwnership: 4,
+      prOwnershipFile: 5,
+      deliveryEvent: 6,
+      fileBugHistory: 7,
+    });
+  });
+
+  it('refuses a uuid that carries a wildcard', async () => {
+    const repo = await import('./ownershipRepo');
+
+    await expect(repo.deleteTrailOfRepository('repo_uuid')).rejects.toThrow(/wildcard/);
+    expect(calls().filter((call) => call.query.startsWith('DELETE FROM'))).toHaveLength(0);
+  });
+});
+
+describe('deleteTrailOfInstallation', () => {
+  it('removes every row of every table', async () => {
+    const repo = await import('./ownershipRepo');
+    answerInstallationCounts();
+
+    await repo.deleteTrailOfInstallation();
+
+    const deletes = calls().filter((call) => call.query.startsWith('DELETE FROM'));
+    expect(deletes.map((call) => call.query)).toEqual([
+      'DELETE FROM pr_ownership_file',
+      'DELETE FROM pr_ownership',
+      'DELETE FROM delivery_event',
+      'DELETE FROM file_bug_history',
+    ]);
+  });
+
+  it('says how many rows it removed', async () => {
+    const repo = await import('./ownershipRepo');
+    answerInstallationCounts();
+
+    const removed = await repo.deleteTrailOfInstallation();
+
+    expect(removed).toEqual({
+      prOwnership: 8,
+      prOwnershipFile: 9,
+      deliveryEvent: 10,
+      fileBugHistory: 11,
+    });
   });
 });
 
