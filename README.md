@@ -274,6 +274,11 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 - **Forge Storage (`storage:app`):** Its own `@forge/kvs` and its own `@forge/sql`. The two apps share no data, and neither may read the store of the other.
 - **No pull request scope at all.** This app may not read Bitbucket, so it asks for none.
 
+The answers these scopes imply for the Marketplace's **Privacy & Security**
+tab, and the console steps to resubmit, are written down in
+[`MARKETPLACE.md`](MARKETPLACE.md) — the section *"The Privacy & Security tab,
+and the steps to resubmit"*.
+
 ## License
 
 [MIT](LICENSE)
