@@ -523,5 +523,7 @@ and the read says so rather than passing a part of a list for the whole.
 
 This client is **never imported by a trigger module**. The graph runs as the
 person who is looking, and a trigger has no person: `requestTeamworkGraph`
-does not exist there. `apps/site/src/data/twgClient.test.ts` reads the sources of
-every module of the app and fails when one of them imports this client.
+does not exist there. `apps/site/src/data/twgClient.test.ts` reads the
+manifest, walks the imports of every trigger handler, and fails when the
+graph is reachable from one of them. The scan is not vacuous: a second test
+asserts that the resolver of the panel **does** reach this client.
