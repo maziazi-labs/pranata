@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.4](https://github.com/maziazi-labs/pranata/compare/v1.11.3...v1.11.4) (2026-12-10)
+
+
+### Bug Fixes
+
+* **mcp:** check that the caller can see the ticket before compiling the brief ([#142](https://github.com/maziazi-labs/pranata/issues/142)) ([48b02ca](https://github.com/maziazi-labs/pranata/commit/48b02cab30f29371d8b8b6a967093592cbd39bd4))
+
 ## [1.11.3](https://github.com/maziazi-labs/pranata/compare/v1.11.2...v1.11.3) (2026-12-10)
 
 
