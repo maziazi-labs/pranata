@@ -6,7 +6,9 @@ Context-aware pull request clearance and post-merge ownership attribution built 
 
 The Atlassian platform does not let one Forge app hold a pull request scope and a site scope at the same time: an app that reads Bitbucket may not read Jira, Confluence or the Teamwork Graph, and an app that reads a site may not read Bitbucket. The rule is the platform's, not Pranata's, and it is measured — the lint of a manifest that mixes the two families refuses it.
 
-Pranata is therefore **two normal apps on GA features**, both installed from the Marketplace:
+The rule has an exception, and Pranata does not use it. The **Global Apps** early access programme lets one app hold both families, and Atlassian has confirmed that an app built on it is accepted for judging — but such an app **cannot be published to the Marketplace** until the programme reaches Preview, so it would forfeit the published-app prize. **Two normal apps are both publishable**, and that is half of what the split buys.
+
+Pranata is therefore **two normal apps on GA features**, each published as its own Marketplace listing:
 
 | App | Directory | What it owns | Scopes |
 |---|---|---|---|
@@ -148,7 +150,7 @@ src/                       # The code both apps share
    - **Custom merge checks are a plan feature.** Adding a check — at the workspace level or at the repository level — requires a plan that has them; measured on a Free workspace, the table of apps is visible and every **"Add check"** link answers *"upgrade to Premium to add check"*. On such a plan the check is **never added**, Bitbucket **never calls** the check function, and the merge gate never runs. The upgrade path is `Workspace settings → Plan details → Upgrade plan or Change plan`; Atlassian's billing documentation states that a plan comes with a 30-day evaluation of Bitbucket Cloud.
    - **On a plan that has custom merge checks but not the *Required* option**, the check is *recommended*: it runs and reports, and it never blocks the merge. That is the platform's rule on such a plan, not a defect of the app — the answer the app gives is the same either way.
    - **Only the merge blocking needs the paid plan.** The Check module runs on the pull request trigger on any plan and writes the state the gate reads, so the panel, the card and the comments work everywhere; without the merge check enabled, the gate simply never runs.
-7. For the judges, the Marketplace listing carries **two installation links** — one per app — and both are needed to see the whole of Pranata.
+7. For the judges, the **submission** carries **two installation links** — one per app — and both are needed to see the whole of Pranata. The submission has one field for an installation link and one field for the instructions the judges need: put the first link in the installation-link field, and put the second link **together with the setup steps of both apps** in the instructions field.
 
 ### Verifying a Clean, Cross-Account Install (Checklist)
 
