@@ -160,8 +160,9 @@ manifest, walks the imports of every trigger handler, and fails when the
 graph is reachable from one of them.
 
 The panel asks for the **workload** of the owner: the Jira work items the
-owner is carrying. It asks for no other context of the owner, and it asks
-for nothing else of the graph.
+owner is carrying. It asks the graph for no other context of the owner, and
+it asks for nothing else of the graph. The app holds no team id, so there is
+no second read to make.
 
 ### The assignment
 

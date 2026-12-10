@@ -438,10 +438,10 @@ something you want to keep, and the test will take it away.
 
 ## The Teamwork Graph contract
 
-`src/data/twgClient.ts` is the only place in `src/` that talks to the
-Teamwork Graph. This part of the file is the contract it keeps, in the
-repository rather than in a plan document, so a reviewer can check a caller
-against it without leaving the pull request.
+`apps/site/src/data/twgClient.ts` is the only place in the site app that
+talks to the Teamwork Graph. This part of the file is the contract it keeps,
+in the repository rather than in a plan document, so a reviewer can check a
+caller against it without leaving the pull request.
 
 The design rules and the reasons behind them are in the module header; this
 part is the reference: the read, the query, the shape of the answer, the
@@ -463,8 +463,9 @@ operation this app runs under the graph carries the `pranata_` prefix.
 
 The untrusted text never reaches the query. The account id is **validated**
 first — it has the shape `<digits>:<uuid>` — and then handed to the graph as
-a GraphQL **variable**: `$userId: ID!`. An input that does not fit is refused
-with a failure and no call at all.
+a GraphQL **variable**: `$userId: ID!`, whose value is the account id wrapped
+as an Atlassian resource identifier, `ari:cloud:identity::user/<accountId>`.
+An input that does not fit is refused with a failure and no call at all.
 
 The **node of a work item** is read as a `JiraWorkItem`, which is the type
 the measured query answers with, and it carries `id key summary webUrl`. The
@@ -522,5 +523,5 @@ and the read says so rather than passing a part of a list for the whole.
 
 This client is **never imported by a trigger module**. The graph runs as the
 person who is looking, and a trigger has no person: `requestTeamworkGraph`
-does not exist there. `src/data/twgClient.test.ts` reads the sources of
+does not exist there. `apps/site/src/data/twgClient.test.ts` reads the sources of
 every module of the app and fails when one of them imports this client.
