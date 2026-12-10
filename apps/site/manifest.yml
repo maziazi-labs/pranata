@@ -14,6 +14,18 @@ app:
   id: ari:cloud:ecosystem::app/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f
   runtime:
     name: nodejs22.x
+  # What an agent reads to decide that this app is the one it wants. The
+  # platform requires this field for every app that declares a `rovo:mcp`
+  # module, and it blocks the deployment from 5 January 2027 when the field is
+  # missing. The tag is prefixed to the names of the tools of the app, so it
+  # tells this app's tools apart from the ones of the other app of Pranata.
+  rovo:
+    tag: pranata
+    description: Compiles a Jira ticket into the acceptance-criteria envelope a pull request is checked against
+    keywords:
+      - jira
+      - brief
+      - acceptance-criteria
 
 modules:
   # The handlers of the app. Neither of them carries a `timeoutSeconds`: the

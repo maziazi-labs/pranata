@@ -13,6 +13,19 @@ app:
   id: ari:cloud:ecosystem::app/11d23f12-7b9b-4676-8b64-932039de18c7
   runtime:
     name: nodejs22.x
+  # What an agent reads to decide that this app is the one it wants. The
+  # platform requires this field for every app that declares a `rovo:mcp`
+  # module, and it blocks the deployment from 5 January 2027 when the field is
+  # missing. The tag is prefixed to the names of the tools of the app, so it
+  # tells this app's tools apart from the ones of the other app of Pranata.
+  rovo:
+    tag: pranabkt
+    description: PR clearance, risk-ordered reading guides and probable-cause search for pull requests
+    keywords:
+      - pull-request
+      - review
+      - merge-gate
+      - risk
 
 modules:
   # The handlers of the app. Only one function below carries a
