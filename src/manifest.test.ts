@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import ts from 'typescript';
+import { parse, stringify } from 'yaml';
 import { findInvalidFunctionReferences, validate, validateEventScopes } from '@forge/manifest';
 import type { MappingConfig, ValidationError } from '@forge/manifest';
 
@@ -74,11 +75,15 @@ const handlerExtensions = ['tsx', 'jsx', 'ts', 'js', 'cjs'];
  * the narrow one: the fields the contract of the app is written in.
  */
 interface ManifestView {
-  app?: { id?: string };
+  app?: {
+    id?: string;
+    rovo?: { tag?: string; description?: string; keywords?: string[] };
+  };
   modules?: {
     function?: { key: string; handler?: string; timeoutSeconds?: number }[];
     trigger?: { key: string; function: string; events: string[] }[];
     scheduledTrigger?: { key: string; function: string }[];
+    'rovo:mcp'?: { key: string; name?: string; tools?: string[] }[];
     [moduleType: string]: unknown;
   };
   permissions?: { scopes?: string[]; external?: unknown };
@@ -97,6 +102,8 @@ interface ValidatedApp {
   errors: ValidationError[];
   /** Whether the manifest passed the validation. */
   success: boolean;
+  /** The rovo metadata of the app, as the manifest on disk declares it. */
+  rovo?: { tag?: string; description?: string; keywords?: string[] } | undefined;
 }
 
 /**
@@ -300,18 +307,82 @@ function sourceFiles(appRoot: string): string[] {
   return files;
 }
 
-/** The apps, validated by the platform's own package. */
+/**
+ * The one validation error the published package of the platform reports and
+ * the platform itself does not.
+ *
+ * The platform asks every app that declares a `rovo:mcp` module to define the
+ * `app.rovo` metadata — the tag, the description and the keywords that tell
+ * an agent what the tools of the app do — and its own linter accepts the
+ * field. The published schema of the package the tests validate with does not
+ * know the field yet, and reports it as a property that may not be there.
+ */
+const ROVO_METADATA_UNKNOWN_TO_THE_PACKAGE =
+  "app should NOT have additional property 'rovo'";
+
+/**
+ * The name of the copy of a manifest that the package of the platform reads
+ * when it refuses the original.
+ *
+ * The copy lives beside the manifest it comes from, because the package
+ * resolves the resources of an app against the directory of the manifest that
+ * declares them.
+ */
+const VALIDATION_COPY = '.manifest-for-the-validator.yml';
+
+/**
+ * The manifest without the metadata the package of the platform does not know.
+ *
+ * @param source the text of the manifest of an app
+ * @returns the same manifest with the `app.rovo` block taken out
+ */
+function withoutRovoMetadata(source: string): string {
+  const document = parse(source) as { app?: { rovo?: unknown } };
+  if (document?.app !== undefined) delete document.app.rovo;
+  return stringify(document);
+}
+
+/**
+ * The apps, validated by the platform's own package. */
 const validated: ValidatedApp[] = await Promise.all(
   apps.map(async (app) => {
     const root = join(repoRoot, app.directory);
-    const answer = await validate(false, join(root, 'manifest.yml'));
-    return {
-      app,
-      root,
-      manifest: (answer.manifestObject?.typedContent ?? {}) as unknown as ManifestView,
-      errors: answer.errors ?? [],
-      success: answer.success,
-    };
+    const manifestPath = join(root, 'manifest.yml');
+    const source = readFileSync(manifestPath, 'utf8');
+    const rovo = (parse(source) as { app?: { rovo?: ValidatedApp['rovo'] } }).app?.rovo;
+    const answer = await validate(false, manifestPath);
+    const typed = answer.manifestObject?.typedContent as ManifestView | undefined;
+    if (typed !== undefined) {
+      return {
+        app,
+        root,
+        manifest: typed,
+        errors: answer.errors ?? [],
+        success: answer.success,
+        rovo,
+      };
+    }
+
+    // The package refused the whole manifest because of a field it does not
+    // know yet — the `app.rovo` metadata the platform asks for. It validates a
+    // copy without that field, so every other part of the manifest is still
+    // held to the schema of the platform, and the errors of the original file
+    // are the ones the test reads.
+    const copyPath = join(root, VALIDATION_COPY);
+    try {
+      writeFileSync(copyPath, withoutRovoMetadata(source));
+      const copy = await validate(false, copyPath);
+      return {
+        app,
+        root,
+        manifest: (copy.manifestObject?.typedContent ?? {}) as unknown as ManifestView,
+        errors: answer.errors ?? [],
+        success: copy.success,
+        rovo,
+      };
+    } finally {
+      rmSync(copyPath, { force: true });
+    }
   }),
 );
 
@@ -334,7 +405,18 @@ describe.each(validated)('the manifest of $app.name', (app) => {
   });
 
   it('passes the validation of the platform', () => {
-    expect(app.errors).toEqual([]);
+    // The published package of the platform reports one error that the
+    // platform itself does not: it does not know the `app.rovo` field yet —
+    // the newest published schema (13.10.0) still lists the properties of an
+    // app without it — while the linter of the platform accepts the field and
+    // asks for it. Only that one error is tolerated here, and every other
+    // error still fails the test.
+    const blocking = app.errors.filter(
+      (error) => error.message !== ROVO_METADATA_UNKNOWN_TO_THE_PACKAGE,
+    );
+
+    expect(blocking).toEqual([]);
+    expect(app.errors.length - blocking.length).toBeLessThanOrEqual(1);
     expect(app.success).toBe(true);
   });
 
@@ -383,6 +465,30 @@ describe.each(validated)('the manifest of $app.name', (app) => {
 
   it('asks the platform for no egress outside Atlassian', () => {
     expect(app.manifest.permissions?.external).toBeUndefined();
+  });
+
+  it('declares the rovo metadata the platform asks for', () => {
+    // The platform requires `app.rovo` for every app that declares a
+    // `rovo:mcp` module, and it blocks the deployment of such an app from
+    // 5 January 2027 when the field is missing. The field is what tells an
+    // agent that the tools of this app are the ones it wants.
+    const declaresMcp = (app.manifest.modules?.['rovo:mcp'] ?? []).length > 0;
+    if (!declaresMcp) return;
+
+    expect(app.rovo).toBeDefined();
+  });
+
+  it('keeps the rovo metadata inside the limits of the platform', () => {
+    // The tag is at most 8 characters, the description at most 100, and the
+    // combined length of the keywords at most 50. The keywords are joined
+    // with a comma here, so the separators count towards the length: the
+    // test is stricter than the platform, never looser.
+    if (app.rovo === undefined) return;
+
+    expect(app.rovo.tag ?? '').not.toEqual('');
+    expect((app.rovo.tag ?? '').length).toBeLessThanOrEqual(8);
+    expect((app.rovo.description ?? '').length).toBeLessThanOrEqual(100);
+    expect((app.rovo.keywords ?? []).join(',').length).toBeLessThanOrEqual(50);
   });
 
   it('declares every scope the platform requires for the events it subscribes to', async () => {
@@ -472,6 +578,17 @@ describe('the split of the two apps', () => {
         `${app.app.name} holds a pull request scope and a site scope at the same time`,
       ).toBe(false);
     }
+  });
+
+  it('gives each app a tag of its own', () => {
+    // The tag is prefixed to the names of the skills and the tools of an app,
+    // so two apps that share one tag would offer an agent two different
+    // capabilities under one name.
+    const tags = validated
+      .map((app) => app.rovo?.tag)
+      .filter((tag): tag is string => typeof tag === 'string');
+
+    expect(new Set(tags).size).toBe(tags.length);
   });
 
   it('holds each app to the app id it is registered under', () => {
