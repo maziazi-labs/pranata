@@ -164,6 +164,18 @@ src/                       # The code both apps share
 
    An installation link is a share token: anyone who holds it may install the app. Both links can be revoked and reissued from the developer console at any time.
 
+8. **Stage the brief in the description of the pull request.** The Check module reads the acceptance criteria of the ticket out of the description of the pull request, and it reads them in two ways:
+   - **the envelope the site app compiles** — open the Jira issue, open the **Pranata Brief** panel, and press **Copy**. The whole envelope goes into the description of the pull request, unchanged, including the two markers that open and close it — `<!-- pranata:brief:v1 issue=… digest=… compiled=… -->` and `<!-- /pranata:brief -->`;
+   - **or a plain section, written by hand** — the shape below is read as a brief as well:
+
+     ```markdown
+     ## Acceptance Criteria (PROJ-114)
+     - [ ] [AC-1] Exported invoice timestamps must use the requesting user timezone, not hardcoded UTC.
+     - [ ] [AC-2] Currency conversion logic must remain in `src/billing/`.
+     ```
+
+   A pull request whose description carries no criteria holds no contract, and the app says so instead of pretending: *"Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit."* The answer of the audit is cached under the hash of the diff **and** the digest of the criteria — so the same diff audited against the same criteria is answered from the cache and the model is not asked again, while the same diff against different criteria is a different question and is answered anew.
+
 
 ### Verifying a Clean, Cross-Account Install (Checklist)
 
