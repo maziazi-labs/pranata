@@ -152,6 +152,19 @@ src/                       # The code both apps share
    - **Only the merge blocking needs the paid plan.** The Check module runs on the pull request trigger on any plan and writes the state the gate reads, so the panel, the card and the comments work everywhere; without the merge check enabled, the gate simply never runs.
 7. For the judges, the **submission** carries **two installation links** — one per app — and both are needed to see the whole of Pranata. The submission has one field for an installation link and one field for the instructions the judges need: put the first link in the installation-link field, and put the second link **together with the setup steps of both apps** in the instructions field.
 
+   **The installation links of the two apps**
+
+   The pull request app — *"Pranata Bitbucket"* — installs into a Bitbucket workspace:
+
+   ```
+   https://developer.atlassian.com/console/install/11d23f12-7b9b-4676-8b64-932039de18c7?signature=AYABeBzTBpaEYma8sBCY08hnj4UAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBYE2KWv9mr7%2F5fzSGpzKNkwAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDJKSw1yvH6mBuYjk8AIBEIA7tY7HTOepOa99L6Jbr3NhgQdHEzkjW%2FypMLbK6bmeS7cNnXII9bQ7OpKjG%2FxJM5DZzXycuGpbWISXApcAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgFbTZAjUS1919VxhB59v1BIAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMDts8jsNF2C059QjxAgEQgDsteiQY7OTHG0vOBt8JbSQ%2BBnOvHmYIB7KGh1NcWWtnDbduOX4ycFEk9%2F77ZcvpJkvlEO%2FbH9Q85CWAUAAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAX4YPS3idLXXpdHUNxI2khIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAzfwiAFatDM8eAznMkCARCAO%2BkZ53nwvBH4mskvV7Scx8P4tJnuQpwxmmJJjs%2FeDXuv3%2Bw0Ns1QDZODs6sx28y%2BhjVoCHaDbsbnyPCRAgAAAAAMAAAQAAAAAAAAAAAAAAAAAKHO6wwj6PlzUHR98rq9su3%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJ5HYQn8yCbffcL5YbJbrXuJtHigsjLwTgK0NLc%2FgC459fp%2Fvm%2Fyjb9xDoUpLDJrd48YzS6NSJWxmgU%2FKRtJXEMf2Y%3D&product=bitbucket
+   ```
+
+   The site app — *"Pranata"* — installs into **Jira** and **Confluence**. Its installation link is **not published yet**: it is created in the developer console (Distribution → Sharing) and is added here the moment it exists.
+
+   An installation link is a share token: anyone who holds it may install the app. Both links can be revoked and reissued from the developer console at any time.
+
+
 ### Verifying a Clean, Cross-Account Install (Checklist)
 
 This checklist is for a site that has **never run this app before** and that is administered by a **different Atlassian account** than the one that built the app. It follows the steps of the setup above in the same order, then adds the degradation checks. Tick a step only when what it describes is what happened — a step that cannot be ticked is a finding, not a formality.
