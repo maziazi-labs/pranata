@@ -142,7 +142,7 @@ src/                       # The code both apps share
    ```
    Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:team:atlassian`. `forge tunnel` runs one app at a time, from the directory of that app.
 
-   The `recon/` and `recon-bitbucket/` directories at the root of the repository are the **throwaway probes of the platform measurement**. They are registered apps of their own, and nothing in `src/` imports them. The product is deployed from `apps/site` and `apps/bitbucket`.
+   The **throwaway probes of the platform measurement** were removed from this repository on purpose: they were registered apps of their own, and nothing in `src/` imported them. The product is deployed from `apps/site` and `apps/bitbucket`.
 6. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
    1. **Install the app first.** The table of custom merge checks only appears when a Forge app that provides one is installed.
    2. **Workspace settings → Workflow → Custom merge checks → Enable.** This is the workspace-level control.
@@ -192,7 +192,7 @@ This checklist is for a site that has **never run this app before** and that is 
 1. Provision a fresh developer site under the other Atlassian account, with Jira, Confluence and Bitbucket. Note whether Rovo is enabled on it.
 2. `npm install` and `forge login` as the other account, then `forge lint`.
 3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`apps/bitbucket/src/modules/check/degradation.test.ts`, `apps/site/src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`) and the manifest contract (`src/manifest.test.ts`, which holds both manifests and the scope split), must be green before anything is deployed.
-4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied. The `recon/` directories are the platform probes, not the product — deploy from `apps/site` and `apps/bitbucket`.
+4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes; record whether they were approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
 5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record the plan of the new site: if it does not have custom merge checks, the check cannot be added at all and the merge gate never runs — record that as a finding rather than a step that cannot be ticked. If it has them but not the *Required* option, record that too: the check then reports and never blocks the merge.
 6. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
 
