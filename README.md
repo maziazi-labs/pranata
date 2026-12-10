@@ -66,7 +66,7 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 ## Tech Stack
 
 - **Platform & Language:** Atlassian Forge (`nodejs22.x`), TypeScript (`strict: true`)
-- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events) in the pull request app; Jira (`issuePanel`, issue trigger, issue assignment), Confluence (architecture context) and Teamwork Graph (`asUser()` curated queries with the granular scope & Jira REST fallback) in the site app; Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`) in the pull request app and `rovo:mcp` in the site app
+- **Atlassian Integrations:** Bitbucket (`repoPullRequestOverviewPanel`, `repoPullRequestCard`, `repoPullRequestAction`, `bitbucket:mergeCheck`, PR events) in the pull request app; Jira (`issuePanel`, issue trigger, issue assignment), Confluence (architecture context) and Teamwork Graph (`asUser()` curated queries with the granular scopes & Jira REST fallback) in the site app; Rovo (`rovo:agent`, `rovo:mcp`, `@forge/llm`) in the pull request app and `rovo:mcp` in the site app
 - **Storage:** `@forge/kvs` (transition-only state, open-PR index, `audit:{diffHash}:{contextDigest}` caches) in the pull request app only, and `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, `file_bug_history`) in each app — the two apps never read each other's
 - **Testing & Tooling:** Vitest, ESLint, Forge CLI (`>= 13.3.0` for `rovo:mcp`)
 
@@ -192,7 +192,7 @@ This checklist is for a site that has **never run this app before** and that is 
 1. Provision a fresh developer site under the other Atlassian account, with Jira, Confluence and Bitbucket. Note whether Rovo is enabled on it.
 2. `npm install` and `forge login` as the other account, then `forge lint`.
 3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`apps/bitbucket/src/modules/check/degradation.test.ts`, `apps/site/src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`) and the manifest contract (`src/manifest.test.ts`, which holds both manifests and the scope split), must be green before anything is deployed.
-4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scope; record whether it was approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
+4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes `read:graph:issue:jira` and `read:graph:user:atlassian`; record whether they were approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
 5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record the plan of the new site: if it does not have custom merge checks, the check cannot be added at all and the merge gate never runs — record that as a finding rather than a step that cannot be ticked. If it has them but not the *Required* option, record that too: the check then reports and never blocks the merge.
 6. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
 
@@ -203,7 +203,7 @@ Each row is turned on deliberately, one pull request is opened, and the state of
 | # | Turn this off | What must be visible on the pull request |
 |---|---------------|-------------------------------------------|
 | 1 | Rovo (disable it for the site) | The AI part of the check reports `unknown` with the reason that Rovo is not enabled; the deterministic part still runs; the merge gate still answers |
-| 2 | The Teamwork Graph scope (decline it at install, or use a site without it) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
+| 2 | The Teamwork Graph scopes (decline them at install, or use a site without them) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
 | 3 | Confluence (or link a pull request to no page) | The architecture context is reported as unreadable; the check does not claim the code matches the design |
 | 4 | The SQL history (a brand-new site has none) | The check runs; the absence of bug history is not treated as a failure |
 
