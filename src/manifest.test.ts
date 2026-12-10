@@ -288,6 +288,7 @@ const SITE_SCOPES = [
   'write:jira-work',
   'read:page:confluence',
   'read:graph:issue:jira',
+  'read:graph:user:atlassian',
 ];
 
 /**

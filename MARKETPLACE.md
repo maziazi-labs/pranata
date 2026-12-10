@@ -177,13 +177,13 @@ Jira gives the ticket, its comments and the acceptance criteria. Confluence give
 
 What it does when something is missing
 
-An unavailable dependency is reported, not papered over. If the Teamwork Graph scope was declined, the app says that it fell back to Jira REST. If a Confluence page cannot be read, the panel says that the architecture context is unreadable instead of claiming the code matches the design. If Rovo is disabled, the parts of the check that need a model report "unknown" with the reason — never a pass.
+An unavailable dependency is reported, not papered over. If the Teamwork Graph scopes were declined, the app says that it fell back to Jira REST. If a Confluence page cannot be read, the panel says that the architecture context is unreadable instead of claiming the code matches the design. If Rovo is disabled, the parts of the check that need a model report "unknown" with the reason — never a pass.
 
 Where the data lives
 
 Everything stays in Atlassian Cloud: the Forge SQL database of the app. There is no external service and no external network call. The app declares no permission to reach anything outside the Atlassian platform.
 
-The granular Teamwork Graph scope needs approval from an Org Admin at install time. Everything else works without it.
+The granular Teamwork Graph scopes — `read:graph:issue:jira` and `read:graph:user:atlassian` — need approval from an Org Admin at install time. Everything else works without them.
 ```
 
 ### Screenshot plan
@@ -197,7 +197,7 @@ characters. The same frames work as the three 580×330 highlight crops.
 | 2 | A Jira Bug issue with the Pranata Trace panel open, the likely owner named with their workload | "The Pranata Trace panel names the likely owner of a bug: the people who carry the Jira issues about the module the report names." (128 characters) |
 | 3 | The Pranata Trace panel with *Assign to the owner* visible | "One click assigns the bug to that person, as the person who pressed it." (71 characters) |
 | 4 | The panel reporting that a Confluence page is unreadable, with the reason | "When a dependency is unavailable the app says so, with the reason. It never reports a pass it could not prove." (110 characters) |
-| 5 | The same panel reporting that the workload came from the Jira REST fallback | "If the Teamwork Graph scope was declined, the workload is read from Jira REST instead, and the panel says where it came from." (125 characters) |
+| 5 | The same panel reporting that the workload came from the Jira REST fallback | "If the Teamwork Graph scopes were declined, the workload is read from Jira REST instead, and the panel says where it came from." (127 characters) |
 
 ### The listing video (under 30 seconds)
 
@@ -249,7 +249,7 @@ support page — one document set, with a clearly marked section per app.
 |---|---|
 | Where does the data live? | In Atlassian Cloud, in the app's own Forge SQL database (`@forge/sql`). This app does not use the key-value store at all: the brief it compiles is read fresh each time, and the record of what it has already attributed is the decision log in the database. |
 | Does the app reach anything outside Atlassian? | No. The app declares no `permissions.external` block and makes no request to any host outside the Atlassian platform. It runs on Atlassian's own serverless runtime (*Runs on Atlassian*). |
-| What does the app read? | Jira issues, their comments and their acceptance criteria (`read:jira-work`); Confluence pages, read section by section (`read:page:confluence`); and, where an Org Admin has approved the granular scope, Teamwork Graph queries about issues (`read:graph:issue:jira`). |
+| What does the app read? | Jira issues, their comments and their acceptance criteria (`read:jira-work`); Confluence pages, read section by section (`read:page:confluence`); and, where an Org Admin has approved the granular scopes, Teamwork Graph queries about the Jira work items assigned to a person (`read:graph:issue:jira` and `read:graph:user:atlassian`). |
 | What does the app write? | Two kinds of row in its own database: the decision log (`delivery_event` — the type of each decision, when it happened, and a short detail) and the bug history of each file (`file_bug_history` — how many times a file has been blamed and when). And one write to Jira: the assignment, made as the person who pressed it (`write:jira-work`). |
 | Does it collect personal data? | Yes, and the personal data declaration in the developer console is **Yes** for this reason. The app reads the identity of people who are already involved in the work it reads — a Jira account id and a display name of an assignee or a commenter — to name the likely owner of a bug and to show that owner's workload. It keeps no profile of a person of its own: it creates no account, records no preferences, and does not follow anyone. The Jira-side review of a bug is the one place where a display name reaches the model. |
 | How long is it kept? | The two kinds of row above have **no automatic expiry**. They stay in the database of your site until you ask for them to be deleted, or until the app is uninstalled from the site — uninstalling removes the app's Forge storage. This is stated plainly rather than overstated. |
@@ -271,7 +271,7 @@ the app does when a dependency is unavailable.
    without them, Bitbucket answers *"upgrade to Premium to add check"*, the
    check is never added, and the gate never runs. On a plan that has them but
    not the *Required* option, the check reports and never blocks the merge.
-3. **The granular Teamwork Graph scope needs Org Admin approval.** Declined,
+3. **The granular Teamwork Graph scopes need Org Admin approval.** Declined,
    the app falls back to the Jira REST and says where the data came from.
 
 ---
@@ -467,9 +467,9 @@ The same three notes as in listing 1, because the same code answers them:
 2. **The merge check needs a plan that has custom merge checks.** On a plan
    without them Bitbucket answers *"upgrade to Premium to add check"* and the
    gate never runs.
-3. **The granular Teamwork Graph scope needs Org Admin approval** — it is
-   the site app's, so this app asks for none, and the site app falls back to
-   the Jira REST and says where the data came from.
+3. **The granular Teamwork Graph scopes need Org Admin approval** — they
+   are the site app's, so this app asks for none, and the site app falls back
+   to the Jira REST and says where the data came from.
 
 ---
 
@@ -505,7 +505,7 @@ https://developer.atlassian.com/console/install/2ba3d06c-1620-457d-b5ba-c3ccebfa
 Then:
 1. Install the pull request app into your Bitbucket workspace from the installation link above, and the site app into your Jira site from the link in this field.
 2. The site app must be installed into JIRA. Installing it into Confluence is not enough: the Teamwork Graph API is available on a Jira site.
-3. An Org Admin must approve the granular Teamwork Graph scope read:graph:issue:jira. If it is declined, the app falls back to the Jira REST and says where the workload came from — everything else works.
+3. An Org Admin must approve the granular Teamwork Graph scopes read:graph:issue:jira and read:graph:user:atlassian. If they are declined, the app falls back to the Jira REST and says where the workload came from — everything else works.
 4. Seed the data: a Jira ticket with explicit acceptance criteria, a Confluence page that matches the module keywords, and a Bitbucket repository with a tests/ directory.
 5. Enable the merge check: Workspace settings -> Workflow -> Custom merge checks -> Enable (this is the workspace-level control), and then Repository settings -> add the check for a target branch (this repository-level step is what actually runs it). Custom merge checks need a plan that has them; on a plan without them Bitbucket answers "upgrade to Premium to add check" and the gate never runs.
 6. Stage the brief in the pull request: open the Jira issue, open the Pranata Brief panel, press Copy PR Criteria Brief, and paste the envelope into the description of the pull request, markers included. A plain section works as well:

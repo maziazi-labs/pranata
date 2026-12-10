@@ -13,7 +13,7 @@ Pranata is therefore **two normal apps on GA features**, each published as its o
 | App | Directory | What it owns | Scopes |
 |---|---|---|---|
 | **Pranata (Bitbucket)** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
-| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira` |
+| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:user:atlassian` |
 
 The two apps **share no data**: each has its own database and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
 
@@ -140,7 +140,7 @@ src/                       # The code both apps share
    forge deploy
    forge install --product jira
    ```
-   Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scope `read:graph:issue:jira`. `forge tunnel` runs one app at a time, from the directory of that app.
+   Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:user:atlassian`. `forge tunnel` runs one app at a time, from the directory of that app.
 
    The **throwaway probes of the platform measurement** were removed from this repository on purpose: they were registered apps of their own, and nothing in `src/` imported them. The product is deployed from `apps/site` and `apps/bitbucket`.
 6. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
@@ -270,7 +270,7 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 
 - **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner the panel names. The assignment is made **as the person who pressed it**, and it is offered only when the panel knows a person.
 - **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope.
-- **Teamwork Graph (`read:graph:issue:jira`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
+- **Teamwork Graph (`read:graph:issue:jira`, `read:graph:user:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 - **Forge SQL (`@forge/sql`):** Its own database. The app declares no `storage:app` scope and keeps nothing in a key-value store. The two apps share no data, and neither may read the store of the other.
 - **No pull request scope at all.** This app may not read Bitbucket, so it asks for none.
 
