@@ -611,7 +611,7 @@ reading it.
 | 3 | Release a version of each app in the developer console | the human | the listing form asks for a released version; the Forge CLI 15.1.0 has no `forge release` command |
 | 4 | Create the two listings with the copy above | the human | the form is locked after the submit |
 | 5 | Run the clean-install checklist (issue #26) | the human | a listing cannot be edited during the review |
-| 6 | **Submit for review** | the human | 5–10 business days; the last safe submit against 22 Dec 2026, 12:00 pm PT is **11 Dec** |
+| 6 | **Submit for review** | the human | the review takes 5–10 business days. Against the deadline of 22 Dec 2026, 12:00 pm PT, a submission on **4 Dec** is safe against the whole range (a decision on 11 Dec at five days, on 18 Dec at ten); a submission on **11 Dec** is only safe if the review takes the faster half — at ten days the decision falls on 25 Dec, after the deadline |
 | 7 | Record the demo and submit Devpost | the human | in parallel with the review — it is a Codegeist deliverable, not a listing prerequisite |
 
 Steps 1–4 and 6 are the human's: they live in the developer console and in
