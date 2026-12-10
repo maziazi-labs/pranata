@@ -24,6 +24,9 @@
  * - **A brief that could not be compiled is never an empty brief.** A ticket
  *   that could not be read answers `unknown` with the reason and no
  *   envelope at all.
+ * - **The tool reads only after the caller passed the access check.** The
+ *   ticket is asked for as the caller, and a caller that may not see it gets
+ *   a `forbidden` failure that never says whether the ticket is there.
  *
  * The platform does not document the shape of the payload a Rovo action
  * receives, so the request is read tolerantly — the same way the tools of
@@ -32,6 +35,7 @@
 
 import { readBrief } from '../modules/brief/briefCompiler';
 import type { BriefAnswer } from '../modules/brief/briefCompiler';
+import { canReadJiraIssue } from '../api/jira';
 import { parsePrBrief } from '../../../../src/core/pranataBrief';
 import type { BriefRule } from '../../../../src/core/pranataBrief';
 import {
@@ -45,10 +49,10 @@ import type {
   McpRequestEnvelope,
   McpRequestRead as CoreMcpRequestRead,
   McpRequestVocabulary,
-  McpToolError,
-  McpToolErrorCode,
-  McpToolFailure,
-  McpToolResult,
+  McpToolError as CoreMcpToolError,
+  McpToolErrorCode as CoreMcpToolErrorCode,
+  McpToolFailure as CoreMcpToolFailure,
+  McpToolResult as CoreMcpToolResult,
   McpToolSuccess,
 } from '../../../../src/core/mcpTool';
 import type { Degradation } from '../../../../src/core/types';
@@ -58,21 +62,23 @@ import type { Degradation } from '../../../../src/core/types';
  *
  * - `invalid_input` — the request does not name a ticket, or `detailLevel`
  *   is not one of the two.
+ * - `forbidden` — the caller may not see the ticket: the app answers the
+ *   same way whether the ticket is there or not.
  * - `run_failed` — something fell over that was not planned for.
  */
-export type { McpToolErrorCode };
+export type McpToolErrorCode = CoreMcpToolErrorCode | 'forbidden';
 
 /** What went wrong, in the words a caller reads. */
-export type { McpToolError };
+export type McpToolError<Code extends string = McpToolErrorCode> = CoreMcpToolError<Code>;
 
 /** An answer a tool gave. */
 export type { McpToolSuccess };
 
 /** A failure a tool gave. */
-export type { McpToolFailure };
+export type McpToolFailure<Code extends string = McpToolErrorCode> = CoreMcpToolFailure<Code>;
 
 /** What a tool returns: an answer or a failure, never an exception. */
-export type { McpToolResult };
+export type McpToolResult<T, Code extends string = McpToolErrorCode> = CoreMcpToolResult<T, Code>;
 
 /** How much of the answer the caller wants. */
 export type { McpDetailLevel };
@@ -134,6 +140,19 @@ export const REASON_MCP_BAD_DETAIL_LEVEL =
 export const EXPECTED_MCP_DETAIL_LEVEL = "detailLevel is 'compact' or 'full'.";
 
 /**
+ * The sentence that says the caller may not read the ticket.
+ *
+ * One sentence for every cause — no permission on the ticket, or no consent
+ * for the app — so that the answer never says whether the ticket is there.
+ */
+export const REASON_MCP_FORBIDDEN =
+  "Couldn't compile the brief — the caller has no permission on this ticket, or the app was given no consent to read it; see apps/site/src/rovo/README.md.";
+
+/** The sentence that says the access to the ticket could not be checked. */
+export const REASON_MCP_ACCESS_UNKNOWN =
+  "Couldn't compile the brief — the access to the ticket could not be checked.";
+
+/**
  * The handler of the tool.
  *
  * @param input what the platform delivered
@@ -148,6 +167,10 @@ export const compilePrBrief = async (input: unknown): Promise<string> =>
  * The compiler is the compiler of the panel: the tool does not read Jira
  * itself, and it does not decide anything of its own.
  *
+ * The ticket is read only after the caller passed the access check: the app
+ * may see a ticket the caller may not, and a tool that reads it anyway would
+ * hand over what the caller is not allowed to see.
+ *
  * @param input what the platform delivered
  * @returns the answer, or the failure that stands in for it
  */
@@ -158,6 +181,22 @@ export async function compilePrBriefResult(input: unknown): Promise<McpToolResul
   }
 
   try {
+    const access = await canReadJiraIssue(read.request.issueKey);
+    if (!access.ok) {
+      if (access.failure.code === 'forbidden' || access.failure.code === 'not_found') {
+        // One sentence for both causes: an answer that named the cause would
+        // tell the caller whether the ticket is there.
+        return {
+          ok: false,
+          tool: TOOL,
+          error: { code: 'forbidden', message: REASON_MCP_FORBIDDEN },
+        };
+      }
+      // The check itself could not be carried out: the ticket is not read,
+      // and the answer says so rather than pretending there is a brief.
+      return { ok: true, tool: TOOL, data: unknownBriefData(read.request.issueKey) };
+    }
+
     // The compiler of the panel is the compiler of the tool: the tool does
     // not read Jira itself, and it decides nothing of its own.
     const answer = await readBrief(read.request.issueKey);
@@ -171,6 +210,29 @@ export async function compilePrBriefResult(input: unknown): Promise<McpToolResul
       error: { code: 'run_failed', message: "Couldn't compile the brief — the app fell over." },
     };
   }
+}
+
+/**
+ * The answer for a ticket whose access could not be checked.
+ *
+ * The shape is the shape of a ticket that could not be read: no envelope, no
+ * digest, no counts, and a reason that names the check and not the ticket.
+ *
+ * @param issueKey the key of the ticket
+ * @returns the answer
+ */
+function unknownBriefData(issueKey: string): BriefData {
+  return {
+    outcome: 'unknown',
+    reason: REASON_MCP_ACCESS_UNKNOWN,
+    issueKey,
+    digest: null,
+    envelope: null,
+    criteriaCount: 0,
+    rulesCount: 0,
+    outOfScopeCount: 0,
+    degraded: [{ status: 'unknown', reason: REASON_MCP_ACCESS_UNKNOWN }],
+  };
 }
 
 /**

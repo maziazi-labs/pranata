@@ -1,13 +1,16 @@
 /**
  * The Jira side of the boundary.
  *
- * Every read here runs **as the app** (`api.asApp()`): the checks run on the
- * pull request event, and a trigger has no user to run as. Teamwork Graph
- * cannot be used here for the same reason — it only ever runs as the user.
+ * Most reads here run **as the app** (`api.asApp()`): the issue, its comments
+ * and its remote links — the checks run on the pull request event, and a
+ * trigger has no user to run as. Teamwork Graph cannot be used here for the
+ * same reason — it only ever runs as the user.
  *
- * The one **write** here — the assignment of an issue to its author — runs
- * **as the user** (`api.asUser()`): it is made from a panel a developer is
- * looking at, and it is made with their own permissions.
+ * The other reads run **as the user** (`api.asUser()`): the search of the
+ * issues that mention a module, and the access check of a ticket
+ * (`canReadJiraIssue`) — both are made from a panel a developer is looking
+ * at, and both are made with their own permissions. The one **write** here —
+ * the assignment of an issue to its author — runs as the user too.
  *
  * The acceptance criteria are read from whichever field the ticket keeps them
  * in. Jira Cloud's own field is `customfield_10111`; a team that keeps them
@@ -1143,6 +1146,35 @@ function isCommentPage(value: unknown): boolean {
  */
 function isList(value: unknown): boolean {
   return readArray(value) !== null;
+}
+
+/**
+ * Whether the caller may read the ticket.
+ *
+ * The read runs **as the person who is asking** (`api.asUser()`): the point
+ * of the check is to learn what the caller may see, and the permissions of
+ * the app would say nothing about that.
+ *
+ * Only the title of the ticket is asked for, and the answer is thrown away:
+ * the check is about the permission, not about the ticket. A key that is not
+ * an issue key is refused here, without a request — a key goes into the path
+ * as one segment, and a key that is not one may not go into it.
+ *
+ * @param issueKey the key of the issue, such as `PROJ-114`
+ * @returns `true` when the caller may read the ticket, or the reason it may not
+ */
+export async function canReadJiraIssue(issueKey: string): Promise<ApiResult<true>> {
+  const key = safeIssueKey(issueKey);
+  if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+
+  const query = new URLSearchParams({ fields: 'summary' });
+  const body = await readJson(
+    () => api.asUser().requestJira(route`/rest/api/3/issue/${key}?${query}`),
+    isRecord,
+  );
+  if (!body.ok) return body;
+
+  return { ok: true, value: true, status: body.status };
 }
 
 /**
