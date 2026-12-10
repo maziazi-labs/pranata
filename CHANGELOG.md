@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.3](https://github.com/maziazi-labs/pranata/compare/v1.11.2...v1.11.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **data:** expire the list and the state of the open pull requests with the index ([#133](https://github.com/maziazi-labs/pranata/issues/133)) ([9471042](https://github.com/maziazi-labs/pranata/commit/9471042d0a1ec466131ce7ae3f21f12514a1855b)), closes [#131](https://github.com/maziazi-labs/pranata/issues/131)
+
 ## [1.11.2](https://github.com/maziazi-labs/pranata/compare/v1.11.1...v1.11.2) (2026-12-09)
 
 
