@@ -1702,6 +1702,12 @@ async function readOpenPrManifest(): Promise<OpenPrManifestRead> {
  * see it, because the list it reads back is the one it has just written.
  * A list that is **not there** is a list to create.
  *
+ * The list is written with the **same expiry as the entry it names** (30
+ * days), so the whole index expires together: a list that outlives the
+ * entries it holds goes on naming pull requests that are no longer open, and
+ * an entry that outlives the list is an entry nobody can see on an install
+ * where the platform cannot list the keys.
+ *
  * @param add the key to add, when one is added
  * @param remove the key to drop, when one is dropped
  */
@@ -1723,7 +1729,7 @@ async function updateOpenPrManifest(add: string | null, remove: string | null): 
       if (sameManifestKeys(keys, next)) {
         return;
       }
-      await setValue(OPEN_PR_MANIFEST_KEY, { keys: next });
+      await setWithTtl(OPEN_PR_MANIFEST_KEY, { keys: next }, OPEN_PR_TTL_DAYS);
       const confirmed = await readOpenPrManifest();
       if (
         confirmed.status === 'read' &&
@@ -1822,6 +1828,9 @@ export interface OpenPrIndexState {
  * write it — the panel reads it. The scope that is handed over is refused
  * unless it is the scope of the sweep.
  *
+ * The state is written with the **same expiry as the index it describes**
+ * (30 days), so a state cannot outlive the list it is a statement about.
+ *
  * @param scope the scope the write happens under
  * @param complete whether the list could be read whole
  * @param reason why the list could not be read whole, when it could not
@@ -1835,11 +1844,15 @@ export async function writeOpenPrIndexState(
 ): Promise<void> {
   requireScheduledScope(scope);
   const at = requireMoment(now);
-  await setValue(OPEN_PR_STATE_KEY, {
-    at: new Date(at).toISOString(),
-    complete,
-    reason,
-  });
+  await setWithTtl(
+    OPEN_PR_STATE_KEY,
+    {
+      at: new Date(at).toISOString(),
+      complete,
+      reason,
+    },
+    OPEN_PR_TTL_DAYS,
+  );
 }
 
 /**

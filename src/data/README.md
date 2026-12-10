@@ -20,8 +20,8 @@ sees when the store cannot answer.
 | `pr:{repoUuid}:{prId}:lastLlmRunAt` | `{ id, at, diffHash, contextDigest }` — the last run | Same |
 | `pr:{repoUuid}:{prId}:claim` | `{ id, at, diffHash, contextDigest }` — the claim on the next run | Released when the run ends |
 | `openpr:{repoUuid}:{prId}` | `{ repoUuid, prId, updatedAt }` — one entry per open pull request | 30 days |
-| `watch:open-pr-manifest` | `{ keys: string[] }` — the list of the keys of the index | Same |
-| `watch:open-pr-state` | `{ at, complete, reason }` — what the Watch module knows about the list | Same |
+| `watch:open-pr-manifest` | `{ keys: string[] }` — the list of the keys of the index | 30 days |
+| `watch:open-pr-state` | `{ at, complete, reason }` — what the Watch module knows about the list | 30 days |
 | `audit:{diffHash}:{contextDigest}` | `{ value, writtenAt }` — the validated verdict and the moment it was reached | 7 days |
 | `guide:{diffHash}` | `{ value, writtenAt }` — the validated reading guide | 7 days |
 
@@ -42,6 +42,12 @@ there** is a list to create. Building a new list on a list that could not be
 read would drop every other open pull request from the index — and the check
 of the write would not see it, because the list it reads back is the one it
 has just written.
+
+The list and the state are written with the **same 30-day expiry as the
+entries they describe**, so the whole index expires together. A list that
+outlives the entries it holds goes on naming pull requests that are no longer
+open, and a state that outlives the list is a statement about a list that is
+not there.
 
 `watch:open-pr-state` says whether the list could be read whole. It is what
 the panel shows when the Watch module could not compare the open pull
