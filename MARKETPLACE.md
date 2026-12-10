@@ -520,9 +520,13 @@ Atlassian's own portals; the worker cannot perform them.
    The dependency class the repository can answer for itself is fixed by
    issue #152 (npm `overrides` for `prosemirror-view`, `css-what`,
    `minimatch`, `glob` and `cross-spawn`). **Pull request #157 must merge
-   before the resubmission**: once it does, `npm audit` reports 0
+   before the resubmission**: once it does, `npm audit --package-lock-only` reports 0
    vulnerabilities in the repository and in a standalone install of each
-   app-level manifest; until then the repository still reports 16.
+   app-level manifest; until then `npm audit --package-lock-only` reports 17
+   vulnerabilities in the repository (7 moderate, 9 high, 1 critical), of which
+   16 are in production dependencies
+   (`npm audit --package-lock-only --omit=dev`) — the seventeenth,
+   `cross-spawn`, is a development dependency.
 2. **Complete the Forge security questionnaire.** In the ticket
    `ECOHELP-195842`, use *Marketplace Security* in the top-right bar and
    select the **Forge** tab, answer the questionnaire and click *Submit for
