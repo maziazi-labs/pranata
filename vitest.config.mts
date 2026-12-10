@@ -7,8 +7,6 @@ export default defineConfig({
       'src/**/*.test.ts',
       'apps/bitbucket/src/**/*.test.ts',
       'apps/site/src/**/*.test.ts',
-      'recon/src/**/*.test.ts',
-      'recon-bitbucket/src/**/*.test.ts',
     ],
   },
 });
