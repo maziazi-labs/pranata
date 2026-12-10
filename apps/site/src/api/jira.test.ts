@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assignJiraIssue,
+  canReadJiraIssue,
   findConfluencePageInRemoteLinks,
   pickAcceptanceCriteriaField,
   readIssuesMentioningModule,
@@ -1833,6 +1834,99 @@ describe('the assignment of an issue', () => {
     expect(answer.ok).toBe(false);
     if (answer.ok) return;
     expect(answer.failure.code).toBe('unreadable');
+    expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe('the access check of an issue', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+  });
+
+  it('says the ticket may be read when the site answers', async () => {
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toBe(true);
+    expect(answer.status).toBe(200);
+  });
+
+  it('asks for the ticket as the person who is asking', async () => {
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+
+    await canReadJiraIssue('PROJ-114');
+
+    // The check is about the permissions of the caller, so it runs as the
+    // caller and never as the app.
+    expect(fake.calls.map((call) => call.method)).toEqual(['jira-user']);
+    expect(fake.calls[0]?.url).toBe('/rest/api/3/issue/PROJ-114?fields=summary');
+    expect(fake.calls[0]?.url).toMatch(/fields=summary$/);
+  });
+
+  it('says the app may not read the ticket when the site answers 403', async () => {
+    queue('jira-user', 403, '{"message":"no"}');
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'forbidden', status: 403 } });
+  });
+
+  it('says the app may not read the ticket when the site answers 401', async () => {
+    queue('jira-user', 401, '{"message":"no"}');
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'forbidden', status: 401 } });
+  });
+
+  it('says there is no such ticket when the site answers 404', async () => {
+    queue('jira-user', 404, '{"message":"no"}');
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'not_found', status: 404 } });
+  });
+
+  it('says the site refused the request when it answers 400', async () => {
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'refused', status: 400 } });
+  });
+
+  it('says the platform had a bad day when it answers 500', async () => {
+    queue('jira-user', 500, 'oops');
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+  });
+
+  it('says the platform could not be reached when the call throws', async () => {
+    // Nothing is queued, so the call throws the way a platform that cannot
+    // be reached throws.
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreachable', status: null } });
+  });
+
+  it('says the answer could not be read when the body is not one', async () => {
+    queue('jira-user', 200, JSON.stringify(['not', 'a', 'ticket']));
+
+    const answer = await canReadJiraIssue('PROJ-114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('does not call Jira for a key that is not an issue key', async () => {
+    const answer = await canReadJiraIssue('../../other');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
     expect(fake.calls).toHaveLength(0);
   });
 });

@@ -23,7 +23,7 @@ holds the scope it reads.
 
 | Export | What it is |
 | --- | --- |
-| `McpToolErrorCode` | The codes a failure may carry: `invalid_input`, `run_failed`. |
+| `McpToolErrorCode` | The codes a failure may carry: `invalid_input`, `forbidden`, `run_failed`. |
 | `McpToolError` | What went wrong: `code`, `message`, and — where one exists — `expected`. |
 | `McpToolSuccess` | An answer: `ok`, `tool`, `data`. |
 | `McpToolFailure` | A failure: `ok`, `tool`, `error`. |
@@ -36,6 +36,8 @@ holds the scope it reads.
 | `EXPECTED_MCP_TARGET` | The format said when the request named no ticket. |
 | `REASON_MCP_BAD_DETAIL_LEVEL` | The sentence said when the detail level is not one of the two. |
 | `EXPECTED_MCP_DETAIL_LEVEL` | The format said when the detail level is not one of the two. |
+| `REASON_MCP_FORBIDDEN` | The sentence said when the caller may not see the ticket. |
+| `REASON_MCP_ACCESS_UNKNOWN` | The sentence said when the access to the ticket could not be checked. |
 | `readMcpRequest(input)` | Reads the request tolerantly and returns an `McpRequestRead`. Never throws. |
 | `compilePrBriefResult(input)` | Answers what the brief of a ticket is and returns an `McpToolResult`. Never throws. |
 | `briefDataOf(answer, detailLevel)` | Shapes what the compiler found into the answer of the tool. |
@@ -63,6 +65,11 @@ holds the scope it reads.
 - **A brief that could not be compiled is never an empty brief.** A ticket
   that could not be read answers `unknown` with the reason and no envelope
   at all.
+- **The tool reads only after the caller passed the access check.** The
+  ticket is asked for as the caller (`canReadJiraIssue` in
+  `apps/site/src/api/jira.ts`), and the compiler is called only when the
+  check passed. A caller that may not see the ticket gets a `forbidden`
+  failure, and the ticket is never read.
 
 ## The tool
 
@@ -158,10 +165,39 @@ list was left out.
 | Code | When it happens |
 | --- | --- |
 | `invalid_input` | The request does not name a ticket, or `detailLevel` is not one of the two. |
+| `forbidden` | The caller may not see the ticket: no permission on it, or no consent for the app. |
 | `run_failed` | Something fell over that was not planned for. |
 
 The `expected` hint names the recovery: for a request that names no ticket
 it says *"issueKey is the key of a ticket, such as PROJ-114."*
+
+## The access check
+
+The tool asks for the ticket **as the caller** before it reads it.
+`canReadJiraIssue` in `apps/site/src/api/jira.ts` asks the site for the
+ticket with the caller's own permissions, and the compiler is called only
+when that read passed. The app may see a ticket the caller may not, and a
+tool that read it anyway would hand over what the caller is not allowed to
+see.
+
+The check has two answers:
+
+- **The caller may not see the ticket.** The site answers 401, 403 or 404.
+  The tool answers a `forbidden` failure with one sentence
+  (`REASON_MCP_FORBIDDEN`) that names both causes — no permission on the
+  ticket, or no consent for the app — and points at this file. One sentence
+  for every cause, so the answer never says whether the ticket is there. The
+  compiler is not called.
+- **The check could not be carried out.** The site refuses the request, has
+  a bad day, cannot be reached, or answers a body that cannot be read. The
+  tool answers `unknown` with the reason (`REASON_MCP_ACCESS_UNKNOWN`), no
+  envelope, no digest and no counts — the same shape a ticket that could
+  not be read has. The compiler is not called.
+
+**The consent caveat.** A read as the caller needs the app to be granted
+access to the site on behalf of that caller. Without the consent the read is
+refused, and the tool answers `forbidden` for every ticket — the failure
+names the consent as one of its two causes, and no ticket is ever read.
 
 ## The compact budget
 

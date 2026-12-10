@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EXPECTED_MCP_DETAIL_LEVEL,
   EXPECTED_MCP_TARGET,
+  REASON_MCP_ACCESS_UNKNOWN,
   REASON_MCP_BAD_DETAIL_LEVEL,
+  REASON_MCP_FORBIDDEN,
   REASON_MCP_NO_TARGET,
   briefDataOf,
   compilePrBrief,
@@ -11,6 +13,7 @@ import {
   readMcpRequest,
 } from './mcpTools';
 import type { BriefAnswer } from '../modules/brief/briefCompiler';
+import type { ApiFailureCode } from '../../../../src/api/http';
 
 /**
  * The MCP tool of the site app.
@@ -20,16 +23,30 @@ import type { BriefAnswer } from '../modules/brief/briefCompiler';
  * full answer adds — and about what the tool says when it cannot answer.
  */
 
+/** What the access check answered. */
+type AccessResult =
+  | { ok: true; value: true; status: number }
+  | { ok: false; failure: { code: ApiFailureCode; status: number | null } };
+
 /** The stand-in for the compiler the tool reaches. */
 const fake = vi.hoisted(() => ({
   read: [] as string[],
   answer: null as BriefAnswer | null,
+  asked: [] as string[],
+  access: { ok: true, value: true, status: 200 } as AccessResult,
 }));
 
 vi.mock('../modules/brief/briefCompiler', () => ({
   readBrief: async (issueKey: string) => {
     fake.read.push(issueKey);
     return fake.answer as BriefAnswer;
+  },
+}));
+
+vi.mock('../api/jira', () => ({
+  canReadJiraIssue: async (issueKey: string) => {
+    fake.asked.push(issueKey);
+    return fake.access;
   },
 }));
 
@@ -80,6 +97,8 @@ function answerWithUnknown(): BriefAnswer {
 beforeEach(() => {
   fake.read = [];
   fake.answer = answerWithBrief();
+  fake.asked = [];
+  fake.access = { ok: true, value: true, status: 200 };
 });
 
 describe('reading the request of the tool', () => {
@@ -224,5 +243,79 @@ describe('the shape of the answer', () => {
     );
 
     expect(data.degraded).toEqual([{ status: 'unknown', reason: "Couldn't read the comments." }]);
+  });
+});
+
+describe('the access check of the tool', () => {
+  it('asks for the ticket before it reads it', async () => {
+    const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    expect(fake.asked).toEqual(['PROJ-114']);
+    expect(fake.read).toEqual(['PROJ-114']);
+    expect(answer.ok).toBe(true);
+  });
+
+  it('answers a forbidden failure when the caller may not see the ticket', async () => {
+    fake.access = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    expect(answer.ok).toBe(false);
+    expect(!answer.ok && answer.error.code).toBe('forbidden');
+    expect(!answer.ok && answer.error.message).toBe(REASON_MCP_FORBIDDEN);
+    expect(fake.read).toEqual([]);
+  });
+
+  it('says the same thing whether the ticket is there or not', async () => {
+    fake.access = { ok: false, failure: { code: 'forbidden', status: 403 } };
+    const forbidden = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    fake.access = { ok: false, failure: { code: 'not_found', status: 404 } };
+    const missing = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    expect(!forbidden.ok && forbidden.error.message).toBe(
+      !missing.ok && missing.error.message,
+    );
+    expect(!missing.ok && missing.error.code).toBe('forbidden');
+    expect(fake.read).toEqual([]);
+  });
+
+  it('says nothing of the ticket when the caller may not see it', async () => {
+    fake.access = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    // The mocked compiler would have answered with the brief of the ticket:
+    // the failure carries none of it.
+    const said = JSON.stringify(answer);
+    expect(said).not.toContain('pranata:brief:v1');
+    expect(said).not.toContain('The export names the tenant.');
+  });
+
+  for (const code of ['refused', 'server', 'unreachable', 'unreadable'] as const) {
+    it(`answers unknown when the check ended in ${code}`, async () => {
+      fake.access = { ok: false, failure: { code, status: 500 } };
+
+      const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+      expect(answer.ok).toBe(true);
+      expect(answer.ok && answer.data.outcome).toBe('unknown');
+      expect(answer.ok && answer.data.reason).toBe(REASON_MCP_ACCESS_UNKNOWN);
+      expect(answer.ok && answer.data.envelope).toBeNull();
+      expect(answer.ok && answer.data.digest).toBeNull();
+      expect(answer.ok && answer.data.criteriaCount).toBe(0);
+      expect(answer.ok && answer.data.rulesCount).toBe(0);
+      expect(answer.ok && answer.data.outOfScopeCount).toBe(0);
+      expect(fake.read).toEqual([]);
+    });
+  }
+
+  it('fails before the check when the request names no ticket', async () => {
+    const answer = await compilePrBriefResult({});
+
+    expect(answer.ok).toBe(false);
+    expect(!answer.ok && answer.error.code).toBe('invalid_input');
+    expect(fake.asked).toEqual([]);
+    expect(fake.read).toEqual([]);
   });
 });
