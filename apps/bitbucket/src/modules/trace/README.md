@@ -137,7 +137,7 @@ deleted** — the data layer below it is the hand that does it.
 |---|---|
 | one pull request | its ownership row, its files and its decisions |
 | one repository | every row whose key begins with the uuid of that repository and a colon |
-| the whole installation | every row of every table of this app's database, the bug history among them |
+| the whole installation | every row of every table of this app's database |
 
 Three rules shape it:
 
@@ -158,9 +158,17 @@ The **counter of the files that have carried a bug** is not part of the
 trail of a pull request, nor of the trail of a repository: its rows are
 keyed by the path of a file and their count is a total over every pull
 request that ever touched that file, so a row cannot be split between the
-pull requests that filled it. The whole installation is the only scope that
-takes it with it, because the installation is every file there is. The
-answer names that as well, so a site is not left to guess.
+pull requests that filled it. The counter a customer has is written by the
+other app — the site — in its own database, so it is not removed here,
+whatever the scope is. The answer names that, so a site is not left to
+guess.
+
+**The caller is the authorization.** The module checks that a request says
+who asked for it, and carries that account into the answer so that the
+surface can be audited — but it cannot check the account itself: it does
+not know who may ask, and the installation scope removes every row of the
+database. That check belongs to the surface that calls this module, and it
+has to happen there.
 
 The surface that carries the request is not part of this module: it is the
 decision of the platform where a person may press something, and the

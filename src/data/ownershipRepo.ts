@@ -17,7 +17,11 @@
  *   `pr_ownership_file` are removed by hand, in that order.
  * - **A read that can grow is limited.** The bug attribution lookup stops at
  *   ten rows and the dashboard pages; a `SELECT` that has to finish inside
- *   five seconds is one that never asks for the whole table.
+ *   five seconds is one that never asks for the whole table. The count a
+ *   delete takes is the exception: it asks for the whole table of the
+ *   scope it is about — one pull request, one repository, or the whole
+ *   installation — because that is the number the answer has to carry,
+ *   and a delete is asked for once rather than on every request.
  * - **A failure is not an empty table.** A query that fails raises
  *   `SqlDataError`. It never comes back as an empty list, because an empty
  *   list is what the dashboard would draw as "nothing has happened yet" —
@@ -1332,12 +1336,15 @@ export async function deleteTrailOfInstallation(): Promise<TrailDeletionResult> 
  * whose key begins with the uuid of that repository and a colon.
  *
  * The uuid carries no wildcard: a `%` or an `_` in it would make the
- * pattern name rows of another repository as well, and a `:` in it would
- * make the pattern reach past the uuid it names — so a uuid that carries
- * one is refused rather than repaired.
+ * pattern name rows of another repository as well, a `\` in it would
+ * escape the pattern, and a `:` in it would make the pattern reach past
+ * the uuid it names — so a uuid that carries one is refused rather than
+ * repaired.
  *
  * The braces the platform spells the uuid with are taken off here, once:
- * the keys of the rows carry the uuid without them.
+ * the keys of the rows carry the uuid without them. A uuid that still
+ * carries braces after that is refused: it is not a uuid the platform
+ * spells, and unwrapping it again would name rows that are not there.
  *
  * @param repoUuid the repository, as the uuid the platform spells
  * @returns the pattern that names the rows of that repository
@@ -1346,6 +1353,9 @@ function repositoryPrefix(repoUuid: string): string {
   const uuid = unwrapUuid(repoUuid.trim());
   if (uuid.length === 0) {
     throw new SqlDataError('refused', 'The repository needs a uuid.');
+  }
+  if (uuid.startsWith('{') || uuid.endsWith('}')) {
+    throw new SqlDataError('refused', 'The uuid of a repository cannot carry braces.');
   }
   if (/[%_\\:]/.test(uuid)) {
     throw new SqlDataError('refused', 'The uuid of a repository cannot carry a wildcard.');

@@ -262,7 +262,7 @@ statement is a query that fails.
 | `insertOwnershipFiles` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE` so a file that is already there is updated rather than refused |
 | `deleteOwnership` | one `DELETE` of the pull request, after its files |
 | `deleteDeliveryEvents` | one `DELETE` of the decisions of the pull request |
-| `deleteOwnershipFilesOfRepository`, `deleteOwnershipOfRepository`, `deleteDeliveryEventsOfRepository` | one `DELETE` each, with `WHERE pr_key LIKE ?` and the pattern `{repoUuid}:%`. The uuid carries no wildcard — a uuid that does is refused — so the pattern names the rows of one repository and the rows of no other |
+| `deleteOwnershipFilesOfRepository`, `deleteOwnershipOfRepository`, `deleteDeliveryEventsOfRepository` | one `DELETE` each, with `WHERE pr_key LIKE ?` and the pattern `uuid:%` — the uuid of that repository, without the braces the platform spells it with, and a colon. The uuid carries no wildcard, no escape and no second colon — a uuid that does is refused — so the pattern names the rows of one repository and the rows of no other |
 | `deleteAllOwnershipFiles`, `deleteAllOwnership`, `deleteAllDeliveryEvents`, `deleteAllFileBugHistory` | one `DELETE` each, with no condition: every row of the table |
 | `countOwnershipOfPullRequest`, `countOwnershipFilesOfPullRequest`, `countDeliveryEventsOfPullRequest`, `countOwnershipOfRepository`, `countOwnershipFilesOfRepository`, `countDeliveryEventsOfRepository`, `countAllOwnership`, `countAllOwnershipFiles`, `countAllDeliveryEvents`, `countAllFileBugHistory` | one `SELECT COUNT(*)` each: the rows a delete is about to remove. The count of the whole installation carries a condition that is true of every row, so that its statement is not the same text as the statement of one pull request |
 | `recordDeliveryEvent` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a trigger that is retried writes one decision |
@@ -276,12 +276,17 @@ statement is a query that fails.
 Every read that can grow is limited and paged: a `SELECT` has to finish
 inside five seconds, and one that asks for the whole table does not.
 
-The two counts are the exception, and they are counted as one: the
-dashboard's numbers are totals, and a total is a scan of the log. The log
-holds one row per decision a person took, so it grows with the decisions
-the app makes and not with the traffic it sees. A `COUNT(*)` that answers
-without a row is refused rather than read as zero: zero decisions is a
-number the dashboard would draw.
+The counts are the exception. The two the dashboard reads are counted as
+one: the dashboard's numbers are totals, and a total is a scan of the log.
+The log holds one row per decision a person took, so it grows with the
+decisions the app makes and not with the traffic it sees. The counts a
+delete takes are the other exception: they ask for the whole table of the
+scope the delete is about — one pull request, one repository, or the whole
+installation — because that is the number the answer has to carry, and a
+delete is asked for once rather than on every request. A `COUNT(*)` that
+answers without a row is refused rather than read as zero: zero decisions
+is a number the dashboard would draw, and zero rows removed is a number a
+site would be told.
 
 ### The forgetting of the trail
 
@@ -295,7 +300,7 @@ Trace module of the pull request app owns that, in
 |---|---|
 | one pull request | its ownership row, its files and its decisions |
 | one repository | every row whose key begins with the uuid of that repository and a colon |
-| the whole installation | every row of every table of this app's database, the bug history among them |
+| the whole installation | every row of every table of this app's database |
 
 **The answer says how many rows were removed.** The rows are counted
 before the delete, and the number the engine reports for the write is
@@ -321,9 +326,15 @@ file, and their count is a total over every pull request that ever touched
 that file: a row cannot be split between the pull requests that filled it.
 Deleting it would take the counts of the pull requests that were not
 named, and keeping it leaves a row that names a pull request that is
-gone. The counter of the files belongs to the files — so the whole
-installation is the only scope that takes it with it, because the
-installation is every file there is.
+gone. The counter of the files belongs to the files.
+
+**The counter a customer has is the one of the site app.** The only writer
+of that table is the site app — `apps/site/src/modules/trace/onBugCreated.ts`
+— and each app has a database of its own, so the counter lives in the site
+app's database. A delete of the pull request app's rows does not touch it:
+the `fileBugHistory` count of an answer of that app is zero, whatever the
+scope is, and the answer of its module says out loud that the counter of the
+files is not removed here.
 
 **What a delete does not do** is as much a part of the contract as what
 it does: it does not touch the pull request, its comments, its diff or the

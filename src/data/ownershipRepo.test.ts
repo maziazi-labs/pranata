@@ -460,6 +460,28 @@ describe('deleteOwnership', () => {
     expect(removed.failed).toHaveLength(1);
     expect(removed.failed[0]).toContain('the pull request repo-uuid:42');
   });
+
+  it('removes nothing when the count could not be read, and says so', async () => {
+    const repo = await import('./ownershipRepo');
+    answer('FROM pr_ownership WHERE pr_key = ?', [{ total: 1 }]);
+    answer('FROM pr_ownership_file WHERE pr_key = ?', [{ total: 2 }]);
+    fake.switches.failOn = 'SELECT COUNT(*)';
+
+    const removed = await repo.deleteOwnership(PR_KEY);
+
+    // The count is what the answer is built on. Without it the delete
+    // does not run at all, so no row is removed — and the answer says
+    // that it could not be removed rather than reporting a count of zero.
+    expect(calls().some((call) => call.query.startsWith('DELETE FROM'))).toBe(false);
+    expect(removed.removed).toEqual({
+      prOwnership: 0,
+      prOwnershipFile: 0,
+      deliveryEvent: 0,
+      fileBugHistory: 0,
+    });
+    expect(removed.failed).toHaveLength(2);
+    expect(removed.failed[0]).toContain('the files of repo-uuid:42');
+  });
 });
 
 describe('deleteTrailOfPullRequest', () => {
@@ -638,6 +660,18 @@ describe('deleteTrailOfRepository', () => {
     await expect(repo.deleteTrailOfRepository('repo:uuid')).rejects.toThrow(/wildcard|colon/);
     expect(calls().filter((call) => call.query.startsWith('DELETE FROM'))).toHaveLength(0);
   });
+
+  it('refuses a uuid that still carries braces after the braces are taken off', async () => {
+    const repo = await import('./ownershipRepo');
+
+    // The braces are taken off once. A uuid that carries them twice is
+    // not a uuid the platform spells, and unwrapping it again would name
+    // rows that are not there.
+    await expect(repo.deleteTrailOfRepository('{{repo-uuid}}')).rejects.toThrow(
+      /cannot carry braces/,
+    );
+    expect(calls().filter((call) => call.query.startsWith('DELETE FROM'))).toHaveLength(0);
+  });
 });
 
 describe('deleteTrailOfInstallation', () => {
@@ -685,6 +719,26 @@ describe('deleteTrailOfInstallation', () => {
       'SELECT COUNT(*) AS total FROM pr_ownership WHERE pr_key IS NOT NULL',
       'SELECT COUNT(*) AS total FROM delivery_event WHERE pr_key IS NOT NULL',
       'SELECT COUNT(*) AS total FROM file_bug_history WHERE file_path IS NOT NULL',
+    ]);
+
+    // The count of a table is what the answer of that table is built on,
+    // so it is taken before the delete of it: a count taken afterwards
+    // would report the rows that were already gone.
+    const order = calls()
+      .filter(
+        (call) =>
+          call.query.startsWith('SELECT COUNT(*)') || call.query.startsWith('DELETE FROM'),
+      )
+      .map((call) => (call.query.startsWith('SELECT') ? 'count' : 'delete'));
+    expect(order).toEqual([
+      'count',
+      'delete',
+      'count',
+      'delete',
+      'count',
+      'delete',
+      'count',
+      'delete',
     ]);
   });
 

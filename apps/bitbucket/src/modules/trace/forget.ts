@@ -28,6 +28,12 @@
  * - **A request is read, not trusted.** The request comes from outside the
  *   module, so it is read the way the platform payloads are read, and
  *   what it says that the module does not know is refused.
+ * - **The caller is the authorization.** The module checks that the request
+ *   says who asked for it, and carries that account into the answer so
+ *   that the surface can be audited — but it cannot check the account
+ *   itself: it does not know who may ask, and the installation scope
+ *   removes every row of the database. That is the job of the surface
+ *   that calls this module (issue #147), and it has to happen there.
  */
 
 import {
@@ -115,29 +121,28 @@ export interface TrailForgettingReport {
 const NOT_REMOVED: readonly string[] = Object.freeze([
   'The pull request itself, its comments and its diff: what the site holds is not ours to delete.',
   'The ticket and the work items: they belong to the site.',
-  'The keys of the pull request in the store: they were cleaned when it landed or when it was declined.',
+  'The keys in the store: the ones of a pull request that landed or was declined were cleaned then, and the ones of a pull request that is still open are still there — the app is still watching it.',
   'The rows of the other app: the two apps do not share a database.',
 ]);
 
 /**
  * What a request does not touch, for the scope it names.
  *
- * The counter of the files that have carried a bug belongs to the file and
- * not to the pull request, so the trail of one pull request does not take
- * it with it. The counter of the whole installation is a different thing:
- * the installation is every file there is.
+ * The counter of the files that have carried a bug belongs to the file,
+ * and it cannot be split between the pull requests that filled it. The
+ * counter a customer has is written by the other app — the site — in its
+ * own database, so it is not removed here, whatever the scope is.
  *
  * @param scope the scope that was forgotten
  * @returns the sentences a site is told
  */
 function notRemovedOf(scope: TrailScopeKind): readonly string[] {
-  const sentences = [...NOT_REMOVED];
-  if (scope !== 'installation') {
-    sentences.push(
-      'The counter of the files that have carried a bug: it belongs to the file, not to the pull request, and it cannot be split between them.',
-    );
-  }
-  return sentences;
+  const subject =
+    scope === 'pull-request' ? 'pull request' : scope === 'repository' ? 'repository' : 'installation';
+  return [
+    ...NOT_REMOVED,
+    `The counter of the files that have carried a bug: it belongs to the file, not to the ${subject}, and the counter a customer has is written by the other app — the site — in its own database, so it is not removed here.`,
+  ];
 }
 
 /**
@@ -286,7 +291,9 @@ function pullRequestKey(repoUuid: string, prId: number): string {
  * The uuid of a repository.
  *
  * The braces the platform spells the uuid with are taken off here, once:
- * the store refuses them.
+ * the store refuses them. A uuid that still carries braces after that is
+ * refused as well — it is not a uuid the platform spells, and unwrapping
+ * it a second time would name rows that are not there.
  *
  * @param repoUuid the repository, as the uuid the platform spells
  * @returns the uuid, without the braces
@@ -295,6 +302,9 @@ function repositoryUuid(repoUuid: string): string {
   const uuid = unwrapUuid(repoUuid.trim());
   if (uuid.length === 0) {
     throw new SqlDataError('refused', 'A repository needs a uuid.');
+  }
+  if (uuid.startsWith('{') || uuid.endsWith('}')) {
+    throw new SqlDataError('refused', 'The uuid of a repository cannot carry braces.');
   }
   return uuid;
 }

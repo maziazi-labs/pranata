@@ -174,26 +174,52 @@ describe('forgetTrail', () => {
     expect(report.notRemoved.join(' ')).toMatch(/do not share a database/);
   });
 
-  it('says that the counter of the files is not part of the trail of a pull request', async () => {
-    const report = await forgetTrail({
+  it('says that the counter of the files is not removed, whatever the scope is', async () => {
+    const pullRequest = await forgetTrail({
       scope: { kind: 'pull-request', repoUuid: 'repo-uuid', prId: 42 },
       requestedBy: 'author-1',
     });
-
-    // The rows of the bug history are keyed by the path of a file and
-    // belong to the file, so the trail of one pull request cannot take
-    // them with it.
-    expect(report.notRemoved.join(' ')).toMatch(/counter of the files/);
-  });
-
-  it('does not say that the counter of the files is missing, when the whole installation goes', async () => {
-    const report = await forgetTrail({
+    const repository = await forgetTrail({
+      scope: { kind: 'repository', repoUuid: 'repo-uuid' },
+      requestedBy: 'author-1',
+    });
+    const installation = await forgetTrail({
       scope: { kind: 'installation' },
       requestedBy: 'author-1',
     });
 
-    // The installation is every file there is, so the counter of the files
-    // goes with it.
-    expect(report.notRemoved.join(' ')).not.toMatch(/counter of the files/);
+    // The counter of the files belongs to the file, and the counter a
+    // customer has is written by the other app, in its own database. It
+    // is not removed here — not by a pull request, not by a repository,
+    // and not by the whole installation.
+    for (const report of [pullRequest, repository, installation]) {
+      expect(report.notRemoved.join(' ')).toMatch(/counter of the files/);
+      expect(report.notRemoved.join(' ')).toMatch(/the site/);
+    }
+  });
+
+  it('names the subject of the counter of the files, for the scope it names', async () => {
+    const pullRequest = await forgetTrail({
+      scope: { kind: 'pull-request', repoUuid: 'repo-uuid', prId: 42 },
+      requestedBy: 'author-1',
+    });
+    const repository = await forgetTrail({
+      scope: { kind: 'repository', repoUuid: 'repo-uuid' },
+      requestedBy: 'author-1',
+    });
+
+    expect(pullRequest.notRemoved.join(' ')).toMatch(/not to the pull request/);
+    expect(repository.notRemoved.join(' ')).toMatch(/not to the repository/);
+  });
+
+  it('refuses a uuid that still carries braces after the braces are taken off', async () => {
+    await expect(
+      forgetTrail({
+        scope: { kind: 'repository', repoUuid: '{{repo-uuid}}' },
+        requestedBy: 'author-1',
+      }),
+    ).rejects.toThrow(/cannot carry braces/);
+
+    expect(store.repositories).toEqual([]);
   });
 });
