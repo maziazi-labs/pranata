@@ -198,6 +198,31 @@ describe('forgetTrail', () => {
     }
   });
 
+  it('says that the rows this app holds went with the installation', async () => {
+    const installation = await forgetTrail({
+      scope: { kind: 'installation' },
+      requestedBy: 'author-1',
+    });
+
+    // The installation is every file there is, so the rows of this app's
+    // own table go with it — what is left is the counter of the other app.
+    expect(installation.notRemoved.join(' ')).toMatch(/went with the installation/);
+    expect(installation.notRemoved.join(' ')).not.toMatch(/not to the installation/);
+  });
+
+  it('names the cached verdicts and the guides as things that are not removed', async () => {
+    const report = await forgetTrail({
+      scope: { kind: 'pull-request', repoUuid: 'repo-uuid', prId: 42 },
+      requestedBy: 'author-1',
+    });
+
+    // The caches are keyed by the hash of a diff, so a request cannot name
+    // them and a forget cannot remove them.
+    expect(report.notRemoved.join(' ')).toMatch(/cached verdicts/);
+    expect(report.notRemoved.join(' ')).toMatch(/reading guides/);
+    expect(report.notRemoved.join(' ')).toMatch(/seven days/);
+  });
+
   it('names the subject of the counter of the files, for the scope it names', async () => {
     const pullRequest = await forgetTrail({
       scope: { kind: 'pull-request', repoUuid: 'repo-uuid', prId: 42 },

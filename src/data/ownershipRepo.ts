@@ -375,9 +375,9 @@ ON DUPLICATE KEY UPDATE
    *
    * A pull request is named by its key, `{repoUuid}:{prId}`, so the rows of
    * one repository are the rows whose key begins with the uuid of that
-   * repository and a colon. The uuid carries no wildcard — the module
-   * refuses one that does — so the pattern names the rows of one
-   * repository and nothing else.
+   * repository and a colon. The uuid carries no wildcard —
+   * `repositoryPrefix` refuses one that does — so the pattern names the
+   * rows of one repository and nothing else.
    */
   deleteOwnershipFilesOfRepository: `DELETE FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key LIKE ?`,
   deleteOwnershipOfRepository: `DELETE FROM ${PR_OWNERSHIP_TABLE} WHERE pr_key LIKE ?`,

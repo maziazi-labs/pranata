@@ -332,15 +332,19 @@ gone. The counter of the files belongs to the files.
 of that table is the site app — `apps/site/src/modules/trace/onBugCreated.ts`
 — and each app has a database of its own, so the counter lives in the site
 app's database. A delete of the pull request app's rows does not touch it:
-the `fileBugHistory` count of an answer of that app is zero, whatever the
-scope is, and the answer of its module says out loud that the counter of the
-files is not removed here.
+the `fileBugHistory` count of an answer of that app is zero — the table is
+empty there because that app never writes it — and the answer of its module
+says out loud that the counter of the files is not removed here.
 
 **What a delete does not do** is as much a part of the contract as what
 it does: it does not touch the pull request, its comments, its diff or the
 ticket — the app deletes its own record of them and nothing else — and it
 does not touch the rows of the other app, because the two apps do not
-share a database.
+share a database. It does not touch the keys of the store either: the
+cached verdicts, the reading guides and the cut-off markers are keyed by
+the hash of a diff and not by a pull request, so a request cannot name
+them. The verdict and the guide are trusted for seven days, and the
+cut-off marker for an hour.
 
 ### What is bounded
 

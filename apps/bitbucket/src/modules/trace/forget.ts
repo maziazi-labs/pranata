@@ -122,6 +122,7 @@ const NOT_REMOVED: readonly string[] = Object.freeze([
   'The pull request itself, its comments and its diff: what the site holds is not ours to delete.',
   'The ticket and the work items: they belong to the site.',
   'The keys in the store: the ones of a pull request that landed or was declined were cleaned then, and the ones of a pull request that is still open are still there — the app is still watching it.',
+  'The cached verdicts, the reading guides and the cut-off markers: they are keyed by the hash of a diff, not by a pull request, so a request cannot name them and they are not removed here. The verdict and the guide are trusted for seven days, and the marker for an hour.',
   'The rows of the other app: the two apps do not share a database.',
 ]);
 
@@ -129,16 +130,28 @@ const NOT_REMOVED: readonly string[] = Object.freeze([
  * What a request does not touch, for the scope it names.
  *
  * The counter of the files that have carried a bug belongs to the file,
- * and it cannot be split between the pull requests that filled it. The
- * counter a customer has is written by the other app — the site — in its
- * own database, so it is not removed here, whatever the scope is.
+ * and it cannot be split between the pull requests that filled it — so it
+ * is not part of the trail of a pull request, nor of the trail of a
+ * repository. The whole installation is the other way round: it is every
+ * file there is, so the rows this app holds go with it.
+ *
+ * Either way the counter a customer has is the one of the other app — the
+ * site — in its own database, and that one is not removed here.
  *
  * @param scope the scope that was forgotten
  * @returns the sentences a site is told
  */
 function notRemovedOf(scope: TrailScopeKind): readonly string[] {
-  const subject =
-    scope === 'pull-request' ? 'pull request' : scope === 'repository' ? 'repository' : 'installation';
+  if (scope === 'installation') {
+    // The installation takes the rows of this app's own table with it, so
+    // what is left is the counter of the other app — the one a customer
+    // actually has, in the site's own database.
+    return [
+      ...NOT_REMOVED,
+      'The counter of the files that have carried a bug: the rows this app holds went with the installation, but the counter a customer has is written by the other app — the site — in its own database, so it is not removed here.',
+    ];
+  }
+  const subject = scope === 'pull-request' ? 'pull request' : 'repository';
   return [
     ...NOT_REMOVED,
     `The counter of the files that have carried a bug: it belongs to the file, not to the ${subject}, and the counter a customer has is written by the other app — the site — in its own database, so it is not removed here.`,

@@ -158,10 +158,16 @@ The **counter of the files that have carried a bug** is not part of the
 trail of a pull request, nor of the trail of a repository: its rows are
 keyed by the path of a file and their count is a total over every pull
 request that ever touched that file, so a row cannot be split between the
-pull requests that filled it. The counter a customer has is written by the
-other app — the site — in its own database, so it is not removed here,
-whatever the scope is. The answer names that, so a site is not left to
-guess.
+pull requests that filled it. The whole installation is the other way
+round — it is every file there is, so the rows this app holds go with it.
+The counter a customer has, either way, is written by the other app — the
+site — in its own database, so it is not removed here, whatever the scope
+is. The answer names that, so a site is not left to guess.
+
+The **cached verdicts, the reading guides and the cut-off markers** are
+not removed either: they are keyed by the hash of a diff, not by a pull
+request, so a request cannot name them. The verdict and the guide are
+trusted for seven days, and the cut-off marker for an hour.
 
 **The caller is the authorization.** The module checks that a request says
 who asked for it, and carries that account into the answer so that the
@@ -195,3 +201,4 @@ manifest of the app is where that is written down.
 | The answer names the pull request, the comments and the diff as things that are **not** removed | A site that thinks the pull request itself is gone. |
 | A delete that fails is named in the answer, and the rows that went are still counted | A delete that is reported as done and was not. |
 | The answer says that the counter of the files is not part of the trail of a pull request | A site that thinks the counts of the other pull requests went with it. |
+| The answer says that the rows this app holds went with the installation, and names the cached verdicts and the guides as things that are not removed | A site that thinks the caches went with the pull request, or that the counter of the files stayed behind in this app's own database. |
