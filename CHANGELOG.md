@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.0](https://github.com/maziazi-labs/pranata/compare/v1.11.4...v1.12.0) (2026-12-10)
+
+
+### Features
+
+* **data:** a way to delete the ownership trail of a pull request, a repository or an installation ([#148](https://github.com/maziazi-labs/pranata/issues/148)) ([0f4b18e](https://github.com/maziazi-labs/pranata/commit/0f4b18e2b1b8b1dc88c0c363f32c51edb5340527))
+
 ## [1.11.4](https://github.com/maziazi-labs/pranata/compare/v1.11.3...v1.11.4) (2026-12-10)
 
 
