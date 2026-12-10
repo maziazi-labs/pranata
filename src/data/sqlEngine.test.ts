@@ -257,6 +257,68 @@ describe.skipIf(ENGINE_URL === undefined)('the statements, against a real engine
 
       const notOwned = await connection.execute(STATEMENTS.readOwnershipByPrKey, ['repo-uuid:7']);
       expect(rowsOf(notOwned)).toHaveLength(0);
+
+      // The trail of one repository: the rows of one repository go, and
+      // the rows of another stay.
+      await connection.execute(STATEMENTS.saveOwnership, [
+        'other-uuid:7',
+        'author-2',
+        null,
+        'PROJ-120',
+        '2026-12-01 10:00:00',
+        'Another pull request.',
+      ]);
+      const counted = await connection.execute(STATEMENTS.countOwnershipOfRepository, [
+        'repo-uuid:%',
+      ]);
+      expect(rowsOf(counted)[0]?.total).toBe(1);
+
+      const decisionsBefore = await connection.execute(
+        STATEMENTS.countDeliveryEventsOfRepository,
+        ['repo-uuid:%'],
+      );
+      expect(rowsOf(decisionsBefore)[0]?.total).toBeGreaterThan(0);
+
+      await connection.execute(STATEMENTS.deleteOwnershipFilesOfRepository, ['repo-uuid:%']);
+      await connection.execute(STATEMENTS.deleteOwnershipOfRepository, ['repo-uuid:%']);
+      await connection.execute(STATEMENTS.deleteDeliveryEventsOfRepository, ['repo-uuid:%']);
+
+      const gone = await connection.execute(STATEMENTS.countOwnershipOfRepository, [
+        'repo-uuid:%',
+      ]);
+      expect(rowsOf(gone)[0]?.total).toBe(0);
+      const decisionsGone = await connection.execute(
+        STATEMENTS.countDeliveryEventsOfRepository,
+        ['repo-uuid:%'],
+      );
+      expect(rowsOf(decisionsGone)[0]?.total).toBe(0);
+
+      // The counter of the files is not part of the trail of a
+      // repository: it belongs to the file, and it stays.
+      const historyKept = await connection.execute(STATEMENTS.countAllFileBugHistory, []);
+      expect(rowsOf(historyKept)[0]?.total).toBe(1);
+
+      // The rows of the other repository are still there.
+      const otherCount = await connection.execute(STATEMENTS.countOwnershipOfRepository, [
+        'other-uuid:%',
+      ]);
+      expect(rowsOf(otherCount)[0]?.total).toBe(1);
+
+      // The whole installation: every row of every table goes.
+      const allOwned = await connection.execute(STATEMENTS.countAllOwnership, []);
+      expect(rowsOf(allOwned)[0]?.total).toBe(1);
+
+      await connection.execute(STATEMENTS.deleteAllOwnershipFiles, []);
+      await connection.execute(STATEMENTS.deleteAllOwnership, []);
+      await connection.execute(STATEMENTS.deleteAllDeliveryEvents, []);
+      await connection.execute(STATEMENTS.deleteAllFileBugHistory, []);
+
+      const emptyOwned = await connection.execute(STATEMENTS.countAllOwnership, []);
+      expect(rowsOf(emptyOwned)[0]?.total).toBe(0);
+      const emptyHistory = await connection.execute(STATEMENTS.countAllFileBugHistory, []);
+      expect(rowsOf(emptyHistory)[0]?.total).toBe(0);
+      const emptyDecisions = await connection.execute(STATEMENTS.countAllDeliveryEvents, []);
+      expect(rowsOf(emptyDecisions)[0]?.total).toBe(0);
     } finally {
       // The tables are left as they were found: empty.
       await connection.query('DELETE FROM delivery_event');
