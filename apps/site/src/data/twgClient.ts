@@ -5,18 +5,20 @@
  * and it answers as the **person who is looking**: `requestTeamworkGraph`
  * exists on `asUser()` only, and a trigger has no person to answer as. This
  * client therefore may not be reached from a trigger — the guard in
- * `src/data/twgClient.test.ts` reads the sources of the modules and fails
- * when one of them imports it.
+ * `apps/site/src/data/twgClient.test.ts` reads the manifest, walks the
+ * imports of every trigger handler, and fails when it is reachable from one.
  *
  * The rules of this module:
  *
  * - **Nothing throws.** Every way a read can fail is a value: a failure with
  *   a code, a status and a sentence a person reads. A thrown error at a
  *   boundary is a stack trace in a panel.
- * - **The graph runs as the user, always.** The Jira REST fallback runs as
- *   the caller says, because a caller that runs in a surface where there is
- *   a person may ask for the user, and a caller that runs where there is
- *   none may ask for the app.
+ * - **The graph runs as the user, always.** So does the Jira REST fallback.
+ *   The client is reached only from a surface where a person is looking — a
+ *   trigger may not import it — and a call made as the app from that surface
+ *   would show a panel what the person looking at it may not read. That is
+ *   an authorization bypass, and the Marketplace security scan reads it as
+ *   one (AMS-80761).
  * - **Untrusted text never reaches the query.** The account id is validated
  *   first, and then handed to the graph as a GraphQL **variable**: only
  *   validated text is ever written into a query.
@@ -74,13 +76,6 @@ export type TwgSource =
   | 'teamwork-graph'
   /** The graph did not answer, and Jira REST answered instead. */
   | 'jira-rest';
-
-/** How a call runs: as the person who is looking, or as the app itself. */
-export type TwgRunner =
-  /** As the user — the only runner the Teamwork Graph knows. */
-  | 'user'
-  /** As the app — what a trigger may use, and what a trigger must use. */
-  | 'app';
 
 /** Why a read of the graph, or of its fallback, did not produce a value. */
 export interface TwgFailure {
@@ -146,8 +141,6 @@ export interface WorkloadItem {
 export interface AssignedWorkItemsInput {
   /** The person whose workload is read, as an Atlassian account id. */
   accountId: string;
-  /** How the Jira REST fallback runs when the graph does not answer. */
-  fallbackRunner: TwgRunner;
   /** How many entries the read asks for. Bounded at 25. */
   first?: number | undefined;
 }
@@ -237,7 +230,7 @@ export async function readAssignedWorkItems(
     graphFailure = graph.failure;
   }
 
-  const fallback = await readWorkloadFromJira(input.fallbackRunner, accountId, first);
+  const fallback = await readWorkloadFromJira(accountId, first);
   if (fallback.ok) {
     return {
       ok: true,
@@ -460,13 +453,13 @@ function readWorkloadItem(edge: unknown): WorkloadItem | null {
  * out; an issue whose summary is not carried keeps an empty summary, because
  * the issue is there and only its summary is not known.
  *
- * @param runner how the call runs
+ * The call runs as the **person who is looking**, like the graph does.
+ *
  * @param accountId the person whose workload is read
  * @param first how many entries the read asks for
  * @returns the work items, or the reason there are none
  */
 async function readWorkloadFromJira(
-  runner: TwgRunner,
   accountId: string,
   first: number,
 ): Promise<{ ok: true; value: WorkloadItem[]; complete: boolean } | { ok: false; failure: TwgFailure }> {
@@ -475,7 +468,7 @@ async function readWorkloadFromJira(
     fields: 'key,summary',
     maxResults: String(first),
   });
-  const body = await readJiraJson(runner, route`/rest/api/3/search/jql?${query}`);
+  const body = await readJiraJson(route`/rest/api/3/search/jql?${query}`);
   if (!body.ok) return body;
 
   const issues = readArray(body.value['issues']);
@@ -514,24 +507,20 @@ async function readWorkloadFromJira(
 /**
  * Reads a body of JSON from Jira REST.
  *
- * The call runs as the caller says — as the person who is looking, or as
- * the app — because the graph has only the one runner and the fallback may
- * be asked for by a surface where there is no person.
+ * The call runs as the **person who is looking**, always. This client is
+ * reached only from a panel resolver, and a fallback made as the app would
+ * answer with data the person looking at the panel may not read — the
+ * authorization bypass the Marketplace security scan reads as AMS-80761.
  *
- * @param runner how the call runs
  * @param path the path to call
  * @returns the body of the answer, or the reason there is none
  */
 async function readJiraJson(
-  runner: TwgRunner,
   path: Route,
 ): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; failure: TwgFailure }> {
   let response: APIResponse;
   try {
-    response =
-      runner === 'user'
-        ? await api.asUser().requestJira(path)
-        : await api.asApp().requestJira(path);
+    response = await api.asUser().requestJira(path);
   } catch {
     return { ok: false, failure: { code: 'unreachable', status: null, reason: 'Jira REST did not answer.' } };
   }

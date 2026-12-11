@@ -175,7 +175,7 @@ describe('the work items of a person', () => {
       }),
     );
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.source).toBe('teamwork-graph');
@@ -192,7 +192,7 @@ describe('the work items of a person', () => {
       graphBody({ data: { atlassianUserAssignedJiraWorkItems: connection([]) } }),
     );
 
-    await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     const call = fake.calls[0];
     expect(call?.kind).toBe('twg');
@@ -206,7 +206,7 @@ describe('the work items of a person', () => {
       graphBody({ data: { atlassianUserAssignedJiraWorkItems: connection([]) } }),
     );
 
-    await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     const call = fake.calls[0];
     expect(call?.variables).toEqual({ userId: `ari:cloud:identity::user/${ACCOUNT_ID}` });
@@ -226,7 +226,7 @@ describe('the work items of a person', () => {
       }),
     );
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.source).toBe('jira-rest');
@@ -238,7 +238,7 @@ describe('the work items of a person', () => {
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push(jiraBody({ issues: [{ key: 'PROJ-9', fields: { summary: 'From Jira' } }] }));
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.source).toBe('jira-rest');
@@ -249,30 +249,25 @@ describe('the work items of a person', () => {
     fake.graph.push({ status: 200, body: 'not json at all' });
     fake.jira.push(jiraBody({ issues: [{ key: 'PROJ-9', fields: { summary: 'From Jira' } }] }));
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.source).toBe('jira-rest');
     expect(outcome.value?.[0]?.key).toBe('PROJ-9');
   });
 
-  it('runs the fallback as the app when the caller says so', async () => {
+  it('runs the fallback as the person who is looking, never as the app', async () => {
+    // The client is reached only from a panel resolver, and an app-level
+    // call from there would answer with what the person looking at the
+    // panel may not read. The Marketplace security scan reads that as an
+    // authorization bypass, so no path here may take it (AMS-80761).
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push(jiraBody({ issues: [{ key: 'PROJ-9', fields: { summary: 'From Jira' } }] }));
 
-    await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
-    const jira = fake.calls.filter((call) => call.kind === 'jira');
-    expect(jira).toHaveLength(1);
-    expect(jira[0]?.runner).toBe('app');
-  });
-
-  it('runs the fallback as the user when the caller says so', async () => {
-    fake.graph.push({ status: 403, body: '' });
-    fake.jira.push(jiraBody({ issues: [{ key: 'PROJ-9', fields: { summary: 'From Jira' } }] }));
-
-    await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'user' });
-
+    expect(fake.calls.length).toBeGreaterThan(0);
+    expect(fake.calls.filter((call) => call.runner === 'app')).toEqual([]);
     const jira = fake.calls.filter((call) => call.kind === 'jira');
     expect(jira).toHaveLength(1);
     expect(jira[0]?.runner).toBe('user');
@@ -282,7 +277,7 @@ describe('the work items of a person', () => {
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push(jiraBody({ issues: [] }));
 
-    await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     const jira = fake.calls.find((call) => call.kind === 'jira');
     expect(jira?.url).toContain('/rest/api/3/search/jql?');
@@ -295,7 +290,7 @@ describe('the work items of a person', () => {
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push({ status: 500, body: '' });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(false);
     expect(outcome.value).toBeNull();
@@ -309,7 +304,7 @@ describe('the work items of a person', () => {
     fake.graph.push({ status: 200, body: 'not json' });
     fake.jira.push({ status: 200, body: 'not json either' });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(false);
     expect(outcome.failure?.code).toBe('unreadable');
@@ -321,7 +316,7 @@ describe('the work items of a person', () => {
       graphBody({ data: { atlassianUserAssignedJiraWorkItems: connection([]) } }),
     );
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.value).toEqual([]);
@@ -342,7 +337,7 @@ describe('the work items of a person', () => {
       }),
     );
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.value?.map((item) => item.key)).toEqual(['PROJ-1', 'PROJ-3']);
@@ -363,7 +358,7 @@ describe('the work items of a person', () => {
       }),
     });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.complete).toBe(false);
     expect(outcome.degradations[0]?.reason).toContain('more entries');
@@ -372,7 +367,6 @@ describe('the work items of a person', () => {
   it('refuses an account id that does not fit, without asking anything', async () => {
     const outcome = await readAssignedWorkItems({
       accountId: 'not-an-account-id',
-      fallbackRunner: 'app',
     });
 
     expect(outcome.ok).toBe(false);
@@ -387,7 +381,7 @@ describe('the work items of a person', () => {
       graphBody({ data: { atlassianUserAssignedJiraWorkItems: connection([]) } }),
     );
 
-    await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app', first: 500 });
+    await readAssignedWorkItems({ accountId: ACCOUNT_ID, first: 500 });
 
     expect(fake.calls[0]?.query).toContain('first: 25');
   });
