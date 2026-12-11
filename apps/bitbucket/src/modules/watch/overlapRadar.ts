@@ -30,10 +30,17 @@ import { upsertPullRequestComment } from '../../api/bitbucket';
 import { normalizePath } from '../../../../../src/core/pathOrder';
 import {
   markOutdatedWithMain,
+  readOverlapClaim,
   readOverlapComment,
+  releaseOverlapClaim,
+  takeOverlapClaim,
   writeOverlapComment,
 } from '../../../../../src/data/kvsStore';
-import type { WriteScope } from '../../../../../src/data/kvsStore';
+import type {
+  OverlapClaimOutcome,
+  OverlapCommentRead,
+  WriteScope,
+} from '../../../../../src/data/kvsStore';
 import { runTool } from '../../../../../src/llm/client';
 import type { BuiltPrompt } from '../../../../../src/llm/prompts';
 import { OVERLAP_SUMMARY_TOOL } from '../../../../../src/llm/schemas';
@@ -406,7 +413,15 @@ export async function runOverlapRadar(
       // each other, so they go out together.
       const [moved, posted] = await Promise.all([
         moveState(scope, repoUuid, collision.prId, now),
-        writeComment(repoUuid, collision.prId, merged, collision, adviceOf(summary, collision.prId)),
+        writeComment(
+          scope,
+          repoUuid,
+          collision.prId,
+          merged,
+          collision,
+          adviceOf(summary, collision.prId),
+          now,
+        ),
       ]);
       return { collision, moved, posted };
     }),
@@ -424,10 +439,11 @@ export async function runOverlapRadar(
     }
     if (outcome.posted.ok) {
       // A run that found the same words already on the pull request wrote
-      // nothing, and does not count as telling anybody. The alternative — a
-      // counter that moves on every push — is the number the rubric is
-      // asking about, and it has to be the number of notifications.
-      if (outcome.posted.wrote !== 'unchanged') {
+      // nothing, and does not count as telling anybody. A run that left the
+      // comment to the run that holds the claim on it told nobody either. The
+      // alternative — a counter that moves on every push — is the number the
+      // rubric is asking about, and it has to be the number of notifications.
+      if (outcome.posted.wrote === 'posted' || outcome.posted.wrote === 'updated') {
         notified += 1;
       }
       // The comment was written and something about remembering it was not:
@@ -569,13 +585,13 @@ async function moveState(
  * What writing the comment of one collision came to.
  *
  * `note` is the part the caller has to say out loud: the comment was written
- * and something about remembering it was not. It is never silent, because
- * every one of those cases costs the next run a write it should not have to
- * make — a second comment when this one was posted, a repeated update when it
- * was updated.
+ * and something about remembering it was not, or the comment was left to the
+ * run that holds the claim on it. It is never silent, because every one of
+ * those cases costs the next run a write it should not have to make — a second
+ * comment when this one was posted, a repeated update when it was updated.
  */
 type CommentWrite =
-  | { ok: true; wrote: 'posted' | 'updated' | 'unchanged'; note: string | null }
+  | { ok: true; wrote: 'posted' | 'updated' | 'unchanged' | 'held'; note: string | null }
   | { ok: false; reason: string };
 
 /**
@@ -594,15 +610,14 @@ type CommentWrite =
  *   tell whether it is about to post a second comment is not a run that may
  *   stay quiet about it.
  *
- * Two limits are worth knowing, because neither is a defect this module can
- * fix on its own:
+ * The read and the post are two steps, and two runs for the same pull request
+ * can walk between them. The comment is therefore **claimed** before it is
+ * written: the run that takes the claim writes, and the run that does not
+ * leaves the comment to the run that holds the claim and says so.
  *
- * - **The read and the write are not one step.** Two runs for the same pull
- *   request that overlap — the platform delivers a merge event twice, say —
- *   both read the comment as missing and both post. Nothing serialises the
- *   radar per pull request, so the duplicate this module removes on repeats
- *   is still reachable under concurrency. Closing it needs a claim on the key
- *   before the post, which is a decision about the store, not about the text.
+ * One limit is worth knowing, because it is not a defect this module can fix
+ * on its own:
+ *
  * - **The comparison is against what was stored, not against what is on the
  *   pull request.** A person who edits the comment on Bitbucket leaves the
  *   stored body unchanged, so the next run still sees "the same text" and
@@ -610,19 +625,23 @@ type CommentWrite =
  *   the comment back would cost a request on every run and would undo
  *   deliberate edits, so this module does not.
  *
+ * @param scope the scope the write is made under
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param merged the pull request that landed
  * @param collision the collision the comment is about
  * @param advice the sentence the model gave, when it gave one
+ * @param now the moment the run is made at
  * @returns what was written, the part that has to be said out loud, and the reason nothing was
  */
 async function writeComment(
+  scope: WriteScope,
   repoUuid: string,
   prId: number,
   merged: MergedPullRequest,
   collision: { prId: number; files: string[] },
   advice: string | null,
+  now: number,
 ): Promise<CommentWrite> {
   try {
     const body = overlapCommentBody(merged, collision, advice);
@@ -634,60 +653,161 @@ async function writeComment(
       return { ok: true, wrote: 'unchanged', note: null };
     }
 
-    // The record that could not be read is the reason a second comment may
-    // appear, and it is said — with the record's own reason, not a generic
-    // one, so the log names what actually failed.
-    const unread = remembered.kind === 'unreadable' || remembered.kind === 'unavailable';
-    const existingId = remembered.kind === 'found' ? remembered.record.commentId : null;
-    const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existingId);
-    if (!written.ok) {
-      return { ok: false, reason: written.failure.code };
-    }
-
-    const wrote = existingId === null ? 'posted' : 'updated';
-    // The id to remember is the one the platform answered with. When it
-    // answered with none, an **update** still has the id it just updated: the
-    // comment is there, it is the one this module owns, and saying a second
-    // one may appear would name a cost the code cannot incur.
-    const keepId = written.value ?? existingId;
-    if (keepId === null) {
-      // A comment that was posted and whose id could not be read is a comment
-      // the next run cannot update: it says so, because that is a second one.
+    // The claim on the comment. The read above and the post below are two
+    // steps, and two runs for the same pull request can walk between them:
+    // the platform delivers a merge event twice, say. The claim is what makes
+    // the comment of a pull request a single comment — the run that takes it
+    // writes, and the run that does not leaves the comment to it and says so.
+    const claim = await takeOverlapClaim(scope, repoUuid, prId, now);
+    if (claim.kind === 'held') {
       return {
         ok: true,
-        wrote,
-        note: `the comment on pull request #${prId} was posted and its id could not be read, so the next run may post a second one`,
+        wrote: 'held',
+        note: `the comment on pull request #${prId} was left to the run that holds the claim on it`,
       };
     }
-
-    // Why this run posted instead of updating, when it was forced into that:
-    // a record that could not be read is the reason a second comment may now
-    // exist, and the record's own reason is what the run names.
-    const why = unread ? ` rather than updated (${remembered.reason})` : '';
     try {
-      await writeOverlapComment(repoUuid, prId, { commentId: keepId, body });
-    } catch {
-      // A record that could not be written costs the next run the ability to
-      // recognise this comment: for a post that is a second comment, for an
-      // update a repeated one.
-      const cost =
-        wrote === 'posted'
-          ? 'so the next run may post a second one'
-          : 'so the next run will repeat this update';
+      return await writeCommentUnderClaim(repoUuid, prId, body, remembered, claim);
+    } finally {
+      if (claim.kind === 'taken') {
+        // The claim is given back, so the next run of this pull request can
+        // take it. A claim that cannot be given back goes cold on its own.
+        await releaseQuietly(scope, repoUuid, prId, claim.id, now);
+      }
+    }
+  } catch (error) {
+    return { ok: false, reason: messageOf(error) };
+  }
+}
+
+/**
+ * Write the comment of one collision while holding the claim on it.
+ *
+ * The claim is held for the whole of this function: the record is read again
+ * under it, the claim is checked again under it, and only then does the
+ * comment go out. A run that lost its claim to a takeover writes nothing.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param body the text of the comment
+ * @param remembered the record of the comment, as it was read before the claim
+ * @param claim what taking the claim came to
+ * @returns what was written, and the part that has to be said out loud
+ */
+async function writeCommentUnderClaim(
+  repoUuid: string,
+  prId: number,
+  body: string,
+  remembered: OverlapCommentRead,
+  claim: OverlapClaimOutcome,
+): Promise<CommentWrite> {
+  // Under the claim, the record is read again: the run that holds the claim
+  // may have written the very same words in the meantime, and a comment that
+  // is already there is not written twice.
+  const current = claim.kind === 'taken' ? await readOverlapComment(repoUuid, prId) : remembered;
+  if (current.kind === 'found' && current.record.body === body) {
+    return { ok: true, wrote: 'unchanged', note: null };
+  }
+  if (claim.kind === 'taken') {
+    // The claim is read once more before the comment goes out: a run whose
+    // claim was taken over must not write a second comment.
+    const held = await readOverlapClaim(repoUuid, prId);
+    if (held.kind !== 'found' || held.record.id !== claim.id) {
       return {
         ok: true,
-        wrote,
-        note: `the comment on pull request #${prId} was ${wrote}${why}, and the record of it could not be written, ${cost}`,
+        wrote: 'held',
+        note: `the comment on pull request #${prId} was left to the run that holds the claim on it`,
       };
     }
+  }
 
+  // The record that could not be read is the reason a second comment may
+  // appear, and it is said — with the record's own reason, not a generic
+  // one, so the log names what actually failed.
+  const unread = current.kind === 'unreadable' || current.kind === 'unavailable';
+  const existingId = current.kind === 'found' ? current.record.commentId : null;
+  const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existingId);
+  if (!written.ok) {
+    return { ok: false, reason: written.failure.code };
+  }
+
+  const wrote = existingId === null ? 'posted' : 'updated';
+  // The id to remember is the one the platform answered with. When it
+  // answered with none, an **update** still has the id it just updated: the
+  // comment is there, it is the one this module owns, and saying a second
+  // one may appear would name a cost the code cannot incur.
+  const keepId = written.value ?? existingId;
+  if (keepId === null) {
+    // A comment that was posted and whose id could not be read is a comment
+    // the next run cannot update: it says so, because that is a second one.
     return {
       ok: true,
       wrote,
-      note: unread ? `the comment on pull request #${prId} was posted${why}` : null,
+      note: `the comment on pull request #${prId} was posted and its id could not be read, so the next run may post a second one`,
     };
-  } catch (error) {
-    return { ok: false, reason: messageOf(error) };
+  }
+
+  // Why this run posted instead of updating, when it was forced into that:
+  // a record that could not be read is the reason a second comment may now
+  // exist, and the record's own reason is what the run names.
+  const why = unread ? ` rather than updated (${current.reason})` : '';
+  // A claim that could not be taken is said as well: the comment may go out
+  // twice, and the run that wrote it is the one that has to say so.
+  const unclaimed =
+    claim.kind === 'unavailable'
+      ? ', and the claim on it could not be taken, so another run may write to the pull request as well'
+      : '';
+  try {
+    await writeOverlapComment(repoUuid, prId, { commentId: keepId, body });
+  } catch {
+    // A record that could not be written costs the next run the ability to
+    // recognise this comment: for a post that is a second comment, for an
+    // update a repeated one.
+    const cost =
+      wrote === 'posted'
+        ? 'so the next run may post a second one'
+        : 'so the next run will repeat this update';
+    return {
+      ok: true,
+      wrote,
+      note: `the comment on pull request #${prId} was ${wrote}${why}, and the record of it could not be written, ${cost}${unclaimed}`,
+    };
+  }
+
+  return {
+    ok: true,
+    wrote,
+    note:
+      unread || claim.kind === 'unavailable'
+        ? `the comment on pull request #${prId} was posted${why}${unclaimed}`
+        : null,
+  };
+}
+
+/**
+ * Give the claim on the comment of a pull request back, without falling over.
+ *
+ * A claim that cannot be given back is not worth the run: it goes cold on its
+ * own, and the next run takes it over. The run that is finishing must not
+ * turn a comment that was written into a comment that could not be posted.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param claimId the id of the claim this run holds
+ * @param now the moment the run is made at
+ */
+async function releaseQuietly(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number,
+  claimId: string,
+  now: number,
+): Promise<void> {
+  try {
+    await releaseOverlapClaim(scope, repoUuid, prId, claimId, now);
+  } catch {
+    // The claim stays where it is, and it goes cold on its own.
   }
 }
 

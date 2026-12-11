@@ -25,9 +25,11 @@ import {
   OPEN_PR_STATE_KEY,
   OPEN_PR_TTL_DAYS,
   openPrKey,
+  OVERLAP_CLAIM_HOLD_MS,
   prClaimKey,
   prFilesKey,
   prLastLlmRunAtKey,
+  prOverlapClaimKey,
   prStateKey,
   prStaleReminderKey,
   prTakeoverKey,
@@ -38,13 +40,16 @@ import {
   readLastLlmRun,
   readOpenPrIndex,
   readOpenPrIndexState,
+  readOverlapClaim,
   readPrFiles,
   readPrState,
   readStaleReminder,
+  releaseOverlapClaim,
   removeOpenPr,
   savePrFiles,
   savePrState,
   scheduledScope,
+  takeOverlapClaim,
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
@@ -2395,5 +2400,89 @@ describe('kvsStore — moving a pull request behind main', () => {
     await expect(markOutdatedWithMain({ kind: 'event' } as never, REPO, 7)).rejects.toThrow(
       KvsStoreError,
     );
+  });
+});
+
+describe('kvsStore — the claim on the overlap comment', () => {
+  const NOW = Date.parse('2026-12-03T10:00:00.000Z');
+
+  it('gives the claim to one run and keeps it from the other', async () => {
+    const scope = eventScope(EVENT);
+
+    const first = await takeOverlapClaim(scope, REPO, 7, NOW);
+    const second = await takeOverlapClaim(scope, REPO, 7, NOW);
+
+    expect(first.kind).toBe('taken');
+    expect(second.kind).toBe('held');
+  });
+
+  it('takes the claim with the policy that refuses a key that is there', async () => {
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(fake.setOptions.get(prOverlapClaimKey(REPO, 7))?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('takes a claim that has gone cold over', async () => {
+    // The run that held the claim is not coming back, so the pull request
+    // must not be left without a comment forever.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('taken');
+  });
+
+  it('lets one run take a cold claim over, and not the other', async () => {
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    const first = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    const second = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(first.kind).toBe('taken');
+    // The second run reads the claim the first one took, and that claim is
+    // warm: the comment is being written.
+    expect(second.kind).toBe('held');
+  });
+
+  it('gives the claim back, so the next run can take it', async () => {
+    const scope = eventScope(EVENT);
+    const taken = await takeOverlapClaim(scope, REPO, 7, NOW);
+    expect(taken.kind).toBe('taken');
+
+    await releaseOverlapClaim(scope, REPO, 7, taken.kind === 'taken' ? taken.id : '', NOW);
+
+    expect((await readOverlapClaim(REPO, 7)).kind).toBe('missing');
+    expect((await takeOverlapClaim(scope, REPO, 7, NOW)).kind).toBe('taken');
+  });
+
+  it('does not give back a claim that is not the one it holds', async () => {
+    const scope = eventScope(EVENT);
+    await takeOverlapClaim(scope, REPO, 7, NOW);
+
+    await releaseOverlapClaim(scope, REPO, 7, 'another-run', NOW);
+
+    // The claim is still there: the run that holds it is writing the comment.
+    expect((await takeOverlapClaim(scope, REPO, 7, NOW)).kind).toBe('held');
+  });
+
+  it('says the claim could not be taken when the store cannot be reached', async () => {
+    fake.switches.failGet = true;
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('unavailable');
+  });
+
+  it('refuses a claim that is made without a scope', async () => {
+    await expect(takeOverlapClaim({ kind: 'event' } as never, REPO, 7, NOW)).rejects.toThrow(
+      KvsStoreError,
+    );
+    expect(fake.counters.writes).toBe(0);
   });
 });

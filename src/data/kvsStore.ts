@@ -812,6 +812,45 @@ export function prOverlapCommentKey(repoUuid: string, prId: number | string): st
   return `${prKeyPrefix(repoUuid, prId)}overlapComment`;
 }
 
+/**
+ * The key that holds the claim on the overlap comment of a pull request.
+ *
+ * The claim is what makes the comment of one pull request a **single**
+ * comment: two runs that overlap — the platform delivers a merge event twice,
+ * say — both read the comment as missing, and only one of them may post. The
+ * key lives under the pull request's own prefix, so it dies with the pull
+ * request.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the key of the claim
+ */
+export function prOverlapClaimKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}overlapClaim`;
+}
+
+/**
+ * The key that arbitrates the takeover of a claim that has gone cold.
+ *
+ * Two runs that read the same cold claim must not both take it over, so the
+ * takeover is arbitrated under a key of its own: the run that writes that key
+ * first is the one that takes the claim over. The key is **not** deleted
+ * afterwards — deleting it would let a second run that read the same cold
+ * claim take it over as well.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param coldClaimId the id of the claim that has gone cold
+ * @returns the key of the takeover
+ */
+export function prOverlapClaimTakeoverKey(
+  repoUuid: string,
+  prId: number | string,
+  coldClaimId: string,
+): string {
+  return `${prKeyPrefix(repoUuid, prId)}overlapClaimTakeover:${coldClaimId}`;
+}
+
 /** What the overlap radar remembers about the comment it posted. */
 export interface OverlapCommentRecord {
   /** The id Bitbucket gave the comment when it was posted. */
@@ -889,6 +928,275 @@ export async function writeOverlapComment(
   record: OverlapCommentRecord,
 ): Promise<void> {
   await kvs.set(prOverlapCommentKey(repoUuid, prId), record);
+}
+
+/**
+ * How long a claim on the overlap comment is held before it goes cold.
+ *
+ * The claim is held for the time it takes to post a comment and to remember
+ * it. A run that falls over half way through must not keep the pull request
+ * from ever being told again, so the claim goes cold and a later run takes it
+ * over.
+ */
+export const OVERLAP_CLAIM_HOLD_MS = 30_000;
+
+/**
+ * The id a claim that is not the shape this module writes is arbitrated
+ * under.
+ *
+ * A claim nobody can read is a claim nobody holds, but two runs that read it
+ * in the same instant must still not both take it over, so the takeover is
+ * arbitrated under this id of its own.
+ */
+const UNREADABLE_OVERLAP_CLAIM_ID = 'not-a-claim';
+
+/** What the overlap radar remembers about the claim on a comment. */
+export interface OverlapClaimRecord {
+  /** The id of the run that holds the claim. */
+  id: string;
+  /** The moment the claim was taken. */
+  at: string;
+}
+
+/** What a read of the claim on the overlap comment of a pull request found. */
+export type OverlapClaimRead =
+  /** A run holds the claim. */
+  | { kind: 'found'; record: OverlapClaimRecord }
+  /** Nothing is stored: no run holds the claim. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string };
+
+/**
+ * What taking the claim on the overlap comment came to.
+ *
+ * The three answers are kept apart, because the caller does something
+ * different with each: it writes the comment, it leaves the comment to the
+ * run that holds the claim, or it writes the comment without a claim and says
+ * so.
+ */
+export type OverlapClaimOutcome =
+  /** The claim is this run's, and it may write the comment. */
+  | { kind: 'taken'; id: string }
+  /** Another run holds the claim and is writing the comment now. */
+  | { kind: 'held' }
+  /** The claim could not be taken, because the store could not be reached. */
+  | { kind: 'unavailable' };
+
+/**
+ * Read the claim on the overlap comment of a pull request.
+ *
+ * The read never throws, for the same reason the comment read does not: a
+ * store that cannot be reached is a value, because the caller has to decide
+ * whether to write the comment without it.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the claim, or the reason there is none
+ */
+export async function readOverlapClaim(
+  repoUuid: string,
+  prId: number | string,
+): Promise<OverlapClaimRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prOverlapClaimKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  if (typeof stored !== 'object') {
+    return { kind: 'unreadable', reason: 'the stored claim is not the shape this module writes' };
+  }
+  const record = stored as Record<string, unknown>;
+  const id = record['id'];
+  const at = record['at'];
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    typeof at !== 'string' ||
+    Number.isNaN(new Date(at).getTime())
+  ) {
+    return { kind: 'unreadable', reason: 'the stored claim is not the shape this module writes' };
+  }
+  return { kind: 'found', record: { id, at } };
+}
+
+/**
+ * Take the claim on the overlap comment of a pull request.
+ *
+ * The claim is taken with the platform's "fail if the key is there" policy,
+ * so two runs that read at the same instant cannot both take it: one of them
+ * gets the claim and the other is told that the claim is held.
+ *
+ * A claim that is older than the hold has gone cold — the run that held it is
+ * not coming back — and a later run takes it over. The takeover is arbitrated
+ * under a key of its own, so two runs that read the same cold claim do not
+ * both take it over and both write the comment.
+ *
+ * The value that was stored is read back afterwards, because an install may
+ * ignore the policy, and a comment that is written twice is the one thing the
+ * radar must never do.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param now the moment the claim is taken at
+ * @param holdMs how long the claim is held before it goes cold
+ * @returns what taking the claim came to
+ */
+export async function takeOverlapClaim(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+  now: number = Date.now(),
+  holdMs: number = OVERLAP_CLAIM_HOLD_MS,
+): Promise<OverlapClaimOutcome> {
+  requireWriteScope(scope);
+  const id = normalizePrId(prId);
+  const at = requireMoment(now);
+  const key = prOverlapClaimKey(repoUuid, id);
+  const record: OverlapClaimRecord = { id: newToken(), at: new Date(at).toISOString() };
+
+  const before = await readOverlapClaim(repoUuid, id);
+  if (before.kind === 'unavailable') {
+    // The store could not be reached: this run cannot tell whether another
+    // run is writing the comment now, and it cannot claim what it cannot see.
+    return { kind: 'unavailable' };
+  }
+  if (before.kind === 'found' || before.kind === 'unreadable') {
+    // A claim that is there and still warm belongs to a run that is writing
+    // the comment right now. A claim that has gone cold belongs to a run that
+    // is not coming back.
+    const coldId = before.kind === 'found' ? before.record.id : UNREADABLE_OVERLAP_CLAIM_ID;
+    const age =
+      before.kind === 'found'
+        ? Math.max(0, at - new Date(before.record.at).getTime())
+        : holdMs;
+    if (age < holdMs) {
+      return { kind: 'held' };
+    }
+    const arbitrated = await arbitrateOverlapTakeover(repoUuid, id, coldId);
+    if (!arbitrated) {
+      // Another run arbitrated the same cold claim first: it is taking it
+      // over, and this run does not write the comment.
+      return { kind: 'held' };
+    }
+    try {
+      await kvs.set(key, record);
+    } catch {
+      return { kind: 'unavailable' };
+    }
+    const current = await readOverlapClaim(repoUuid, id);
+    if (current.kind === 'found' && current.record.id === record.id) {
+      return { kind: 'taken', id: record.id };
+    }
+    // Somebody else holds the claim now, so this run does not write the
+    // comment.
+    return { kind: 'held' };
+  }
+
+  // Nothing holds the claim: the write is made with the platform's "fail if
+  // the key is there" policy.
+  try {
+    await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
+  } catch {
+    // The store refused the write. The key may be there already — the
+    // platform refuses a write to a key that is there — or the store may be
+    // unreachable. Both are answered by reading it back.
+    const current = await readOverlapClaim(repoUuid, id);
+    if (current.kind === 'found' && current.record.id === record.id) {
+      // The write went through and the answer was lost on the way.
+      return { kind: 'taken', id: record.id };
+    }
+    if (current.kind === 'found' || current.kind === 'unreadable') {
+      return { kind: 'held' };
+    }
+    return { kind: 'unavailable' };
+  }
+  const current = await readOverlapClaim(repoUuid, id);
+  if (current.kind === 'found' && current.record.id === record.id) {
+    return { kind: 'taken', id: record.id };
+  }
+  // Somebody else holds the claim, or the install ignored the policy: either
+  // way this run does not write the comment.
+  return { kind: 'held' };
+}
+
+/**
+ * Give the claim on the overlap comment of a pull request back.
+ *
+ * The claim is only given back when it is still this run's, and only while it
+ * is still warm: a claim that has gone cold may have been taken over by
+ * another run, and this run must not delete what that run holds. A claim that
+ * cannot be given back goes cold on its own, and the next run takes it over.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param claimId the id of the claim this run holds
+ * @param now the moment the claim is given back at
+ * @param holdMs how long the claim is held before it goes cold
+ */
+export async function releaseOverlapClaim(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+  claimId: string,
+  now: number = Date.now(),
+  holdMs: number = OVERLAP_CLAIM_HOLD_MS,
+): Promise<void> {
+  requireWriteScope(scope);
+  const id = normalizePrId(prId);
+  const at = requireMoment(now);
+  const stored = await readOverlapClaim(repoUuid, id);
+  if (stored.kind !== 'found' || stored.record.id !== claimId) {
+    // The claim is not this run's any more: another run has taken it over,
+    // and this run must not delete what that run holds.
+    return;
+  }
+  if (Math.max(0, at - new Date(stored.record.at).getTime()) >= holdMs) {
+    // The claim went cold while this run held it: another run may have taken
+    // it over already, and the claim goes by itself.
+    return;
+  }
+  try {
+    await kvs.delete(prOverlapClaimKey(repoUuid, id));
+  } catch {
+    // The claim could not be given back. It goes cold on its own, so the next
+    // run takes it over.
+  }
+}
+
+/**
+ * Arbitrate the takeover of a claim that has gone cold.
+ *
+ * The arbitration is a write of its own with the platform's "fail if the key
+ * is there" policy: the run that writes the key first is the one that takes
+ * the claim over, and the other one leaves the comment to it.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param coldClaimId the id of the claim that has gone cold
+ * @returns whether this run arbitrated the takeover
+ */
+async function arbitrateOverlapTakeover(
+  repoUuid: string,
+  prId: number,
+  coldClaimId: string,
+): Promise<boolean> {
+  try {
+    await kvs.set(prOverlapClaimTakeoverKey(repoUuid, prId, coldClaimId), newToken(), {
+      keyPolicy: 'FAIL_IF_EXISTS',
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The key that holds the entry of one pull request in the open index. */

@@ -19,6 +19,7 @@ sees when the store cannot answer.
 | `pr:{repoUuid}:{prId}:files` | `string[]` — the changed paths of the platform | Same |
 | `pr:{repoUuid}:{prId}:lastLlmRunAt` | `{ id, at, diffHash, contextDigest }` — the last run | Same |
 | `pr:{repoUuid}:{prId}:claim` | `{ id, at, diffHash, contextDigest }` — the claim on the next run | Released when the run ends |
+| `pr:{repoUuid}:{prId}:overlapClaim` | `{ id, at }` — the claim on the overlap comment | Given back when the comment is written; goes cold after 30 seconds |
 | `openpr:{repoUuid}:{prId}` | `{ repoUuid, prId, updatedAt }` — one entry per open pull request | 30 days |
 | `watch:open-pr-manifest` | `{ keys: string[] }` — the list of the keys of the index | 30 days |
 | `watch:open-pr-state` | `{ at, complete, reason }` — what the Watch module knows about the list | 30 days |
@@ -54,6 +55,16 @@ the panel shows when the Watch module could not compare the open pull
 requests, so that the blindness is not a line in a log nobody reads. Only
 the hourly sweep writes it: it reads the whole list on its schedule, and it
 says what it could not read. A person asking in the panel does not write it.
+
+The claim on the overlap comment (`pr:{repoUuid}:{prId}:overlapClaim`) is
+what makes the comment of a pull request a **single** comment: reading the
+comment and writing it are two steps, and two runs for the same pull request
+can walk between them. The claim is taken with the platform's "fail if the
+key is there" policy, so two runs that read at the same instant cannot both
+take it, and it is given back when the comment is written. A claim whose run
+fell over goes cold after thirty seconds, and the takeover of a cold claim is
+arbitrated under a key of its own, so two runs that read the same cold claim
+do not both take it over.
 
 `repoUuid` is stored **unwrapped**: Forge storage rejects the `{...}` form, so
 `unwrapUuid` runs once, at the boundary, and every key builder applies it

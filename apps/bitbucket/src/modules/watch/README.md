@@ -27,7 +27,7 @@ repository rather than in a plan document.
 | `overlapRadar.ts` | What the module does with a collision: the state move, the comment, and the advice of the model. |
 | `sweepStale.ts` | The hourly sweep: which open pull requests have gone quiet, and the reminder that is given once. |
 | `../../core/overlap.ts` | The rule of the overlap: which files of two pull requests are the same file. |
-| `../../data/kvsStore.ts` | The store of the app: the scope of the sweep, the reminder of a stale pull request, the list of the keys of the index, the state of that list, and the move to "behind `main`". |
+| `../../data/kvsStore.ts` | The store of the app: the scope of the sweep, the reminder of a stale pull request, the claim on the overlap comment, the list of the keys of the index, the state of that list, and the move to "behind `main`". |
 | `../../api/bitbucket.ts` | The write that tells an author: a comment on a pull request. |
 | `../../llm/client.ts` | The one door to the model. The radar asks it once per merge event. |
 | `../trace/onMergedFanout.ts` | The call site of the radar: the fan-out of the merge event. |
@@ -69,6 +69,24 @@ The prompt is built in the radar itself, the way the Decide module builds
 the reading guide and the Trace module builds the bug ranking: every module
 owns the prompt of its own row, and the adapter takes the parser as an
 argument, so no prompt has to change `src/llm/` to add one.
+
+### The comment is claimed before it is written
+
+Reading the comment and writing it are two steps, and two runs for the same
+pull request can walk between them: the platform may deliver the same merge
+event twice. The radar therefore takes a **claim** on the comment before it
+writes it, in the store, under the key of its own pull request:
+
+- the run that takes the claim writes the comment and gives the claim back;
+- the run that does not take it writes nothing and **says so** — the comment
+  is the other run's;
+- a claim whose run fell over goes cold, and a later run takes it over, so a
+  crash cannot leave a pull request without a comment for ever.
+
+The claim is taken with the platform's "fail if the key is there" policy, so
+two runs that read at the same instant cannot both take it, and the takeover
+of a cold claim is arbitrated under a key of its own, so two runs that read
+the same cold claim do not both take it over.
 
 ## The stale-PR watchdog
 
@@ -169,3 +187,5 @@ who did something wrong.
 | says that the state of a pull request could not be moved | The gap is reported. |
 | says that a comment could not be posted, without falling over | The gap is reported, and the run goes on. |
 | moves the state and posts the comment of one collision | The two steps of one collision go out together. |
+| posts one comment when two runs for the same pull request overlap | One comment, and the count of the posts it saw. |
+| says that the comment was left to the run that holds the claim | A run that cannot take the claim says so. |
