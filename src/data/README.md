@@ -512,9 +512,11 @@ never arrives. The read then goes to Jira REST:
 | `readTeamMembers` | `GET /rest/api/3/group?groupname=<name>&expand=members` |
 
 The graph runs as the **user**, always: `requestTeamworkGraph` exists on
-`asUser()` and nowhere else. The fallback runs as the caller says — `'user'`
-or `'app'` — because a caller in a surface where there is a person may ask
-for the user, and a caller where there is none may ask for the app.
+`asUser()` and nowhere else. So does the Jira REST fallback: this client is
+reached only from a panel resolver, and an app-level call from there would
+show the panel what the person looking at it may not read. That is the
+authorization bypass the Marketplace security scan reads as AMS-80761, so
+there is no app runner to ask for.
 
 When the fallback answers, the outcome carries `source: 'jira-rest'` and a
 degradation that names the cause of the fallback. When it does not answer,

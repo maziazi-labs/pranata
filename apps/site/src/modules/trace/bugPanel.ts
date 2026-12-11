@@ -289,7 +289,7 @@ function laterThan(candidate: string, known: string): boolean {
  * @returns what the read found
  */
 async function readWorkload(accountId: string): Promise<WorkloadRead> {
-  const outcome = await readAssignedWorkItems({ accountId, fallbackRunner: 'user' });
+  const outcome = await readAssignedWorkItems({ accountId });
   if (!outcome.ok || outcome.value === null) {
     console.warn(
       `pranata: the workload could not be read: ${outcome.failure?.code ?? 'unknown'}`,

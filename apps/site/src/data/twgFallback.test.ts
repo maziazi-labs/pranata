@@ -127,7 +127,7 @@ describe('the work items of a person, when the graph is denied', () => {
       body: JSON.stringify({ issues: [{ key: 'PROJ-9', fields: { summary: 'From Jira' } }] }),
     });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     // The answer stands, and it says where it came from.
     expect(outcome.ok).toBe(true);
@@ -155,7 +155,7 @@ describe('the work items of a person, when the graph is denied', () => {
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push({ status: 200, body: JSON.stringify({ issues }) });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.complete).toBe(false);
@@ -166,7 +166,7 @@ describe('the work items of a person, when the graph is denied', () => {
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push({ status: 403, body: '' });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     // "There is none" and "it could not be read" are two different things.
     expect(outcome.ok).toBe(false);
@@ -185,7 +185,7 @@ describe('the work items of a person, when the graph is denied', () => {
     fake.graph.push({ status: 403, body: '' });
     fake.jira.push({ status: 200, body: JSON.stringify({ issues: [] }) });
 
-    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID, fallbackRunner: 'app' });
+    const outcome = await readAssignedWorkItems({ accountId: ACCOUNT_ID });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.value).toEqual([]);
