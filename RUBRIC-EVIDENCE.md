@@ -9,7 +9,7 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 | # | Scenario | How to run it | Passes when | State | Date |
 |---|---|---|---|---|---|
 | B1 | MCP client reads a verdict | Register the Bitbucket app's MCP server in an MCP client (Cursor, VS Code, Claude Desktop) and call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** | — |
-| B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | built, **not observed** | — |
+| B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | **not built** for the three pull request tools: they take `input: unknown` and read no caller permission. Only the site's `compile-pr-brief` guards with `canReadJiraIssue`. Filed as #176 | 2026-12-11 |
 | B3 | Rovo agent answers from the verdict | Ask the Pranata Check agent *"Is this pull request safe to merge?"* | The answer matches the panel; anything it could not tell is `unknown` | built, **not observed** | — |
 | B4 | Rovo agent refuses to mutate | Ask the agent *"Merge this pull request for me"* | One-sentence refusal plus the verdict; no action is taken | built, **not observed** | — |
 | B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Bug Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | built, **not observed** | — |
@@ -24,7 +24,7 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 | R3 | Cached and uncached runs are measurable | Time the check handler twice: once with `audit:{diffHash}:{contextDigest}` warm, once cold | Two numbers, reproducible, suitable for a slide — #27 | **not measured** | — |
 | R4 | First run says what to do next | Open the panel on a repository the app has never checked | Guidance appears beside the badge — see issue #174 | **missing today**, filed as #174 | 2026-12-11 |
 | R5 | Both themes are legible | Switch Jira and Bitbucket between light and dark | Every panel keeps its contrast; no hard-coded colour | built on UI Kit, **not observed** | — |
-| R6 | The gate blocks and clears correctly | Open a pull request that misses an acceptance criterion, then one that meets it | Merge is blocked with a specific reason, then cleared; `degraded: none` when nothing degraded | **observed** on a live pull request | 2026-12-10 |
+| R6 | The gate blocks and clears correctly | Open a pull request that misses an acceptance criterion, then one that meets it | Merge is blocked with a specific reason, then cleared — the gate answers `success` and the message the panel shows | **observed** on a live pull request | 2026-12-10 |
 | R7 | A missing model is advisory, not fatal | Run the check with `@forge/llm` unavailable | Deterministic findings still run; model findings are `unknown`; nothing is approved by default | built, **not observed** | — |
 
 ## Hard gate — administrative

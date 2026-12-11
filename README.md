@@ -104,16 +104,16 @@ flowchart LR
   PR --> CHK
   CHK --> GATE
   CHK --> PNL
-  PNL --> LEA
+  LEA --> PR
   WT --> PR
   TRC --> SQLP
-  SQLP -. "history unavailable<br/>across the app boundary" .-> CHK
+  SQLS -. "written by the site app,<br/>and the boundary stops Check" .-> CHK
+  SQLP -. "written by the pull request app,<br/>and the boundary stops attribution" .-> TR
   TI --> TR
   IP2 --> TR
   TR --> TWG
   TWG -. "denied / empty" .-> JREST
   TR --> SQLS
-  SQLS -.-> TR
   AGENT --> KVS
   MCP1 --> KVS
   BR --> MCP2
@@ -122,9 +122,9 @@ flowchart LR
   classDef fb fill:#57606a,stroke:#30363d,color:#fff
 ```
 
-**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. The solid arrows are calls that exist today. The dashed arrows are the two places where the split costs something, both measured and both reported in the UI rather than hidden: the merge history written by the pull request app is not readable by the check that would use it, and a Teamwork Graph read that is denied falls back to Jira REST with a named degradation.
+**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; `pr_ownership` is written by the pull request app and read by the site's attribution, which is in the other app, so the same holds there. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
 
-**Rovo and MCP are readers of state the apps already computed** — the agent and all four MCP tools call the same stored verdict, they never re-run a check and never call a model. That is why every answer they give can be traced back to the panel it came from.
+**Rovo and MCP are readers of what the apps already computed** — except one. The agent and the three pull request tools (`get-pr-clearance`, `get-reading-guide`, `find-probable-cause`) read the stored verdict; `compile-pr-brief` compiles the ticket when it is called, because a brief is about a Jira issue rather than a pull request. None of the four re-runs a check, and none calls a model.
 
 ## Tech Stack
 
