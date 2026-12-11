@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { compileBrief } from './briefCompiler';
+import { compileBrief, readBrief } from './briefCompiler';
 import type { BriefInput } from './briefCompiler';
 import {
   PANEL_BADGE_COMPILED,
@@ -15,6 +15,7 @@ import {
   REASON_PANEL_BRIEF_EMPTY,
   REASON_PANEL_BRIEF_READY,
   REASON_PANEL_STATE_UNREADABLE,
+  REASON_TICKET_NOT_READABLE,
 } from './reasons';
 import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src/core/contextSlice';
@@ -22,8 +23,13 @@ import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src
 // The compiler reads the ticket through the clients of the app, and the
 // clients talk to the platform. They are stood in for, so that the rules of
 // the brief are read without a Forge runtime.
+const fake = vi.hoisted(() => ({
+  ticket: null as { ok: boolean; failure?: { code: string; status: number | null } } | null,
+}));
+
 vi.mock('../../api/jira', () => ({
-  readJiraIssue: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+  readJiraIssue: async () =>
+    fake.ticket ?? { ok: false, failure: { code: 'unreachable', status: null } },
   readJiraComments: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
   readJiraRemoteLinks: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
 }));
@@ -130,6 +136,21 @@ describe('compiling the brief of a ticket', () => {
     expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
     expect(answer.view.headline).toBe(REASON_PANEL_STATE_UNREADABLE);
     expect(answer.view.brief).toBeNull();
+  });
+
+  it('says that this account may not read the ticket when the platform forbids the read', async () => {
+    // The read runs as the person who is looking, so a refusal is a ticket
+    // this account may not read — and the panel says that, rather than that
+    // the ticket could not be read at all.
+    fake.ticket = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_TICKET_NOT_READABLE);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_TICKET_NOT_READABLE,
+    );
   });
 
   it('reads the criteria of a section of the description that names them', () => {

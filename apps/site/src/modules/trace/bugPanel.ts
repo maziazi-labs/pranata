@@ -69,6 +69,7 @@ import {
   PANEL_BADGE_NO_OWNER,
   PANEL_BADGE_OWNER_NAMED,
   PANEL_BADGE_UNKNOWN,
+  REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
   REASON_MODULE_SEARCH_UNREADABLE,
   REASON_PANEL_NO_OWNER,
@@ -183,7 +184,12 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
   const bug = await readJiraIssue(issueKey);
   if (!bug.ok) {
     console.warn(`pranata: ${issueKey} could not be read: ${bug.failure.code}`);
-    return { read: { kind: 'unavailable', reason: REASON_ISSUE_UNREADABLE }, modules: [] };
+    // The read runs as the person who is looking, so a refusal is a ticket
+    // this account may not read — and the panel says that, rather than that
+    // the bug could not be read at all.
+    const reason =
+      bug.failure.code === 'forbidden' ? REASON_ISSUE_NOT_READABLE : REASON_ISSUE_UNREADABLE;
+    return { read: { kind: 'unavailable', reason }, modules: [] };
   }
 
   const fields = bug.value.issue.fields ?? {};

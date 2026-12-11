@@ -1,8 +1,13 @@
 /**
  * The Confluence side of the boundary.
  *
- * Every read here runs **as the app** (`api.asApp()`): the checks run on the
- * pull request event, and a trigger has no user to run as.
+ * Every read here runs **as the user** (`api.asUser()`): the page is read for
+ * a panel a person is looking at, and it is read with their own permissions.
+ *
+ * The app's own grant is used by nothing here, and that is deliberate. The
+ * checks run in the pull request app — which may not read Confluence at all —
+ * so no trigger of this app reads a page, and a read made with the app's own
+ * grant would answer for everybody and guard nothing.
  *
  * The page is read in the **storage** format, which is the format the
  * decisions are written in. The version-2 endpoint answers with the body in
@@ -35,7 +40,7 @@ export async function readConfluencePage(pageId: string): Promise<ApiResult<Conf
 
   const body = await readJson(
     () =>
-      api.asApp().requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`),
+      api.asUser().requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`),
     isRecord,
   );
   if (!body.ok) return body;

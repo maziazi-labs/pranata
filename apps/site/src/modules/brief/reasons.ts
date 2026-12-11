@@ -57,6 +57,16 @@ export const REASON_PANEL_BRIEF_EMPTY =
 export const REASON_PANEL_STATE_UNREADABLE =
   "Couldn't compile the brief — this ticket could not be read.";
 
+/**
+ * The headline the panel shows when this account may not read the ticket.
+ *
+ * The reads of this panel run as the person who is looking at it, so a ticket
+ * this account may not read is a ticket the app does not know — and the panel
+ * says **that**, rather than that the ticket could not be read at all.
+ */
+export const REASON_TICKET_NOT_READABLE =
+  "Couldn't compile the brief — this account may not read this ticket.";
+
 /** The acceptance criteria of the ticket could not be read. */
 export const REASON_CRITERIA_UNREADABLE =
   "Couldn't read the acceptance criteria of this ticket.";

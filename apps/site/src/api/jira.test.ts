@@ -96,16 +96,12 @@ vi.mock('@forge/api', () => {
 
   return {
     default: {
-      asApp: () => ({
-        requestBitbucket: (path: { value: string } | string) => respond('bitbucket', urlOf(path)),
-        requestJira: (path: { value: string } | string, options?: unknown) =>
-          respond('jira', urlOf(path), options),
-        requestConfluence: (path: { value: string } | string) =>
-          respond('confluence', urlOf(path)),
-      }),
-      // The stand-in for the user is a stand-in of its own, so that a test
-      // can tell a write made as the person who is looking from a read made
-      // as the app.
+      // The site app reads as the person who is looking, and as nobody else:
+      // the app's own grant answers for everybody and guards nothing. A read
+      // that asks for it fails the test, rather than falling back to it.
+      asApp: () => {
+        throw new Error('the site app may not read as the app');
+      },
       asUser: () => ({
         requestJira: (path: { value: string } | string, options?: unknown) =>
           respond('jira-user', urlOf(path), options),
@@ -144,7 +140,7 @@ describe('the Jira client', () => {
 
   it('reads an issue', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -164,7 +160,7 @@ describe('the Jira client', () => {
   });
 
   it('asks for the fields it needs', async () => {
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
 
     await readJiraIssue('PROJ-114');
 
@@ -194,7 +190,7 @@ describe('the Jira client', () => {
   it('reads a key that is written in lower case', async () => {
     // A key in lower case holds no character that has a meaning in a path:
     // it is read as it is written, and the site says whether it knows it.
-    queue('jira', 200, JSON.stringify({ key: 'proj-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'proj-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('proj-114');
 
@@ -206,7 +202,7 @@ describe('the Jira client', () => {
     // The caller named a field of the ticket as a field of the criteria: the
     // query names every field one time, because a query that names a field
     // twice is not a shape the API documents.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     await readJiraIssue('PROJ-114', ['summary']);
 
@@ -216,7 +212,7 @@ describe('the Jira client', () => {
   it('says the answer could not be read when it is not a record', async () => {
     // The site answered 200 with a body that is not a ticket: the answer is
     // there and unreadable, which is not the same as no answer.
-    queue('jira', 200, JSON.stringify(['not', 'a', 'ticket']));
+    queue('jira-user', 200, JSON.stringify(['not', 'a', 'ticket']));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -228,7 +224,7 @@ describe('the Jira client', () => {
     // this client cannot read: the words of the document would be missing,
     // so the field is named and not carried.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -260,9 +256,9 @@ describe('the Jira client', () => {
     // The caller named a field of the ticket as a field of the criteria, and
     // the site refused it: the field is named among the criteria, and it is
     // not named again among the fields of the ticket.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { labels: [] } }));
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { labels: [] } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114', ['summary']);
 
@@ -276,7 +272,7 @@ describe('the Jira client', () => {
   it('reads a key whose project holds an underscore', async () => {
     // A project key may hold an underscore: such a ticket is a ticket, and
     // refusing it would send the whole check to unknown.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ_1-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ_1-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ_1-114');
 
@@ -288,7 +284,7 @@ describe('the Jira client', () => {
     // One shape of answer has one answer: the site answered, and the answer
     // carries no fields at all. Nothing of the ticket is known to be there,
     // so every field of it is named — and the read goes on.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114' }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114' }));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -303,7 +299,7 @@ describe('the Jira client', () => {
   });
 
   it('says the platform forbade the read when it answers 403', async () => {
-    queue('jira', 403, '{"message":"no"}');
+    queue('jira-user', 403, '{"message":"no"}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -312,7 +308,7 @@ describe('the Jira client', () => {
 
   it('reads a description that is written as a document', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -334,7 +330,7 @@ describe('the Jira client', () => {
 
   it('reads the acceptance criteria as text', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -355,7 +351,7 @@ describe('the Jira client', () => {
 
   it('reads the acceptance criteria as a list, and keeps the list', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -374,7 +370,7 @@ describe('the Jira client', () => {
 
   it('does not carry a summary that is not a text against its type', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({ key: 'PROJ-114', fields: { summary: null, labels: ['export'] } }),
     );
@@ -388,15 +384,15 @@ describe('the Jira client', () => {
   });
 
   it('asks again without the criteria fields when the site refuses them', async () => {
-    queue('jira', 400, '{"errorMessages":["Field customfield_10111 does not exist"]}');
+    queue('jira-user', 400, '{"errorMessages":["Field customfield_10111 does not exist"]}');
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({ key: 'PROJ-114', fields: { summary: 'Export respects the timezone' } }),
     );
-    queue('jira', 400, '{"errorMessages":["Field customfield_10111 does not exist"]}');
+    queue('jira-user', 400, '{"errorMessages":["Field customfield_10111 does not exist"]}');
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -421,18 +417,18 @@ describe('the Jira client', () => {
   });
 
   it('asks for every criteria field, and takes the one that carries them', async () => {
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({ key: 'PROJ-114', fields: { summary: 'Export respects the timezone' } }),
     );
     // The first field is there but empty, and the second one carries the
     // criteria: a client that stopped at the first field would say that the
     // ticket has none.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { customfield_10111: null } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { customfield_10111: null } }));
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -452,10 +448,10 @@ describe('the Jira client', () => {
   });
 
   it('names every criteria field the site refused', async () => {
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -472,7 +468,7 @@ describe('the Jira client', () => {
     // The site answered for both fields and carried one of them: the field
     // it could not read is named, and so is the field it did not carry.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -497,7 +493,7 @@ describe('the Jira client', () => {
     // The site answered 200 for a field it did not send: whether the field
     // is there is not known, and a field that is not known to be there is
     // not a ticket without criteria.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -513,10 +509,10 @@ describe('the Jira client', () => {
   it('names a criteria field a probe answered for without carrying', async () => {
     // The site refused the request that asked for the criteria, and the
     // probe that asked for one field on its own answered 200 without it.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -530,10 +526,10 @@ describe('the Jira client', () => {
     // A caller that names a long list of fields does not get a long list of
     // calls: the fields beyond the bound are not asked for, and they are
     // named, because the criteria may live in one of them.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { one: 'One criterion' } }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { two: 'Two criteria' } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { one: 'One criterion' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { two: 'Two criteria' } }));
 
     const answer = await readJiraIssue('PROJ-114', ['one', 'two', 'three', 'four', 'five']);
 
@@ -549,7 +545,7 @@ describe('the Jira client', () => {
     // The site volunteered a field beyond the bound of the read: the field is
     // named as one this client could not read, and the answer may not carry
     // it as well — the two answers would contradict each other.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket', three: 'Three' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket', three: 'Three' } }));
 
     const answer = await readJiraIssue('PROJ-114', ['one', 'two', 'three']);
 
@@ -566,7 +562,7 @@ describe('the Jira client', () => {
     // — a field nobody looked for may not become the criteria of the ticket.
     // It is named instead, like every other field this client could not read.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -587,7 +583,7 @@ describe('the Jira client', () => {
     // another one that carries them as well. The field that was named is the
     // one that is read; the other is not read, and it is named.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -608,10 +604,10 @@ describe('the Jira client', () => {
     // at all: the site answered with an error. One field that could not be
     // read does not take the other fields with it — the field is named, the
     // ticket is read, and the field that answered is read as the criteria.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket', labels: [] } }));
-    queue('jira', 500, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { acceptanceCriteria: 'A criterion' } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket', labels: [] } }));
+    queue('jira-user', 500, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { acceptanceCriteria: 'A criterion' } }));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -627,7 +623,7 @@ describe('the Jira client', () => {
     // A ticket always has a title: a site that carries an empty one has not
     // told this client what the ticket is about, and the title is named.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({ key: 'PROJ-114', fields: { summary: '', description: null, labels: [] } }),
     );
@@ -645,7 +641,7 @@ describe('the Jira client', () => {
     // named — a ticket without labels is not a ticket whose labels could not
     // be read.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -665,7 +661,7 @@ describe('the Jira client', () => {
     // The labels are a list of texts, and the core declares them as such: a
     // caller reads them without casting them.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -685,7 +681,7 @@ describe('the Jira client', () => {
     // The site answered 200 and did not send the description and the labels:
     // whether they are empty is not known, and a ticket whose summary could
     // not be read is not a ticket that has one.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -701,7 +697,7 @@ describe('the Jira client', () => {
     // field this client cannot read is a field that is not known — the same
     // answer the criteria path gives.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -723,7 +719,7 @@ describe('the Jira client', () => {
     // The labels are a list of texts: a list that carries something else is
     // not a list of labels, and it is not an empty list either.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -743,7 +739,7 @@ describe('the Jira client', () => {
     // The site carried the description and the labels and both are empty:
     // the ticket has no description and no labels, and that is known.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -765,10 +761,10 @@ describe('the Jira client', () => {
     // it answered with carried only the title: the fields it did not carry are
     // named here too, and not only in the path where the site answered at
     // once.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -782,7 +778,7 @@ describe('the Jira client', () => {
     // ticket's own field is the one that is read, and the criteria of that
     // field are not read as criteria — which is said, and not hidden.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -804,7 +800,7 @@ describe('the Jira client', () => {
     // field of the criteria. One thing went wrong, and it is named once: the
     // check asks about the criteria first, and the title is not named again
     // among the fields of the ticket.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { labels: [] } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { labels: [] } }));
 
     const answer = await readJiraIssue('PROJ-114', ['summary']);
 
@@ -819,7 +815,7 @@ describe('the Jira client', () => {
     // field is carried under its own name in an object of no prototype, and
     // the prototype of the world is not changed by it.
     queue(
-      'jira',
+      'jira-user',
       200,
       '{"key":"PROJ-114","fields":{"summary":"A ticket","__proto__":"A criterion"}}',
     );
@@ -839,7 +835,7 @@ describe('the Jira client', () => {
     // criteria in it, which is not the same as criteria this client cannot
     // read.
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -859,10 +855,10 @@ describe('the Jira client', () => {
     // The probe asked for one field and the site answered with another one:
     // the client asked for one field and reads one field, and the field it
     // asked for is named as one it cannot read.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { acceptanceCriteria: 'A criterion' } }));
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { acceptanceCriteria: 'A criterion' } }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -877,9 +873,9 @@ describe('the Jira client', () => {
     // and with another one. The field the probe asked for is read, and the
     // other is named — the same answer the batch gives for a field of the
     // site that nobody asked for.
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -887,14 +883,14 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
         fields: { customfield_10111: 'A criterion', status: 'Open' },
       }),
     );
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -909,9 +905,9 @@ describe('the Jira client', () => {
     // The site carried a field of its own in the issue and volunteered it to
     // a probe as well. It is one field that was not read, and a list that
     // names it twice says that two things went wrong.
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -919,14 +915,14 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
         fields: { customfield_10111: 'A criterion', status: 'Open' },
       }),
     );
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -939,7 +935,7 @@ describe('the Jira client', () => {
     // `__proto__` is a name every object carries, and a name that the
     // platform sends is a name of its own: it is not a field of the ticket,
     // and the prototype of the world is not changed by it.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ-114', ['__proto__']);
 
@@ -952,8 +948,8 @@ describe('the Jira client', () => {
   });
 
   it('says the read was refused when the site refuses it twice', async () => {
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -962,7 +958,7 @@ describe('the Jira client', () => {
 
   it('reads the comments of an issue', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [
@@ -991,7 +987,7 @@ describe('the Jira client', () => {
 
   it('reads a comment whose body is written as a document', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: document('Please split this.') }],
@@ -1006,7 +1002,7 @@ describe('the Jira client', () => {
   });
 
   it('reads a page of comments that is a plain list', async () => {
-    queue('jira', 200, JSON.stringify([{ id: '1', body: 'A comment' }]));
+    queue('jira-user', 200, JSON.stringify([{ id: '1', body: 'A comment' }]));
 
     const answer = await readJiraComments('PROJ-114');
 
@@ -1016,7 +1012,7 @@ describe('the Jira client', () => {
   });
 
   it('refuses an answer that carries no comments', async () => {
-    queue('jira', 200, JSON.stringify({ total: 0 }));
+    queue('jira-user', 200, JSON.stringify({ total: 0 }));
 
     const answer = await readJiraComments('PROJ-114');
 
@@ -1025,7 +1021,7 @@ describe('the Jira client', () => {
 
   it('stops at the page the platform says is the last', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1045,7 +1041,7 @@ describe('the Jira client', () => {
 
   it('follows the start of the next page the platform names', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1055,7 +1051,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1077,7 +1073,7 @@ describe('the Jira client', () => {
 
   it('follows the cursor the platform names in the address of the next page', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1086,7 +1082,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1106,7 +1102,7 @@ describe('the Jira client', () => {
 
   it('goes on when the platform says there is more, however short the page was', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1115,7 +1111,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1136,7 +1132,7 @@ describe('the Jira client', () => {
 
   it('goes on when the platform says there is more, whatever the count says', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1145,7 +1141,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1163,7 +1159,7 @@ describe('the Jira client', () => {
 
   it('carries the query of the address the platform names', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1173,7 +1169,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1195,7 +1191,7 @@ describe('the Jira client', () => {
 
   it('says a comment that could not be read is missing', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }, 'not a comment'],
@@ -1213,8 +1209,8 @@ describe('the Jira client', () => {
   });
 
   it('says the whole read failed when a page after the first cannot be read', async () => {
-    queue('jira', 200, JSON.stringify({ comments: [{ id: '1', body: 'A comment' }], isLast: false }));
-    queue('jira', 500, 'oops');
+    queue('jira-user', 200, JSON.stringify({ comments: [{ id: '1', body: 'A comment' }], isLast: false }));
+    queue('jira-user', 500, 'oops');
 
     const answer = await readJiraComments('PROJ-114');
 
@@ -1223,7 +1219,7 @@ describe('the Jira client', () => {
 
   it('reads the links of an issue that point outside Jira', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify([
         {
@@ -1250,7 +1246,7 @@ describe('the Jira client', () => {
 
   it('says the links are a part of the list when one of them could not be read', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify([
         {
@@ -1280,7 +1276,7 @@ describe('the Jira client', () => {
     const links = Array.from({ length: 101 }, (_, index) => ({
       object: { url: `https://example.com/link/${index}` },
     }));
-    queue('jira', 200, JSON.stringify(links));
+    queue('jira-user', 200, JSON.stringify(links));
 
     const answer = await readJiraRemoteLinks('PROJ-114');
 
@@ -1291,7 +1287,7 @@ describe('the Jira client', () => {
   });
 
   it('says the links could not be read when the answer is not a list', async () => {
-    queue('jira', 200, JSON.stringify({ links: [] }));
+    queue('jira-user', 200, JSON.stringify({ links: [] }));
 
     const answer = await readJiraRemoteLinks('PROJ-114');
 
@@ -1299,7 +1295,7 @@ describe('the Jira client', () => {
   });
 
   it('says the platform had a bad day when it answers 500', async () => {
-    queue('jira', 500, 'oops');
+    queue('jira-user', 500, 'oops');
 
     const answer = await readJiraRemoteLinks('PROJ-114');
 
@@ -1407,7 +1403,7 @@ describe('the Jira client', () => {
 
   it('names the site the ticket lives on', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         key: 'PROJ-114',
@@ -1424,7 +1420,7 @@ describe('the Jira client', () => {
   });
 
   it('names no site when the answer does not name one', async () => {
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -1436,10 +1432,10 @@ describe('the Jira client', () => {
   it('names a criteria field the site answered with no fields at all', async () => {
     // The site answered the probe with a body that carries no fields: whether
     // the field is there is not known, and the field is named.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114' }));
-    queue('jira', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114' }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
 
     const answer = await readJiraIssue('PROJ-114');
 
@@ -1454,7 +1450,7 @@ describe('the Jira client', () => {
     // ticket, and a client that believes it is would say that the ticket
     // has a criteria field it never read. The site did not carry the field
     // either, so the field is named as one this client cannot read.
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
 
     const answer = await readJiraIssue('PROJ-114', ['toString']);
 
@@ -1468,9 +1464,9 @@ describe('the Jira client', () => {
   it('does not read a field of the prototype as a field of the ticket in a probe', async () => {
     // The probe path reads the field the same way: only a field of its own
     // is a field, and the function of the prototype is never carried.
-    queue('jira', 400, '{"errorMessages":["no"]}');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+    queue('jira-user', 400, '{"errorMessages":["no"]}');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: { summary: 'A ticket' } }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
 
     const answer = await readJiraIssue('PROJ-114', ['toString']);
 
@@ -1489,7 +1485,7 @@ describe('the Jira client', () => {
       id: `${index}`,
       body: 'A comment',
     }));
-    queue('jira', 200, JSON.stringify(values));
+    queue('jira-user', 200, JSON.stringify(values));
 
     const answer = await readJiraComments('PROJ-114');
 
@@ -1505,7 +1501,7 @@ describe('the Jira client', () => {
         id: `${page}-${index}`,
         body: 'A comment',
       }));
-      queue('jira', 200, JSON.stringify({ values }));
+      queue('jira-user', 200, JSON.stringify({ values }));
     }
 
     const answer = await readJiraComments('PROJ-114');
@@ -1518,7 +1514,7 @@ describe('the Jira client', () => {
 
   it('goes on when the platform says there are more comments than were read', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1526,7 +1522,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1548,7 +1544,7 @@ describe('the Jira client', () => {
 
   it('goes on when the page came back full and the platform named no next page', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }],
@@ -1556,7 +1552,7 @@ describe('the Jira client', () => {
       }),
     );
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '2', body: 'Another comment' }],
@@ -1578,7 +1574,7 @@ describe('the Jira client', () => {
 
   it('says a comment whose body cannot be read is missing', async () => {
     queue(
-      'jira',
+      'jira-user',
       200,
       JSON.stringify({
         comments: [{ id: '1', body: 'A comment' }, { id: '2' }],
@@ -1595,10 +1591,10 @@ describe('the Jira client', () => {
   });
 
   it('asks for the issue and for the criteria at once, even when the issue fails', async () => {
-    queue('jira', 400, '{"errorMessages":["Field customfield_10111 cannot be set"]}');
-    queue('jira', 500, 'oops');
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
-    queue('jira', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+    queue('jira-user', 400, '{"errorMessages":["Field customfield_10111 cannot be set"]}');
+    queue('jira-user', 500, 'oops');
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
+    queue('jira-user', 200, JSON.stringify({ key: 'PROJ-114', fields: {} }));
 
     const answer = await readJiraIssue('PROJ-114');
 

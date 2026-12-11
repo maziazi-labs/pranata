@@ -61,6 +61,7 @@ import {
   REASON_PANEL_BRIEF_EMPTY,
   REASON_PANEL_BRIEF_READY,
   REASON_PANEL_STATE_UNREADABLE,
+  REASON_TICKET_NOT_READABLE,
 } from './reasons';
 
 /**
@@ -151,6 +152,15 @@ export interface BriefInput {
   issueKey: string;
   /** The ticket, or `null` when it could not be read. */
   issue: JiraIssuePayload | null;
+  /**
+   * Whether the ticket could not be read because this account may not read
+   * it.
+   *
+   * The read runs as the person who is looking at the panel, so a refusal is
+   * a ticket this account may not read — and the panel says that, rather
+   * than that the ticket could not be read at all.
+   */
+  ticketNotReadable?: boolean;
   /** The field the acceptance criteria live in, when one was found. */
   criteriaField: string | null;
   /** The criteria fields that could not be read. */
@@ -194,6 +204,9 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
     return compileBrief({
       issueKey,
       issue: null,
+      // The read runs as the person who is looking, so a refusal is a ticket
+      // this account may not read — and the panel says that.
+      ticketNotReadable: ticket.failure.code === 'forbidden',
       criteriaField: null,
       unreadableCriteriaFields: [],
       unreadableFields: [],
@@ -260,18 +273,20 @@ export function compileBrief(input: BriefInput): BriefAnswer {
   if (input.issue === null) {
     // The ticket itself could not be read: nothing else is worth saying, and
     // the brief is not compiled.
+    const reason =
+      input.ticketNotReadable === true ? REASON_TICKET_NOT_READABLE : REASON_PANEL_STATE_UNREADABLE;
     return {
       view: {
         state: 'unknown',
         badge: PANEL_BADGE_UNKNOWN,
-        headline: REASON_PANEL_STATE_UNREADABLE,
+        headline: reason,
         issueKey: input.issueKey,
         brief: null,
         criteriaCount: 0,
         rulesCount: 0,
         outOfScopeCount: 0,
       },
-      degradations: [{ status: 'unknown', reason: REASON_PANEL_STATE_UNREADABLE }],
+      degradations: [{ status: 'unknown', reason }],
     };
   }
 
