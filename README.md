@@ -203,7 +203,7 @@ Each row is turned on deliberately, one pull request is opened, and the state of
 | # | Turn this off | What must be visible on the pull request |
 |---|---------------|-------------------------------------------|
 | 1 | Rovo (disable it for the site) | The AI part of the check reports `unknown` with the reason that Rovo is not enabled; the deterministic part still runs; the merge gate still answers |
-| 2 | The Teamwork Graph scopes (decline them at install, or use a site without them) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
+| 2 | The Teamwork Graph scope (decline it at install, or use a site without it) | The workload is read from Jira REST instead, and the answer says where it came from; it never says the person has no work |
 | 3 | Confluence (or link a pull request to no page) | The architecture context is reported as unreadable; the check does not claim the code matches the design |
 | 4 | The SQL history (a brand-new site has none) | The check runs; the absence of bug history is not treated as a failure |
 
@@ -273,6 +273,11 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 - **Teamwork Graph (`read:graph:issue:jira`, `read:graph:user:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 - **Forge SQL (`@forge/sql`):** Its own database. The app declares no `storage:app` scope and keeps nothing in a key-value store. The two apps share no data, and neither may read the store of the other.
 - **No pull request scope at all.** This app may not read Bitbucket, so it asks for none.
+
+The answers these scopes imply for the Marketplace's **Privacy & Security**
+tab, and the console steps to resubmit, are written down in
+[`MARKETPLACE.md`](MARKETPLACE.md) — the section *"The Privacy & Security tab,
+and the steps to resubmit"*.
 
 ## License
 
