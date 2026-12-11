@@ -26,6 +26,7 @@
 
 import type { PanelAnswer } from '../../../../src/core/checkPanel';
 import type { CheckOutcome } from '../../../../src/core/types';
+import type { ForgetSurfaceView } from '../../../../src/core/forgetSurface';
 import { REASON_MERGE_STATE_UNREADABLE, REASON_PANEL_FIRST_RUN } from '../modules/check/reasons';
 
 /** What a page is showing. */
@@ -76,9 +77,9 @@ export function answerToShow(answers: PageAnswers): PanelAnswer | null {
  * The two fields are the two things a page knows after it asked: the answer
  * of the server, and whether the load failed.
  */
-export interface PageLoad {
+export interface PageLoad<T> {
   /** The answer of the server, when it came. */
-  answer: PanelAnswer | null;
+  answer: T | null;
   /** Whether the load failed. */
   failed: boolean;
 }
@@ -95,7 +96,7 @@ export interface PageLoad {
  * @param ask the question the page asks the server
  * @returns the answer of the server, and whether the load failed
  */
-export async function loadAnswer(ask: () => Promise<PanelAnswer | null>): Promise<PageLoad> {
+export async function loadAnswer<T>(ask: () => Promise<T | null>): Promise<PageLoad<T>> {
   try {
     const answer = await ask();
     return { answer, failed: answer === null };
@@ -245,6 +246,24 @@ export function firstRunOf(answer: PanelAnswer | null): string | null {
     return null;
   }
   return REASON_PANEL_FIRST_RUN;
+}
+
+/**
+ * The forget view after an answer arrived.
+ *
+ * An answer always wins: the stage the person reads is the answer's stage.
+ * A press that brought no answer leaves the view alone, so a failed press
+ * does not erase the proposal the person was reading.
+ *
+ * @param current the view the page holds
+ * @param answer the view the server answered with, when it answered
+ * @returns the view the page holds now
+ */
+export function forgetAfterAnswer(
+  current: ForgetSurfaceView | null,
+  answer: ForgetSurfaceView | null,
+): ForgetSurfaceView | null {
+  return answer ?? current;
 }
 
 /**
