@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/maziazi-labs/pranata/compare/v1.13.0...v1.14.0) (2026-12-11)
+
+
+### Features
+
+* **rovo:** the pull request tools check whether the caller may read it ([#180](https://github.com/maziazi-labs/pranata/issues/180)) ([6f530e5](https://github.com/maziazi-labs/pranata/commit/6f530e5d246ce40347913abce4446f6eaf78a354)), closes [#176](https://github.com/maziazi-labs/pranata/issues/176)
+
 ## [1.13.0](https://github.com/maziazi-labs/pranata/compare/v1.12.1...v1.13.0) (2026-12-11)
 
 
