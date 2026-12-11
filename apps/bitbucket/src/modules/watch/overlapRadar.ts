@@ -594,6 +594,22 @@ type CommentWrite =
  *   tell whether it is about to post a second comment is not a run that may
  *   stay quiet about it.
  *
+ * Two limits are worth knowing, because neither is a defect this module can
+ * fix on its own:
+ *
+ * - **The read and the write are not one step.** Two runs for the same pull
+ *   request that overlap — the platform delivers a merge event twice, say —
+ *   both read the comment as missing and both post. Nothing serialises the
+ *   radar per pull request, so the duplicate this module removes on repeats
+ *   is still reachable under concurrency. Closing it needs a claim on the key
+ *   before the post, which is a decision about the store, not about the text.
+ * - **The comparison is against what was stored, not against what is on the
+ *   pull request.** A person who edits the comment on Bitbucket leaves the
+ *   stored body unchanged, so the next run still sees "the same text" and
+ *   writes nothing — the edit survives rather than being reverted. Reading
+ *   the comment back would cost a request on every run and would undo
+ *   deliberate edits, so this module does not.
+ *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param merged the pull request that landed
