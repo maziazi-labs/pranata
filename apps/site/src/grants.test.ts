@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 /**
  * The grant of the site app.
@@ -21,6 +22,12 @@ import { fileURLToPath } from 'node:url';
  * are stood in for in the tests of the modules, and the grant of a panel is
  * decided by the client it reads through. So the question is not what a
  * panel answered on a given day — it is **which grant the source asks for**.
+ *
+ * The source is **parsed**, not grepped. A grep for a string of characters
+ * is defeated by a space, by a line break, by a comment that mentions the
+ * grant, and by a path that holds the word — and a guard that can be
+ * defeated by the way the code is written is not a guard. The parse asks
+ * what the code *is*: a name the source asks the grant by.
  */
 
 /** The root of the source of the site app. */
@@ -51,16 +58,51 @@ function sourcesOf(directory: string): string[] {
 }
 
 /**
- * The code of a file, without its comments.
+ * The name the app's own grant is asked for by.
  *
- * A comment may talk about the app's own grant — the headers do — and what
- * is read here is the code, not the talk about it.
+ * The grant of the app is the one thing this app may not use: every read of
+ * it runs as the person who is looking.
+ */
+const APP_GRANT = 'asApp';
+
+/**
+ * Every place the source asks for the app's own grant.
+ *
+ * A name is found wherever the source writes it: as a member (`api.asApp`),
+ * as a name taken out of the client (`const { asApp } = api`), or as a name
+ * spelled out in brackets (`api['asApp']`). What is **not** found is the
+ * word in a comment or in a string: the headers of this app talk about the
+ * grant, and a path may hold the word.
  *
  * @param text the text of the file
- * @returns the text without its comments
+ * @param fileName the name of the file, which says whether it holds markup
+ * @returns the places that ask for the grant
  */
-function codeOf(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+function grantUsesOf(text: string, fileName: string): string[] {
+  const source = ts.createSourceFile(
+    fileName,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === APP_GRANT) {
+      found.push(node.text);
+    }
+    if (
+      ts.isStringLiteral(node) &&
+      node.text === APP_GRANT &&
+      ts.isElementAccessExpression(node.parent) &&
+      node.parent.argumentExpression === node
+    ) {
+      found.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
 }
 
 describe('the grant of the site app', () => {
@@ -68,13 +110,40 @@ describe('the grant of the site app', () => {
     const offenders: string[] = [];
 
     for (const file of sourcesOf(sourceRoot)) {
-      const code = codeOf(readFileSync(file, 'utf8'));
-      if (code.includes('api.asApp()')) {
+      const uses = grantUsesOf(readFileSync(file, 'utf8'), file);
+      if (uses.length > 0) {
         offenders.push(relative(sourceRoot, resolve(file)));
       }
     }
 
     expect(offenders).toEqual([]);
+  });
+
+  it('finds the grant however the source asks for it', () => {
+    // The rule is held by the guard, so the guard is held by a test of its
+    // own: a grant asked for across two lines, with a space, by name, or in
+    // brackets is still the grant.
+    for (const code of [
+      'api.asApp().requestJira("/rest/api/3/issue/PROJ-1");',
+      'api\n  .asApp()\n  .requestJira("/rest/api/3/issue/PROJ-1");',
+      'api . asApp ();',
+      "api['asApp']();",
+      'const { asApp } = api;',
+    ]) {
+      expect(grantUsesOf(code, 'example.ts'), code).not.toEqual([]);
+    }
+  });
+
+  it('does not mistake a comment or a string for the grant', () => {
+    // The headers of this app talk about the grant, and a path may hold the
+    // word: what is read is the code.
+    for (const code of [
+      '// the other app reads with api.asApp()',
+      '/* api.asApp() */',
+      'const path = "api.asApp()";',
+    ]) {
+      expect(grantUsesOf(code, 'example.ts'), code).toEqual([]);
+    }
   });
 
   it('has a source to read at all', () => {

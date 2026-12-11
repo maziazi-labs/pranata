@@ -51,6 +51,7 @@ import {
   readIssuesMentioningModule,
   readJiraIssue,
 } from '../../api/jira';
+import { isAccountNotReadable } from '../../api/permissions';
 import type { JiraModuleMention } from '../../api/jira';
 import { decideBugOwner, rankOwnerCandidates } from '../../../../../src/core/bugTrace';
 import type {
@@ -186,9 +187,12 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
     console.warn(`pranata: ${issueKey} could not be read: ${bug.failure.code}`);
     // The read runs as the person who is looking, so a refusal is a ticket
     // this account may not read — and the panel says that, rather than that
-    // the bug could not be read at all.
-    const reason =
-      bug.failure.code === 'forbidden' ? REASON_ISSUE_NOT_READABLE : REASON_ISSUE_UNREADABLE;
+    // the bug could not be read at all. A bug that is not there and a bug
+    // that may not be read look the same from the outside, and both are
+    // told the same way.
+    const reason = isAccountNotReadable(bug.failure)
+      ? REASON_ISSUE_NOT_READABLE
+      : REASON_ISSUE_UNREADABLE;
     return { read: { kind: 'unavailable', reason }, modules: [] };
   }
 

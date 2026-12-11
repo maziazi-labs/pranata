@@ -46,7 +46,7 @@ Atlassian Forge is not a webhook bridge—it is the complete serverless foundati
 2. **Enforcement Gate** — `bitbucket:mergeCheck` directly blocks Bitbucket merges while deterministic checks hold, reading `@forge/kvs` only (0 LLM, 0 REST, 0 SQL).
 3. **Storage & Memory** — `@forge/kvs` (ephemeral PR state, open-PR index, and composite-keyed audit cache) + `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, and `file_bug_history`).
 4. **UI & AI Host** — Bitbucket PR overview panel, status card, and Lead decision modal; the Jira bug-trace issue panel; `@forge/llm`, `rovo:agent`, and `rovo:mcp`.
-5. **Cross-Product Context** — Bitbucket/Jira/Confluence REST APIs (`asApp()`) plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
+5. **Cross-Product Context** — Bitbucket REST APIs (`asApp()` in the pull request app, `asUser()` where a person is looking), Jira and Confluence reads in the site app (`asUser()`, so a read answers for the person who is looking), plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
 
 ### Hybrid AI Architecture (`@forge/llm` + Rovo) & Context Engineering
 

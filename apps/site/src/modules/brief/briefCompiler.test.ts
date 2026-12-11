@@ -153,6 +153,21 @@ describe('compiling the brief of a ticket', () => {
     );
   });
 
+  it('says that this account may not read the ticket when the ticket is not there either', async () => {
+    // Jira answers 404 for an issue the account may not read as well as for
+    // one that is not there, so the two look the same from the outside. The
+    // panel says the same thing for both: this account may not read it.
+    fake.ticket = { ok: false, failure: { code: 'not_found', status: 404 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_TICKET_NOT_READABLE);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_TICKET_NOT_READABLE,
+    );
+  });
+
   it('reads the criteria of a section of the description that names them', () => {
     const answer = compileBrief(
       inputsOf({

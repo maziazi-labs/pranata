@@ -267,6 +267,24 @@ describe('the panel of a bug the app could not read', () => {
     );
   });
 
+  it('says that this account may not read the bug when the bug is not there either', async () => {
+    // Jira answers 404 for an issue the account may not read as well as for
+    // one that is not there, so the two look the same from the outside. The
+    // panel says the same thing for both: this account may not read it.
+    fake.bug = { ok: false, failure: { code: 'not_found', status: 404 } };
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.assignable).toBe(false);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_ISSUE_NOT_READABLE,
+    );
+    expect(answer.degradations.map((degradation) => degradation.reason)).not.toContain(
+      REASON_ISSUE_UNREADABLE,
+    );
+  });
+
   it('says that it could not tell when the issues that mention the module could not be read', async () => {
     fake.mentions = new Map([
       [

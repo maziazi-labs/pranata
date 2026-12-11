@@ -34,6 +34,7 @@
  */
 
 import { readJiraComments, readJiraIssue, readJiraRemoteLinks } from '../../api/jira';
+import { isAccountNotReadable } from '../../api/permissions';
 import { readConfluencePage } from '../../api/confluence';
 import {
   findConfluencePageInRemoteLinks,
@@ -205,8 +206,10 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
       issueKey,
       issue: null,
       // The read runs as the person who is looking, so a refusal is a ticket
-      // this account may not read — and the panel says that.
-      ticketNotReadable: ticket.failure.code === 'forbidden',
+      // this account may not read — and the panel says that. A ticket that
+      // is not there and a ticket that may not be read look the same from
+      // the outside, and both are told the same way.
+      ticketNotReadable: isAccountNotReadable(ticket.failure),
       criteriaField: null,
       unreadableCriteriaFields: [],
       unreadableFields: [],

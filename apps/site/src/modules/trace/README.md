@@ -218,5 +218,5 @@ while the platform names one.
 | The panel names the owner and offers the button | A panel that shows nothing when the app knows something |
 | The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about |
 | The graph is never reachable from a trigger | A call to the graph with no person behind it |
-| The panel says that this account may not read the bug when Jira forbids the read | A bug that is reported as unreadable when the person simply may not read it |
+| The panel says that this account may not read the bug when Jira forbids the read or answers that there is no such bug | A bug that is reported as unreadable when the person simply may not read it |
 | No read of this app asks for the app's own grant | A read that answers for a person who may not read the ticket — the finding of AMS-80761, in the reads it did not name |

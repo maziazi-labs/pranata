@@ -36,6 +36,7 @@
 import { readBrief } from '../modules/brief/briefCompiler';
 import type { BriefAnswer } from '../modules/brief/briefCompiler';
 import { canReadJiraIssue } from '../api/jira';
+import { isAccountNotReadable } from '../api/permissions';
 import { parsePrBrief } from '../../../../src/core/pranataBrief';
 import type { BriefRule } from '../../../../src/core/pranataBrief';
 import {
@@ -183,7 +184,7 @@ export async function compilePrBriefResult(input: unknown): Promise<McpToolResul
   try {
     const access = await canReadJiraIssue(read.request.issueKey);
     if (!access.ok) {
-      if (access.failure.code === 'forbidden' || access.failure.code === 'not_found') {
+      if (isAccountNotReadable(access.failure)) {
         // One sentence for both causes: an answer that named the cause would
         // tell the caller whether the ticket is there.
         return {
