@@ -8,7 +8,8 @@ reviewer needs.
 |---|---|
 | `schemas.ts` | The four tools the app may ask the model to fill, the shape of the audit, the parser that reads an answer, and the grounding gate |
 | `prompts.ts` | The prompts, the order their sections are sent in, and the budget the context has to fit in |
-| `client.ts` | The adapter: the cache, the call, the model, the degradation |
+| `client.ts` | The adapter: the call, the model, the degradation |
+| `audit.ts` | The cached audit: the audit of a diff, and the read of the cache that holds it |
 | `reasons.ts` | Every sentence a person reads, written down once |
 
 Every sentence the product says is in `reasons.ts` and registered in the

@@ -41,20 +41,6 @@ vi.mock('@forge/llm', () => ({
   list: async () => [],
 }));
 
-vi.mock('@forge/kvs', () => ({
-  kvs: {
-    async get() {
-      return undefined;
-    },
-    async set() {
-      return undefined;
-    },
-  },
-  WhereConditions: {
-    beginsWith: (value: string) => ({ condition: 'beginsWith', values: [value] }),
-  },
-}));
-
 /** The stand-in for the world the panel reads. */
 const fake = vi.hoisted(() => ({
   bug: null as ApiResult<JiraIssueRead> | null,

@@ -133,7 +133,7 @@ vi.mock('../../../../../src/data/ownershipRepo', () => ({
   },
 }));
 
-vi.mock('../../../../../src/llm/client', () => ({
+vi.mock('../../../../../src/llm/audit', () => ({
   auditDiff: async (request: {
     prompt: { user: string };
     changedFiles: readonly string[];

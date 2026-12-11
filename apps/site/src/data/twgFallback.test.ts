@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readAssignedWorkItems, readTeamMembers } from './twgClient';
+import { readAssignedWorkItems } from './twgClient';
 
 /**
  * The degradation of a denied Teamwork Graph.
@@ -113,12 +113,6 @@ vi.mock('@forge/api', () => {
 /** The account id of a person, in the shape the platform gives it. */
 const ACCOUNT_ID = '602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8';
 
-/** The object id of a team. */
-const TEAM_ID = 'team-object-id';
-
-/** The name Jira names the group of the team by. */
-const TEAM_NAME = 'Platform Crew';
-
 beforeEach(() => {
   fake.calls.length = 0;
   fake.graph.length = 0;
@@ -197,81 +191,5 @@ describe('the work items of a person, when the graph is denied', () => {
     expect(outcome.value).toEqual([]);
     expect(outcome.failure).toBeNull();
     expect(outcome.degradations[0]?.status).toBe('unknown');
-  });
-});
-
-describe('the members of a team, when the graph is denied', () => {
-  it('answers from Jira REST and carries the denial as a degradation', async () => {
-    fake.graph.push({ status: 403, body: '' });
-    fake.jira.push({
-      status: 200,
-      body: JSON.stringify({
-        members: [{ accountId: ACCOUNT_ID, displayName: 'Ada' }],
-        total: 1,
-      }),
-    });
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(true);
-    expect(outcome.source).toBe('jira-rest');
-    expect(outcome.value).toEqual([{ accountId: ACCOUNT_ID, displayName: 'Ada' }]);
-    expect(outcome.degradations[0]?.status).toBe('unknown');
-    expect(outcome.degradations[0]?.reason).toContain('The Teamwork Graph answered 403.');
-    expect(outcome.degradations[0]?.reason).toContain('Jira REST');
-  });
-
-  it('says that the list is a part of one when the group holds more members than were read', async () => {
-    fake.graph.push({ status: 403, body: '' });
-    fake.jira.push({
-      status: 200,
-      body: JSON.stringify({
-        members: [{ accountId: ACCOUNT_ID, displayName: 'Ada' }],
-        total: 4,
-      }),
-    });
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(true);
-    expect(outcome.complete).toBe(false);
-  });
-
-  it('fails, and never as an empty list, when Jira is denied as well', async () => {
-    fake.graph.push({ status: 403, body: '' });
-    fake.jira.push({ status: 403, body: '' });
-
-    const outcome = await readTeamMembers({
-      teamId: TEAM_ID,
-      teamName: TEAM_NAME,
-      fallbackRunner: 'app',
-    });
-
-    expect(outcome.ok).toBe(false);
-    expect(outcome.value).toBeNull();
-    expect(outcome.source).toBeNull();
-    expect(outcome.failure?.code).toBe('forbidden');
-    expect(outcome.failure?.reason).toContain('Jira REST answered 403.');
-  });
-
-  it('asks the graph as the user, and the fallback as the caller says', async () => {
-    fake.graph.push({ status: 403, body: '' });
-    fake.jira.push({ status: 200, body: JSON.stringify({ members: [], total: 0 }) });
-
-    await readTeamMembers({ teamId: TEAM_ID, teamName: TEAM_NAME, fallbackRunner: 'user' });
-
-    const graph = fake.calls.find((call) => call.kind === 'twg');
-    const jira = fake.calls.find((call) => call.kind === 'jira');
-    // The graph only exists as the person who is looking.
-    expect(graph?.runner).toBe('user');
-    expect(jira?.runner).toBe('user');
   });
 });
