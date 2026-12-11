@@ -5,13 +5,18 @@ import {
   appearanceOf,
   degradationsOf,
   degradationsToShow,
+  firstRunOf,
   loadAnswer,
   noticeOf,
   slotsAfter,
   stageOf,
 } from './page';
 import {
+  REASON_MERGE_ALREADY_MERGED,
+  REASON_MERGE_BEHIND_MAIN,
+  REASON_MERGE_SENT_BACK,
   REASON_MERGE_STATE_UNREADABLE,
+  REASON_PANEL_FIRST_RUN,
   REASON_PANEL_RUN_FAILED,
 } from '../modules/check/reasons';
 import { instructionsText } from './clipboard';
@@ -322,5 +327,103 @@ describe('the colour of a badge', () => {
     expect(appearanceOf('fail')).toBe('danger');
     expect(appearanceOf('unknown')).toBe('warning');
     expect(appearanceOf('skipped')).toBe('neutral');
+  });
+});
+
+describe('the sentence a page shows the first time', () => {
+  /** An answer for a pull request nobody has checked. */
+  const NOT_CHECKED: PanelAnswer = {
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Not checked',
+      headline: "Couldn't check this one — Pranata has not checked this pull request yet.",
+      status: null,
+    },
+    degradations: [],
+  };
+
+  /** A pull request the Lead sent back. */
+  const SENT_BACK: PanelAnswer = {
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Sent back',
+      status: 'RETURNED_FOR_FIX',
+      headline: REASON_MERGE_SENT_BACK,
+    },
+    degradations: [],
+  };
+
+  /** A pull request `main` has moved past. */
+  const BEHIND_MAIN: PanelAnswer = {
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Behind main',
+      status: 'OUTDATED_WITH_MAIN',
+      headline: REASON_MERGE_BEHIND_MAIN,
+    },
+    degradations: [],
+  };
+
+  /** A pull request that already landed. */
+  const MERGED: PanelAnswer = {
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Merged',
+      status: 'MERGED',
+      headline: REASON_MERGE_ALREADY_MERGED,
+    },
+    degradations: [],
+  };
+
+  it('is shown beside a badge that says nothing has been checked', () => {
+    // The person meeting the app for the first time needs to know that the
+    // check starts on its own and where the key goes. The badge on its own
+    // is true and useless.
+    expect(firstRunOf(NOT_CHECKED)).toBe(REASON_PANEL_FIRST_RUN);
+  });
+
+  it('is not shown on a clearance or a hold, which already say what happened', () => {
+    // Advice on top of a verdict is noise, and the rubric counts noise
+    // against the app.
+    expect(firstRunOf(ANSWER)).toBeNull();
+    const holding: PanelAnswer = {
+      view: {
+        ...ANSWER.view,
+        outcome: 'fail',
+        badge: 'Holding',
+        status: 'NEEDS_FIX',
+        failures: ['No test file.'],
+      },
+      degradations: [],
+    };
+    expect(firstRunOf(holding)).toBeNull();
+  });
+
+  it('is not shown on a verdict whose outcome is skipped and whose status is set', () => {
+    // Sent back, behind `main`, and already merged all carry `outcome:
+    // 'skipped'` with a status of their own. A gate keyed on the outcome
+    // instead of the status would pass every other test here and still put
+    // first-run advice under a real verdict.
+    expect(firstRunOf(SENT_BACK)).toBeNull();
+    expect(firstRunOf(BEHIND_MAIN)).toBeNull();
+    expect(firstRunOf(MERGED)).toBeNull();
+  });
+
+  it('is not shown when the state could not be read, which is a failure and not a first run', () => {
+    // `unknown` means the store could not be read. Telling that person how a
+    // check starts would bury the sentence that says something went wrong.
+    const unreadable: PanelAnswer = {
+      view: { ...ANSWER.view, outcome: 'unknown', badge: 'Unknown', status: null },
+      degradations: [],
+    };
+    expect(firstRunOf(unreadable)).toBeNull();
+  });
+
+  it('is not shown before an answer arrived', () => {
+    expect(firstRunOf(null)).toBeNull();
   });
 });

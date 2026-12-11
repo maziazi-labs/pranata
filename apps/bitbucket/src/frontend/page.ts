@@ -26,7 +26,7 @@
 
 import type { PanelAnswer } from '../../../../src/core/checkPanel';
 import type { CheckOutcome } from '../../../../src/core/types';
-import { REASON_MERGE_STATE_UNREADABLE } from '../modules/check/reasons';
+import { REASON_MERGE_STATE_UNREADABLE, REASON_PANEL_FIRST_RUN } from '../modules/check/reasons';
 
 /** What a page is showing. */
 export type PageStage =
@@ -215,6 +215,36 @@ export function noticeOf(stage: PageStage): string | null {
     default:
       return assertNever(stage);
   }
+}
+
+/**
+ * The sentence a page shows the **first** time it meets a pull request.
+ *
+ * A page whose pull request the app has never checked shows a badge that
+ * says so and nothing else — true, and useless to a person who has just
+ * installed the app and does not know that a check starts on its own.
+ *
+ * The sentence is written for exactly that person, and it is shown **beside**
+ * the badge rather than instead of it: the state is still "not checked", and
+ * the sentence says what will change it. It is not shown on a refusal, a hold
+ * or a clearance, because those already say what happened and advice on top
+ * of them would be noise.
+ *
+ * @param answer the answer the page shows
+ * @returns the sentence, or `null` when the page has nothing to explain
+ */
+export function firstRunOf(answer: PanelAnswer | null): string | null {
+  const view = answer?.view ?? null;
+  if (view === null) {
+    return null;
+  }
+  // A state nobody checked yet carries no status. A state the store could not
+  // be read for is `unknown`, which is a different sentence — it is a
+  // failure, and the page already says so.
+  if (view.status !== null || view.outcome === 'unknown') {
+    return null;
+  }
+  return REASON_PANEL_FIRST_RUN;
 }
 
 /**

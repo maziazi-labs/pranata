@@ -375,6 +375,20 @@ export const PANEL_BADGE_CHECKED_WITH_GAPS = 'Checked with gaps';
 /** The badge of a pull request nobody has checked yet. */
 export const PANEL_BADGE_NOT_CHECKED = 'Not checked';
 
+/**
+ * What the panel says the first time it meets a pull request.
+ *
+ * The badge says a check has not happened; this sentence says what will make
+ * one happen, and where the ticket goes. It is shown **beside** the badge,
+ * because the state is still "not checked" and hiding it would be a lie in
+ * the other direction.
+ *
+ * Nothing in it is a configuration step: the check runs by itself, and the
+ * key is found without being asked for.
+ */
+export const REASON_PANEL_FIRST_RUN =
+  'A check runs by itself when this pull request opens or changes. The Jira key in the title — or the branch, or the description — is what lets it ground itself. There is nothing to configure; press Run check to start one now.';
+
 /** The badge of a pull request the app could not read what it remembers about. */
 export const PANEL_BADGE_UNKNOWN = 'Unknown';
 
