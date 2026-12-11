@@ -12,6 +12,9 @@ import {
   stageOf,
 } from './page';
 import {
+  REASON_MERGE_ALREADY_MERGED,
+  REASON_MERGE_BEHIND_MAIN,
+  REASON_MERGE_SENT_BACK,
   REASON_MERGE_STATE_UNREADABLE,
   REASON_PANEL_FIRST_RUN,
   REASON_PANEL_RUN_FAILED,
@@ -347,6 +350,7 @@ describe('the sentence a page shows the first time', () => {
       outcome: 'skipped',
       badge: 'Sent back',
       status: 'RETURNED_FOR_FIX',
+      headline: REASON_MERGE_SENT_BACK,
     },
     degradations: [],
   };
@@ -358,13 +362,20 @@ describe('the sentence a page shows the first time', () => {
       outcome: 'skipped',
       badge: 'Behind main',
       status: 'OUTDATED_WITH_MAIN',
+      headline: REASON_MERGE_BEHIND_MAIN,
     },
     degradations: [],
   };
 
   /** A pull request that already landed. */
   const MERGED: PanelAnswer = {
-    view: { ...ANSWER.view, outcome: 'skipped', badge: 'Merged', status: 'MERGED' },
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Merged',
+      status: 'MERGED',
+      headline: REASON_MERGE_ALREADY_MERGED,
+    },
     degradations: [],
   };
 
