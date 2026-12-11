@@ -451,7 +451,7 @@ the fallback and the bound.
 
 | Read | What it answers | The curated field it asks for |
 |---|---|---|
-| `readAssignedWorkItems` | the Jira work items assigned to a person | `atlassianUserAssignedJiraWorkItems(userId: ID!)` |
+| `readAssignedWorkItems` | the Jira work items assigned to a person | `atlassianUserAssignedJiraWorkItems(userId: ID!)` — it returns a `JiraWorkItem`, so it needs `read:graph:issue:jira`, and it starts from an `AtlassianUser`, so it needs `read:graph:user:atlassian` |
 | `readTeamMembers` | the members of a team | `atlassianTeamMembers(teamAri: ID!)` |
 
 Both fields are **curated** fields of the graph, and both answer with a Relay
