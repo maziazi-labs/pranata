@@ -37,7 +37,15 @@ const fake = vi.hoisted(() => {
    * a person who may read it; 403 and 404 are a person who may not, and the
    * tools must answer them the same way.
    */
-  const permission = { status: 200 };
+  const permission = {
+    status: 200,
+    /**
+     * Statuses for the person's reads, in order, when a test needs the two
+     * spellings of the repository path to answer differently. Empty means
+     * `status` answers every call.
+     */
+    queue: [] as number[],
+  };
   /** Every URL the person's read was made against. */
   const permissionCalls: string[] = [];
   return {
@@ -131,7 +139,8 @@ vi.mock('@forge/api', () => {
         requestBitbucket: async (path: { value: string } | string) => {
           const url = urlOf(path);
           fake.permissionCalls.push(url);
-          return answer(fake.permission.status, JSON.stringify({ id: PR_ID }));
+          const status = fake.permission.queue.shift() ?? fake.permission.status;
+          return answer(status, JSON.stringify({ id: PR_ID }));
         },
       }),
     },
@@ -349,6 +358,7 @@ beforeEach(() => {
   fake.chatCalls = 0;
   fake.rows = [];
   fake.permission.status = 200;
+  fake.permission.queue.length = 0;
   fake.permissionCalls.length = 0;
 });
 
@@ -384,11 +394,13 @@ describe('the permission of the caller', () => {
       await tool.run();
     }
 
-    // Three tools, one read each, and every one of them addresses the pull
-    // request itself — the thing the person's permission is about.
-    expect(fake.permissionCalls).toHaveLength(3);
+    // Every read of every tool addresses the pull request itself — the thing
+    // the person's permission is about. Each tool reads every spelling of the
+    // path, so the count is per tool the number of spellings, not one.
+    expect(fake.permissionCalls.length).toBeGreaterThanOrEqual(3);
     for (const url of fake.permissionCalls) {
       expect(url).toContain(`/pullrequests/${PR_ID}`);
+      expect(url).toContain(REPO_UUID);
     }
   });
 
@@ -429,6 +441,48 @@ describe('the permission of the caller', () => {
     for (const result of allowed) {
       expect(result.ok).toBe(true);
     }
+  });
+
+  it('spends the same number of reads whether the pull request is refused or missing', async () => {
+    // A read that stopped at the first non-404 would spend one request on a
+    // refusal and two on a pull request that is not there. The number of
+    // round trips would then be a clock the caller can read, and it would say
+    // exactly what the shared sentence exists to hide.
+    const counts: number[] = [];
+    for (const status of [401, 403, 404]) {
+      fake.permission.status = status;
+      fake.permissionCalls.length = 0;
+      await prClearanceResult(request());
+      counts.push(fake.permissionCalls.length);
+    }
+
+    expect(counts[0]).toBe(counts[1]);
+    expect(counts[1]).toBe(counts[2]);
+    // And more than one: the uuid spelling and its braced form are both read,
+    // so the constant is the number of spellings, not an accident of one.
+    expect(counts[0]).toBeGreaterThan(1);
+  });
+
+  it('stays a refusal when the repository path itself cannot be found', async () => {
+    // Every spelling of the path answers 404. The guard fails closed — the
+    // caller learns nothing — and the tool answers instead of throwing.
+    fake.permission.status = 404;
+
+    for (const tool of tools) {
+      const result = await tool.run();
+      expect(result.ok, tool.name).toBe(false);
+      expect(!result.ok && result.error.code, tool.name).toBe('forbidden');
+    }
+  });
+
+  it('refuses a caller the platform answers 401 for, as it refuses a 403', async () => {
+    const answers: string[] = [];
+    for (const status of [401, 403]) {
+      fake.permission.status = status;
+      answers.push(failureOf(await prClearanceResult(request())).error.message);
+    }
+
+    expect(answers[0]).toBe(answers[1]);
   });
 
   it('does not pretend the caller was refused when the check itself fails', async () => {
