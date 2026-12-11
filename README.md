@@ -124,17 +124,17 @@ flowchart LR
 
 **How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; `pr_ownership` is written by the pull request app and read by the site's attribution, which is in the other app, so the same holds there. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
 
-**None of the four surfaces re-runs a check, and none calls a model.** Each reads, or compiles, what already exists, and each from a different place:
+**The five surfaces read what already exists, and each from a different place.** One of them can go further, and the table says which:
 
 | Surface | What it answers from |
 |---|---|
-| Rovo agent, `Pranata Check` | the stored verdict of the pull request, through the same action the panel reads |
+| Rovo agent, `Pranata Check` | the stored verdict (`readPrState`). When the store holds none, it **runs the check once**, the way the panel's button does — which is the only path here that can reach the model |
 | `get-pr-clearance` | the stored verdict (`readPrState`) |
 | `get-reading-guide` | the reading-guide cache the Decide module wrote, keyed by the diff hash (`readLastLlmRun`, `readGuideCache`) |
-| `find-probable-cause` | the ownership table, through the same attribution query the site panel uses (`topBugAttribution`) |
-| `compile-pr-brief` | **compiles the ticket when it is called** — the one live compile, because a brief is about a Jira issue rather than a pull request |
+| `find-probable-cause` | the ownership table, through the same attribution query the site's bug-created trigger uses (`topBugAttribution`) |
+| `compile-pr-brief` | **compiles the ticket when it is called** — a live compile over Jira and Confluence, because a brief is about an issue rather than a pull request. It calls no model |
 
-The distinction matters for the answer's honesty: a verdict is a conclusion the check already reached, while a guide and an attribution are evidence the tool reads fresh from storage. Neither is a model call.
+The three MCP tools and the brief compile call no model at all: a verdict is a conclusion the check already reached, a guide and an attribution are evidence read fresh from storage, and a brief is a compile over records. The agent is the one surface that may spend a model call, and only on a pull request nobody checked yet — which is what makes it useful on a fresh installation and what makes its cost bounded by the same cache the panel uses.
 
 ## Tech Stack
 
