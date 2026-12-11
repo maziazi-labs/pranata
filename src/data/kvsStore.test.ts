@@ -2404,7 +2404,7 @@ describe('kvsStore — moving a pull request behind main', () => {
   });
 });
 
-describe('the audit of a forgetting', () => {
+describe('kvsStore — the audit of a forgetting', () => {
   /** The press of the confirmation of the forget surface: the one that removes. */
   const CONFIRM = { payload: { forgetAction: FORGET_ACTION_CONFIRM } };
 
