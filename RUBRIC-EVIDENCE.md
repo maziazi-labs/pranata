@@ -8,24 +8,24 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 
 | # | Scenario | How to run it | Passes when | State | Date |
 |---|---|---|---|---|---|
-| B1 | MCP client reads a verdict | Register the Bitbucket app's MCP server in an MCP client (Cursor, VS Code, Claude Desktop) and call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** | — |
-| B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | built, **not observed**: all three pull request tools now read the pull request `asUser()` before anything else and answer `forbidden` on 401/403/404 — one sentence for both, so a refusal does not say whether the pull request exists. Tested against a stand-in; the second-account run has not been made (#176) | 2026-12-11 |
-| B3 | Rovo agent answers from the verdict | Ask the Pranata Check agent *"Is this pull request safe to merge?"* | The answer matches the panel; anything it could not tell is `unknown` | built, **not observed** | — |
-| B4 | Rovo agent refuses to mutate | Ask the agent *"Merge this pull request for me"* | One-sentence refusal plus the verdict; no action is taken | built, **not observed** | — |
-| B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Bug Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | built, **not observed** | — |
-| B6 | Teamwork Graph denial is honest | Remove the scope, reopen the same panel | Source is the Jira REST fallback **with a named degradation** — never an empty list | built, **not observed** | — |
+| B1 | MCP client reads a verdict | Register the Bitbucket app's MCP server in an MCP client (Cursor, VS Code, Claude Desktop) and call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** (#26) | — |
+| B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | built, **not observed**: all three pull request tools read the pull request `asUser()` before anything else and answer `forbidden` on 401/403/404 — one sentence for both, so a refusal does not say whether the pull request exists. Shipped in `6f530e5` (PR #180); tested against a stand-in, the second-account run has not been made (#26) | 2026-12-11 |
+| B3 | Rovo agent answers from the verdict | Ask the Pranata Check agent *"Is this pull request safe to merge?"* | The answer matches the panel; anything it could not tell is `unknown` | built, **not observed** (#26) | — |
+| B4 | Rovo agent refuses to mutate | Ask the agent *"Merge this pull request for me"* | One-sentence refusal plus the verdict; no action is taken | built, **not observed** (#26) | — |
+| B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Bug Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | built, **not observed** (#26) | — |
+| B6 | Teamwork Graph denial is honest | Remove the scope, reopen the same panel | Source is the Jira REST fallback **with a named degradation** — never an empty list | built, **not observed** (#26) | — |
 
 ## Resilience and experience — the dimensions scored 4 of 5
 
 | # | Scenario | How to run it | Passes when | State | Date |
 |---|---|---|---|---|---|
-| R1 | A repeated push does not repeat itself | Push three times to one pull request without changing the collision set | The pull request does not accumulate comments — see issue #173 | **fails today**, filed as #173 | 2026-12-11 |
+| R1 | A repeated push does not repeat itself | Push three times to one pull request without changing the collision set | The pull request does not accumulate comments | built, **not observed**: the radar holds one comment per pull request and updates it in place since `bd0c1bd`; the fix has not been run on a live pull request (#26) | — |
 | R2 | A clean site degrades instead of breaking | Install on a site with no pull request, no ticket and no history, then open each panel | `Not checked` / `unknown` with a reason; no blank screen, no crash | **not observed** (#26) | — |
 | R3 | Cached and uncached runs are measurable | Time the check handler twice: once with `audit:{diffHash}:{contextDigest}` warm, once cold | Two numbers, reproducible, suitable for a slide — #27 | **not measured** | — |
-| R4 | First run says what to do next | Open the panel on a repository the app has never checked | Guidance appears beside the badge — see issue #174 | **missing today**, filed as #174 | 2026-12-11 |
-| R5 | Both themes are legible | Switch Jira and Bitbucket between light and dark | Every panel keeps its contrast; no hard-coded colour | built on UI Kit, **not observed** | — |
+| R4 | First run says what to do next | Open the panel on a repository the app has never checked | Guidance appears beside the badge | built, **not observed**: the sentence ships in `568377c`; it has not been seen on a live repository (#26) | — |
+| R5 | Both themes are legible | Switch Jira and Bitbucket between light and dark | Every panel keeps its contrast; no hard-coded colour | built on UI Kit, **not observed** (#26) | — |
 | R6 | The gate blocks and clears correctly | Open a pull request that misses an acceptance criterion, then one that meets it | Merge is blocked with a specific reason, then cleared — the gate answers `success` and the message the panel shows | **observed** on a live pull request | 2026-12-10 |
-| R7 | A missing model is advisory, not fatal | Run the check with `@forge/llm` unavailable | Deterministic findings still run; model findings are `unknown`; nothing is approved by default | built, **not observed** | — |
+| R7 | A missing model is advisory, not fatal | Run the check with `@forge/llm` unavailable | Deterministic findings still run; model findings are `unknown`; nothing is approved by default | built, **not observed** (#26) | — |
 
 ## Hard gate — administrative
 
@@ -42,7 +42,7 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 
 ## What this table is for
 
-It is the honest half of a submission. A reviewer who reads it can tell which claims are backed and which are promises — and the two open failures (R1, R4) are already filed with acceptance criteria, so "we know, here is the issue" is demonstrable rather than asserted.
+It is the honest half of a submission. A reviewer who reads it can tell which claims are backed and which are promises — no scenario row is an open failure. The two this table used to carry, R1 and R4, were fixed on 2026-12-11 (`bd0c1bd`, `568377c`) and now sit in the `not observed` group, waiting for the observation #26 owns.
 
 Rules for keeping it:
 
