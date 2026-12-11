@@ -795,6 +795,93 @@ export function prStaleReminderKey(repoUuid: string, prId: number | string): str
   return `${prKeyPrefix(repoUuid, prId)}staleReminder`;
 }
 
+/**
+ * The key that holds the comment the overlap radar posted, and its text.
+ *
+ * The key lives under the pull request's own prefix, so it dies with the
+ * pull request: a pull request that was merged or closed leaves nothing
+ * behind. The comment id is what lets the radar **update** the sentence it
+ * posted instead of posting a second one, and the text is what lets it tell
+ * an unchanged run from a changed one without reading the comment back.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the key of the overlap comment
+ */
+export function prOverlapCommentKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}overlapComment`;
+}
+
+/** What the overlap radar remembers about the comment it posted. */
+export interface OverlapCommentRecord {
+  /** The id Bitbucket gave the comment when it was posted. */
+  commentId: number;
+  /** The text that was posted, so an unchanged run can be told from a changed one. */
+  body: string;
+}
+
+/** What a read of the overlap comment of a pull request found. */
+export type OverlapCommentRead =
+  /** The radar posted a comment, and it is remembered. */
+  | { kind: 'found'; record: OverlapCommentRecord }
+  /** The radar never posted one, or the pull request never had a collision. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string };
+
+/**
+ * Read the comment the overlap radar posted on a pull request.
+ *
+ * The read never throws: a store that cannot be reached is a value, because
+ * the caller has to decide whether to post without it — and a run that
+ * cannot read what it posted before must not be silent about it.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the record, or the reason there is none
+ */
+export async function readOverlapComment(
+  repoUuid: string,
+  prId: number | string,
+): Promise<OverlapCommentRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prOverlapCommentKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  if (typeof stored !== 'object') {
+    return { kind: 'unreadable', reason: 'the stored comment is not the shape this module writes' };
+  }
+  const record = stored as Record<string, unknown>;
+  const commentId = record['commentId'];
+  const body = record['body'];
+  if (typeof commentId !== 'number' || !Number.isInteger(commentId) || typeof body !== 'string') {
+    return { kind: 'unreadable', reason: 'the stored comment is not the shape this module writes' };
+  }
+  return { kind: 'found', record: { commentId, body } };
+}
+
+/**
+ * Remember the comment the overlap radar posted on a pull request.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param record the id Bitbucket gave the comment together with its text
+ */
+export async function writeOverlapComment(
+  repoUuid: string,
+  prId: number | string,
+  record: OverlapCommentRecord,
+): Promise<void> {
+  await kvs.set(prOverlapCommentKey(repoUuid, prId), record);
+}
+
 /** The key that holds the entry of one pull request in the open index. */
 export function openPrKey(repoUuid: string, prId: number | string): string {
   return `${OPEN_PR_KEY_PREFIX}${unwrapUuid(repoUuid)}:${normalizePrId(prId)}`;

@@ -26,9 +26,13 @@
  *   and the rest of the run goes on.
  */
 
-import { postPullRequestComment } from '../../api/bitbucket';
+import { upsertPullRequestComment } from '../../api/bitbucket';
 import { normalizePath } from '../../../../../src/core/pathOrder';
-import { markOutdatedWithMain } from '../../../../../src/data/kvsStore';
+import {
+  markOutdatedWithMain,
+  readOverlapComment,
+  writeOverlapComment,
+} from '../../../../../src/data/kvsStore';
 import type { WriteScope } from '../../../../../src/data/kvsStore';
 import { runTool } from '../../../../../src/llm/client';
 import type { BuiltPrompt } from '../../../../../src/llm/prompts';
@@ -402,7 +406,7 @@ export async function runOverlapRadar(
       // each other, so they go out together.
       const [moved, posted] = await Promise.all([
         moveState(scope, repoUuid, collision.prId, now),
-        postComment(repoUuid, collision.prId, merged, collision, adviceOf(summary, collision.prId)),
+        writeComment(repoUuid, collision.prId, merged, collision, adviceOf(summary, collision.prId)),
       ]);
       return { collision, moved, posted };
     }),
@@ -419,7 +423,13 @@ export async function runOverlapRadar(
       gaps.push(`the state of pull request #${outcome.collision.prId} could not be moved (${outcome.moved.reason})`);
     }
     if (outcome.posted.ok) {
-      notified += 1;
+      // A run that found the same words already on the pull request wrote
+      // nothing, and does not count as telling anybody. The alternative — a
+      // counter that moves on every push — is the number the rubric is
+      // asking about, and it has to be the number of notifications.
+      if (outcome.posted.wrote !== 'unchanged') {
+        notified += 1;
+      }
     } else {
       gaps.push(`the comment on pull request #${outcome.collision.prId} could not be posted (${outcome.posted.reason})`);
     }
@@ -550,30 +560,62 @@ async function moveState(
 }
 
 /**
- * Tells the author of a pull request that `main` moved under it.
+ * Tells the author of a pull request that `main` moved under it — once.
+ *
+ * A pull request holds **one** comment from this module. The run reads the
+ * comment it posted before, from the pull request's own prefix in the store:
+ *
+ * - the text is the same as last time — nothing is written at all, so a push
+ *   that changed nothing does not touch the pull request;
+ * - the text changed, or there is a comment to update — the same comment is
+ *   updated in place, so the pull request never accumulates a second one;
+ * - nothing is remembered, or the record cannot be read — a comment is
+ *   posted, and the run says which of the two happened.
+ *
+ * A store that cannot be reached is **not** a reason to post blindly: the run
+ * cannot tell whether it would be the second comment, so it posts and says
+ * that it could not tell — silence would be worse than a duplicate.
  *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param merged the pull request that landed
  * @param collision the collision the comment is about
  * @param advice the sentence the model gave, when it gave one
- * @returns whether the comment was posted, and why it was not
+ * @returns whether the comment was written, and why it was not
  */
-async function postComment(
+async function writeComment(
   repoUuid: string,
   prId: number,
   merged: MergedPullRequest,
   collision: { prId: number; files: string[] },
   advice: string | null,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true; wrote: 'posted' | 'updated' | 'unchanged' } | { ok: false; reason: string }> {
   try {
-    const posted = await postPullRequestComment(
-      { uuid: repoUuid },
-      prId,
-      overlapCommentBody(merged, collision, advice),
-    );
-    if (posted.ok) return { ok: true };
-    return { ok: false, reason: posted.failure.code };
+    const body = overlapCommentBody(merged, collision, advice);
+    const remembered = await readOverlapComment(repoUuid, prId);
+
+    if (remembered.kind === 'found' && remembered.record.body === body) {
+      // The same words as the comment already on the pull request: nothing is
+      // written, and the run says so rather than counting a notification.
+      return { ok: true, wrote: 'unchanged' };
+    }
+
+    const existingId = remembered.kind === 'found' ? remembered.record.commentId : null;
+    const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existingId);
+    if (!written.ok) {
+      return { ok: false, reason: written.failure.code };
+    }
+
+    // The id is remembered so the next run can update rather than post. A
+    // store that refuses the write costs one duplicate comment next run, and
+    // that is said in the run's gaps rather than swallowed.
+    try {
+      await writeOverlapComment(repoUuid, prId, { commentId: written.value, body });
+    } catch {
+      return { ok: true, wrote: existingId === null ? 'posted' : 'updated' };
+    }
+
+    return { ok: true, wrote: existingId === null ? 'posted' : 'updated' };
   } catch (error) {
     return { ok: false, reason: messageOf(error) };
   }

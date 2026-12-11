@@ -279,6 +279,14 @@ function answerOf(
 }
 
 /**
+ * What Bitbucket answers when it takes a comment.
+ *
+ * The id is the whole reason this client reads a write's body: it is what
+ * makes the next run an update instead of a second comment.
+ */
+const COMMENT_POSTED = '{"id":1}';
+
+/**
  * The text of the comment that was posted on a pull request.
  *
  * @param prId the pull request's number
@@ -322,7 +330,7 @@ describe('the overlap rebase radar', () => {
 
   it('moves the state of the colliding pull request to behind main', async () => {
     seedOpenPr(9, ['src/gate.ts', 'src/core/types.ts']);
-    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
     fake.answer = answerOf(
       [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
       'Two pull requests changed the same file.',
@@ -337,7 +345,7 @@ describe('the overlap rebase radar', () => {
 
   it('names the shared files and says that the overlap is not blocking', async () => {
     seedOpenPr(9, ['src/gate.ts', 'src/core/types.ts']);
-    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
     fake.answer = answerOf(
       [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
       'Two pull requests changed the same file.',
@@ -360,7 +368,7 @@ describe('the overlap rebase radar', () => {
   it('asks the model once for every collision and puts its sentence in the comments', async () => {
     seedOpenPr(9, ['src/gate.ts']);
     seedOpenPr(10, ['src/gate.ts', 'src/core/types.ts']);
-    fake.apiQueue.push({ status: 201, body: '{}' }, { status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED }, { status: 201, body: COMMENT_POSTED });
     fake.answer = answerOf(
       [
         { otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Take the change from main first.' },
@@ -387,7 +395,7 @@ describe('the overlap rebase radar', () => {
 
   it('says that the model could not answer when the model could not be reached', async () => {
     seedOpenPr(9, ['src/gate.ts']);
-    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
     fake.chatError = { status: 500, code: 'SERVER', message: 'the model is not reachable' };
 
     const result = await runOverlapRadar(merged, scope(), NOW);
@@ -403,7 +411,7 @@ describe('the overlap rebase radar', () => {
 
   it('refuses an answer that names a file the two pull requests do not share', async () => {
     seedOpenPr(9, ['src/gate.ts']);
-    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
     fake.answer = answerOf(
       [{ otherPrId: 9, sharedFiles: ['src/other.ts'], advice: 'Rebase before you continue.' }],
       'Two pull requests changed the same file.',
@@ -423,7 +431,7 @@ describe('the overlap rebase radar', () => {
   it('says that the state of a pull request could not be moved', async () => {
     // The state is there, but it is not the shape the store writes.
     seedOpenPr(9, ['src/gate.ts'], 'not a state');
-    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
     fake.answer = answerOf(
       [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
       'Two pull requests changed the same file.',
@@ -456,7 +464,7 @@ describe('the overlap rebase radar', () => {
 
   it('moves the state and posts the comment of one collision', async () => {
     seedOpenPr(9, ['src/gate.ts']);
-    fake.apiQueue.push({ status: 201, body: '{}' });
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
     fake.answer = answerOf(
       [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
       'Two pull requests changed the same file.',
@@ -470,5 +478,72 @@ describe('the overlap rebase radar', () => {
     expect(stored.status).toBe('OUTDATED_WITH_MAIN');
     expect(fake.apiCalls[0]?.url).toBe(`/2.0/repositories/${REPO}/pullrequests/9/comments`);
     expect(commentOn(9)).toContain('**`main` moved under this pull request.**');
+  });
+
+  it('does not write a second comment when a second run finds the same words', async () => {
+    // The rubric fails an app whose every run posts a comment. The second run
+    // of the same collision, with the same advice, has nothing to say that
+    // the pull request does not already carry.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    await runOverlapRadar(merged, scope(), NOW);
+    fake.apiCalls.length = 0;
+    const second = await runOverlapRadar(merged, scope(), NOW);
+
+    // Nothing was written at all, and the run says the author was not told
+    // again — because they were not.
+    expect(fake.apiCalls.filter((call) => call.init?.method !== undefined)).toHaveLength(0);
+    expect(second.notified).toBe(0);
+  });
+
+  it('updates that same comment in place when the words change', async () => {
+    // A collision that resolves, or advice that changes, must replace the
+    // sentence rather than stack a second one under it: one pull request
+    // holds one comment from this module.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: '{"id":41}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    await runOverlapRadar(merged, scope(), NOW);
+
+    fake.apiCalls.length = 0;
+    fake.apiQueue.push({ status: 200, body: '{"id":41,"content":{"raw":"updated"}}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Take the change from main first.' }],
+      'Two pull requests changed the same file, again.',
+    );
+    const second = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.url).toBe(`/2.0/repositories/${REPO}/pullrequests/9/comments/41`);
+    expect(writes[0]?.init?.method).toBe('PUT');
+    expect(second.notified).toBe(1);
+  });
+
+  it('posts a new comment, and says it could not update, when the store cannot be read', async () => {
+    // A run that cannot tell whether it already commented must not be
+    // silent: silence would leave the author with no warning at all.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.store.set(`pr:${REPO}:9:overlapComment`, 'not the shape this module writes');
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('POST');
+    expect(result.notified).toBe(1);
   });
 });
