@@ -45,16 +45,21 @@ vi.mock('./forget', () => ({
       scope: 'pull-request',
       forgotten: 'the pull request',
       requestedBy: 'acct-1',
-      removed: {},
+      removed: { prOwnership: 3, prOwnershipFile: 7, deliveryEvent: 2, fileBugHistory: 0 },
       failed: [],
-      untouched: [],
+      notRemoved: ['The pull request, its comments and its diff are not ours to delete.'],
     };
   },
 }));
 
 const resolver = new Resolver();
 defineForgetSurface(resolver);
-type Answer = { stage: string; scopes: string[]; proposal: { id: string } | null };
+type Answer = {
+  stage: string;
+  scopes: string[];
+  proposal: { id: string } | null;
+  report: { removedTotal: number; notRemoved: readonly string[] } | null;
+};
 
 const handler = resolver.getDefinitions() as (
   request: { call: { functionKey: string; payload: unknown }; context: unknown },
@@ -182,6 +187,10 @@ describe('the forget surface a panel invokes', () => {
       },
     ]);
     expect(answer.stage).toBe('forgotten');
+    expect(answer.report?.removedTotal).toBe(12);
+    expect(answer.report?.notRemoved).toEqual([
+      'The pull request, its comments and its diff are not ours to delete.',
+    ]);
   });
 
   it('says the forgetting failed rather than reporting it done', async () => {

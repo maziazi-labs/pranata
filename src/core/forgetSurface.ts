@@ -46,32 +46,6 @@ export const FORGET_ACTION_PROPOSE = 'propose-forget';
 export const FORGET_ACTION_CONFIRM = 'confirm-forget';
 
 /**
- * The actions the surface's own buttons press.
- *
- * It is the **closed set** of them: a request that names another action is
- * not a press of the surface's button.
- */
-export const FORGET_ACTIONS: readonly string[] = [FORGET_ACTION_PROPOSE, FORGET_ACTION_CONFIRM];
-
-/**
- * The actions that **write**.
- *
- * A proposal writes nothing at all: it is a pure function of the scope and
- * the account, and the rows are removed by the confirmation alone.
- */
-export const FORGET_WRITE_ACTIONS: readonly string[] = [FORGET_ACTION_CONFIRM];
-
-/**
- * Whether an action is one of the surface's own buttons.
- *
- * @param action the name of the action
- * @returns whether the surface has a button that presses it
- */
-export function isForgetAction(action: string): boolean {
-  return FORGET_ACTIONS.includes(action);
-}
-
-/**
  * Reads the name of the action that was pressed out of the payload.
  *
  * @param payload the payload the page sent
@@ -372,7 +346,6 @@ export const REASON_FORGET_PROPOSED =
 export const REASON_FORGET_DONE =
   'The trail was forgotten. What follows is what was removed and what was not.';
 
-/** The panel could not tell which pull request it is about. */
 /**
  * The sentence of a scope the surface may not act on.
  *
@@ -438,13 +411,17 @@ export function availableForgetView(): ForgetSurfaceView {
 /**
  * What the surface shows when it refuses to do anything.
  *
+ * The scopes are still offered, because a refusal is about one request and
+ * not about the surface: removing them would take away the only way to try
+ * again with a request that may succeed.
+ *
  * @param sentence the sentence that says why
  * @returns the view
  */
 export function refusedForgetView(sentence: string): ForgetSurfaceView {
   return {
     stage: 'refused',
-    scopes: [],
+    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
     sentence,
     proposal: null,
     report: null,

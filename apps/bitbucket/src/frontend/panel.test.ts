@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
  * The page is a React component, and this repository does not render React
  * in a test — so the page is held by **reading it**, the way the page of the
  * card is held. What is held here is what a person would break by accident:
- * the panel asks the server always, it holds exactly the two buttons, and
- * the button is disabled while a run is in flight.
+ * the panel asks the server always, it holds the actions a person can take
+ * here and no other, and the button is disabled while a run is in flight.
  *
  * The checks below look for the **call** and not for the name: a name that
  * the import alone satisfies holds nothing. `askStatus` alone is satisfied

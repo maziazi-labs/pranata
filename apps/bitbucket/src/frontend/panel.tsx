@@ -5,11 +5,12 @@
  * rule of its own, and it decides nothing. What a developer reads here is
  * what the check wrote, in the words the naming document fixes.
  *
- * The two buttons are the two things a person can do here:
+ * The page holds the actions a person can take here, and nothing else: run
+ * the check, copy the things to fix, propose a forgetting, and confirm it.
  *
  * - **Run check** asks the server to run the check again. It is the only
- *   thing on this page that writes, and it is a different definition on the
- *   server — a page that renders asks for nothing.
+ *   press here that writes a check result, and it is a different definition
+ *   on the server — a page that renders asks for nothing.
  * - **Copy fix instructions** takes the things to fix to the clipboard, so
  *   that they can be pasted into the work. The text is on the screen either
  *   way, so a clipboard that is out of reach costs the person nothing.
@@ -298,6 +299,7 @@ const App = () => {
           )}
           {forget.report !== null && (
             <Stack space="space.100">
+              <Text>{`${forget.report.removedTotal} ${forget.report.removedTotal === 1 ? 'row' : 'rows'} removed, in ${forget.report.removed.length} tables.`}</Text>
               {forget.report.removed.map((row) => (
                 <Text key={row.table}>{removedRowSentence(row)}</Text>
               ))}
