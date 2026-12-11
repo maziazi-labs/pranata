@@ -473,6 +473,116 @@ The same three notes as in listing 1, because the same code answers them:
 
 ---
 
+## The Privacy & Security tab, and the steps to resubmit
+
+The Marketplace rejected **Pranata** on 2026-12-11. The ticket names three
+required actions that were still open — partner verification, the Privacy &
+Security tab of the listing, and the Forge security questionnaire — and one
+blocker from the AMS security scan. The answers to the Privacy & Security tab
+are written down below, in the order the form asks them, so that they can be
+transcribed in one sitting.
+
+The answers are the same for both listings except where a row says otherwise.
+
+### The answers, for both listings
+
+| The form asks | The answer |
+|---|---|
+| What data does this app collect, and what does it use it for? | **Pranata** reads a Jira ticket, its comments and its acceptance criteria, and reads Confluence pages. It compiles them into a *brief* — the acceptance criteria of the ticket, the rules that apply to them and what is out of scope — so that a reviewer can see, in one place, what a change is measured against. To name the likely owner of a bug it also reads the work items assigned to a person: it asks the Teamwork Graph for them and falls back to the Jira REST API, and the panel says where the workload came from. **Pranata** then records two kinds of row of its own — the decision log (`delivery_event`) and the bug history of a file (`file_bug_history`). **Pranata Bitbucket** reads a pull request, its diff and its repository, and compares the change against the acceptance criteria of the ticket it names. It then records the decision log (`delivery_event`) and the ownership trail of a pull request (`pr_ownership`, `pr_ownership_file`). Each app has its own database, so a row one app writes is not in the other's. |
+| Where is that data stored? | In Atlassian Cloud, in the app's own Forge storage. **Pranata** stores its rows in its own Forge SQL database (`@forge/sql`); it does not use the key-value store at all — the brief is read fresh each time, and the record of what it has already attributed is the decision log in the database. **Pranata Bitbucket** uses both: the key-value store (`@forge/kvs`) holds the state of a check and the cached answers of the model, and its Forge SQL database holds the ownership trail and the decision log. |
+| Is any of it sent to a third party? | No. There is no third party. The app declares no `permissions.external` block, makes no request to any host outside the Atlassian platform, and runs on Atlassian's own serverless runtime (*Runs on Atlassian*). The model calls go through Atlassian's own `@forge/llm` interface, so the text they send stays inside Atlassian Cloud. |
+| How is the data encrypted at rest and in transit? | By Atlassian Cloud, under Atlassian's own encryption and access controls. The apps add no encryption of their own and hold no key. |
+| What accounts does this app use for authentication, and what permissions does it request? | Atlassian's own identity — the apps create no account of their own. Most of the reads run **as the app**, under the app's own grant and its declared scopes; a trigger has no person to answer as. The calls that run **as the user** are the ones a person asked for: the Jira assignment the panel offers (written as the person who pressed it), the Jira search and the issue read behind the panel, and the Teamwork Graph read of the assigned work items with its Jira REST fallback. **Pranata** asks for `read:jira-work`, `write:jira-work`, `read:page:confluence` and `read:graph:issue:jira` — the last one a granular Teamwork Graph scope that needs an Org Admin to approve, and when the graph read does not come back, the app falls back to the Jira REST API and says where the data came from. **Pranata Bitbucket** asks for `read:pullrequest:bitbucket`, `read:repository:bitbucket` and `write:pullrequest:bitbucket`; it reads no site, because the platform forbids a pull request scope and a site scope in one app. Neither app holds a pull request scope and a site scope at the same time. |
+| Does the app collect personal data? | Yes — and the personal data declaration in the developer console is **Yes** for that reason. **Pranata** reads the identity of people already involved in the work it reads (a Jira account id and the display name of an assignee or a commenter) to name the likely owner of a bug and to show that owner's workload. **Pranata Bitbucket** stores the Bitbucket account id of the author of a merged pull request and of one approver. Neither app creates an account of its own, records a person's preferences, or follows anyone. |
+| How long is it kept, and how do I get it deleted? | **Pranata**: the rows above have **no automatic expiry** — they stay in the database of your site until you ask for them to be deleted, or until the app is uninstalled from the site, because uninstalling removes the app's Forge storage. **Pranata Bitbucket**: the cached model answers and the cached reading guides are written with a **7-day** expiry, the "the answer was cut off" marker with **1 hour**, and the index of the open pull requests with **30 days**; the state, the changed paths and the reminders of one pull request are deleted when that pull request is merged or declined. Its database rows have **no automatic expiry** — they stay until you ask for them to be deleted, or until the app is uninstalled from the site. A request to the support address below is answered by deleting the rows. This is stated plainly rather than overstated. |
+| What is the support contact, and the security contact? | The same address for both: `maziazidev@gmail.com`, Monday to Friday, 08:00–17:00 WIB (UTC+7), with a reply within 2 business days (1 business day for a severity-1 report). The support page is `https://github.com/maziazi-labs/pranata-policies/blob/main/SUPPORT.md`. The security contact is the same address. |
+| Where is the privacy policy? | `https://github.com/maziazi-labs/pranata-policies/blob/main/PRIVACY.md` |
+
+Two of those answers name the scopes the site app holds, and they have to
+agree with its manifest. **Pull request #160 (issue #153) must merge before the
+resubmission**: it removes `read:graph:team:atlassian` — the scope the app
+never used — and `storage:app`, together with the code that needed it, leaving
+`read:graph:issue:jira` as the site's only Teamwork Graph scope.
+
+### The six steps, in the order that leaves the submission consistent
+
+Each step says where to go and what to do. Steps 1, 2 and 4 happen inside
+Atlassian's own portals; the worker cannot perform them.
+
+1. **Read the AMS vulnerability findings and answer each one.** The findings
+   live in a private Atlassian project — *Atlassian Marketplace Security
+   (AMS)* — which the worker cannot read. Open the project (if you do not
+   have access, ask your organization's security contacts, or follow
+   Atlassian's instructions for AMS access linked from the ticket). For each
+   finding: if it names a package that the repository now fixes, answer it
+   with what changed; if it is a false positive, move the ticket to
+   **"Atlassian Input Requested"** and explain the reasoning in the comments.
+   The dependency class the repository can answer for itself is fixed by
+   issue #152 (npm `overrides` for `prosemirror-view`, `css-what`,
+   `minimatch`, `glob` and `cross-spawn`). **Pull request #157 must merge
+   before the resubmission**: once it does, `npm audit --package-lock-only` reports 0
+   vulnerabilities in the repository and in a standalone install of each
+   app-level manifest; until then `npm audit --package-lock-only` reports 17
+   vulnerabilities in the repository (7 moderate, 9 high, 1 critical), of which
+   16 are in production dependencies
+   (`npm audit --package-lock-only --omit=dev`) — the seventeenth,
+   `cross-spawn`, is a development dependency.
+2. **Complete the Forge security questionnaire.** In the ticket
+   `ECOHELP-195842`, use *Marketplace Security* in the top-right bar and
+   select the **Forge** tab, answer the questionnaire and click *Submit for
+   review*. The worker cannot open that tab.
+3. **Fill the Privacy & Security tab of the listing.** In the developer
+   console, open the app's listing and its **Privacy & Security** tab, and
+   transcribe the answers above — the ones for that listing. The listing's
+   privacy-policy field takes the URL of the Privacy Policy. Do this for
+   **both** listings.
+4. **Complete partner verification.** The ticket `ECOHELP-195843` asks for
+   it. The worker cannot run that flow; it needs the publisher's legal
+   details and a signed agreement.
+5. **Check the *Compatible Atlassian apps* field of each listing** — **Jira**
+   for *Pranata*, **Bitbucket** for *Pranata Bitbucket*. A listing that names
+   the wrong product is rejected on its own.
+6. **Resubmit the app** from the developer console. The worker does not
+   click *Submit for review*; the human does.
+
+### The policy URLs have to be live and reachable
+
+The listing's privacy-policy, terms-of-service and support fields are checked
+by opening them. The published documents are:
+
+| Document | URL |
+|---|---|
+| Privacy policy | `https://github.com/maziazi-labs/pranata-policies/blob/main/PRIVACY.md` |
+| Terms of service | `https://github.com/maziazi-labs/pranata-policies/blob/main/TERMS.md` |
+| Support page | `https://github.com/maziazi-labs/pranata-policies/blob/main/SUPPORT.md` |
+| Marketplace app documentation | `https://github.com/maziazi-labs/pranata-policies/blob/main/README.md` |
+| Trust centre | `https://github.com/maziazi-labs/pranata-policies/blob/main/TRUST.md` |
+
+Open each one before the resubmission. If a link 404s, the listing is rejected
+on that alone.
+
+### Who does what
+
+The **human** performs every step above, because every one of them is a click
+inside a portal the worker has no account for: the private AMS project, the
+ticket's Forge tab, the listing's Privacy & Security tab, the
+partner-verification flow, and the resubmission itself.
+
+The **worker** has done the part that lives in the repository, in three pull
+requests that must merge before the resubmission: the dependency
+vulnerabilities the scan names (#157, issue #152), the scopes the site app
+declared and never used (#160, issue #153), and this document (#159, issue
+#154). What is left inside the AMS project — a finding that names a package
+the repository does not know about — becomes a new issue of its own (issue
+#155).
+
+### No numbers were measured
+
+Nothing in this section quotes a latency, a time saved or a throughput. None of
+those was measured, so none of them is claimed.
+
+---
+
 ## The Codegeist 2026 submission
 
 Codegeist 2026 (*Apps for Software Teams*), with the bonus categories *Best
