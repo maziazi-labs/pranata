@@ -124,7 +124,17 @@ flowchart LR
 
 **How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; `pr_ownership` is written by the pull request app and read by the site's attribution, which is in the other app, so the same holds there. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
 
-**Rovo and MCP are readers of what the apps already computed** — except one. The agent and the three pull request tools (`get-pr-clearance`, `get-reading-guide`, `find-probable-cause`) read the stored verdict; `compile-pr-brief` compiles the ticket when it is called, because a brief is about a Jira issue rather than a pull request. None of the four re-runs a check, and none calls a model.
+**None of the four surfaces re-runs a check, and none calls a model.** Each reads, or compiles, what already exists, and each from a different place:
+
+| Surface | What it answers from |
+|---|---|
+| Rovo agent, `Pranata Check` | the stored verdict of the pull request, through the same action the panel reads |
+| `get-pr-clearance` | the stored verdict (`readPrState`) |
+| `get-reading-guide` | the reading-guide cache the Decide module wrote, keyed by the diff hash (`readLastLlmRun`, `readGuideCache`) |
+| `find-probable-cause` | the ownership table, through the same attribution query the site panel uses (`topBugAttribution`) |
+| `compile-pr-brief` | **compiles the ticket when it is called** — the one live compile, because a brief is about a Jira issue rather than a pull request |
+
+The distinction matters for the answer's honesty: a verdict is a conclusion the check already reached, while a guide and an attribution are evidence the tool reads fresh from storage. Neither is a model call.
 
 ## Tech Stack
 
