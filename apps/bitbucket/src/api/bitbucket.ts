@@ -321,26 +321,21 @@ export async function canReadPullRequest(
     ),
   );
 
-  const allowed = answers.find((answer) => answer.ok);
-  if (allowed !== undefined) return { ok: true, value: true, status: allowed.status };
-
-  // A refusal under one spelling is a refusal: the platform only says
-  // `forbidden` about a path it knows. The failure is rebuilt rather than
-  // returned as it came, because the answer's value type is the pull request
-  // this guard does not keep.
-  const refused = answers.find(
-    (answer) => !answer.ok && answer.failure.code === 'forbidden',
-  );
-  if (refused !== undefined && !refused.ok) {
-    return { ok: false, failure: refused.failure };
+  // One pass: any answer that allowed the read wins, and a refusal is kept in
+  // case none did. The first failure is the fallback, so an answer set that
+  // holds nothing (`spellings` is never empty, but the type does not say so)
+  // is `unreadable` rather than a thrown error.
+  let refusal: ApiFailure | null = null;
+  let firstFailure: ApiFailure | null = null;
+  for (const answer of answers) {
+    if (answer.ok) return { ok: true, value: true, status: answer.status };
+    firstFailure ??= answer.failure;
+    // A refusal under one spelling is a refusal: the platform only says
+    // `forbidden` about a path it knows.
+    if (answer.failure.code === 'forbidden') refusal = answer.failure;
   }
 
-  const first = answers[0];
-  if (first === undefined) {
-    return { ok: false, failure: { code: 'unreadable', status: null } };
-  }
-  if (first.ok) return { ok: true, value: true, status: first.status };
-  return { ok: false, failure: first.failure };
+  return { ok: false, failure: refusal ?? firstFailure ?? { code: 'unreadable', status: null } };
 }
 
 /**

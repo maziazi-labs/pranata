@@ -227,6 +227,7 @@ import {
   probableCauseResult,
   readingGuideResult,
   REASON_MCP_FORBIDDEN,
+  REASON_MCP_PERMISSION_UNVERIFIED,
 } from './mcpTools';
 import type { McpToolFailure, McpToolResult } from './mcpTools';
 import { prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
@@ -443,24 +444,49 @@ describe('the permission of the caller', () => {
     }
   });
 
-  it('spends the same number of reads whether the pull request is refused or missing', async () => {
+  it('spends the same number of reads whatever the pull request answers', async () => {
     // A read that stopped at the first non-404 would spend one request on a
     // refusal and two on a pull request that is not there. The number of
     // round trips would then be a clock the caller can read, and it would say
-    // exactly what the shared sentence exists to hide.
-    const counts: number[] = [];
-    for (const status of [401, 403, 404]) {
+    // exactly what the shared sentence exists to hide. The number is the
+    // **number of spellings** — two for a uuid-only reference, the raw uuid
+    // and its braced form — and it does not move with the answer.
+    const counts: { status: number; reads: number }[] = [];
+    for (const status of [200, 401, 403, 404]) {
       fake.permission.status = status;
       fake.permissionCalls.length = 0;
       await prClearanceResult(request());
-      counts.push(fake.permissionCalls.length);
+      counts.push({ status, reads: fake.permissionCalls.length });
     }
 
-    expect(counts[0]).toBe(counts[1]);
-    expect(counts[1]).toBe(counts[2]);
-    // And more than one: the uuid spelling and its braced form are both read,
-    // so the constant is the number of spellings, not an accident of one.
-    expect(counts[0]).toBeGreaterThan(1);
+    const expected = new Set(counts.map((count) => count.reads));
+    expect([...expected]).toHaveLength(1);
+    expect(counts[0]?.reads).toBe(2);
+  });
+
+  it('allows the caller when one spelling answers and the other refuses', async () => {
+    // The spellings address the same repository and differ only in how the
+    // uuid is encoded, so an `ok` under one of them is proof the person may
+    // read the pull request. A refusal under the other must not outweigh it —
+    // the platform says `forbidden` about a path it knows, and a spelling it
+    // does not know answers 404, not 403.
+    fake.permission.queue.push(403, 200);
+
+    const result = await prClearanceResult(request());
+
+    expect(result.ok).toBe(true);
+    expect(fake.permissionCalls).toHaveLength(2);
+  });
+
+  it('allows the caller whichever order the two answers arrive in', async () => {
+    // The order must not decide the answer either: a guard that let the first
+    // entry of the array speak would refuse this one.
+    fake.permission.queue.push(200, 403);
+
+    const result = await prClearanceResult(request());
+
+    expect(result.ok).toBe(true);
+    expect(fake.permissionCalls).toHaveLength(2);
   });
 
   it('stays a refusal when the repository path itself cannot be found', async () => {
@@ -493,8 +519,9 @@ describe('the permission of the caller', () => {
     const result = await prClearanceResult(request());
 
     const failure = failureOf(result);
-    expect(failure.error.code).toBe('store_unreadable');
+    expect(failure.error.code).toBe('permission_unverified');
     expect(failure.error.code).not.toBe('forbidden');
+    expect(failure.error.message).toBe(REASON_MCP_PERMISSION_UNVERIFIED);
   });
 });
 

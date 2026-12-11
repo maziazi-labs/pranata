@@ -98,6 +98,9 @@ export type McpToolErrorCode =
   // are one code, because telling them apart would tell a caller whether a
   // pull request they cannot see exists.
   | 'forbidden'
+  // The permission check itself could not be carried out. Not a refusal: the
+  // app learned nothing about what the caller may read.
+  | 'permission_unverified'
   | 'run_failed';
 
 /** What went wrong, in the words a caller reads. */
@@ -268,6 +271,15 @@ export const REASON_MCP_GUIDE_NOT_CACHED =
 export const REASON_MCP_FORBIDDEN =
   "Couldn't check this one — this pull request is not one you can read.";
 
+/**
+ * The sentence a tool says when the permission check itself could not run.
+ *
+ * Not a refusal: nothing was learned about what the caller may read, and
+ * saying "not one you can read" would be a claim the app cannot support.
+ */
+export const REASON_MCP_PERMISSION_UNVERIFIED =
+  "Couldn't check this one — the app could not confirm what you may read, so it answered nothing.";
+
 export const REASON_MCP_RUN_FAILED =
   "Couldn't check this one — the app could not answer.";
 
@@ -337,17 +349,6 @@ function readTarget(
 }
 
 /**
- * Answers what the check decided about a pull request.
- *
- * The answer is the panel's own answer — the same verdict the Bitbucket
- * pull request panel shows — with the gaps of the cached verdict of the
- * last model run beside it. A cached verdict that is not there any more is
- * not a failure: the gaps are a degradation, and the verdict still stands.
- *
- * @param input what the platform delivered
- * @returns the answer, or the failure that stands in for it
- */
-/**
  * Answers whether the person the tool runs for may read the pull request.
  *
  * Three tools need this and they need it identically, so it is one call: the
@@ -370,11 +371,23 @@ async function callerMayNotRead(
     // the caller whether a pull request they cannot see exists.
     return forbidden();
   }
-  // The check itself could not be carried out. The answer says the store
-  // could not be read rather than pretending the caller was refused.
-  return storeUnreadable();
+  // The check itself could not be carried out. The answer says it was not
+  // carried out rather than pretending the caller was refused — a platform
+  // that did not answer has said nothing about this person's permission.
+  return unverified();
 }
 
+/**
+ * Answers what the check decided about a pull request.
+ *
+ * The answer is the panel's own answer — the same verdict the Bitbucket
+ * pull request panel shows — with the gaps of the cached verdict of the
+ * last model run beside it. A cached verdict that is not there any more is
+ * not a failure: the gaps are a degradation, and the verdict still stands.
+ *
+ * @param input what the platform delivered
+ * @returns the answer, or the failure that stands in for it
+ */
 export async function prClearanceResult(
   input: unknown,
 ): Promise<McpToolResult<ClearanceData>> {
@@ -920,6 +933,21 @@ function forbidden(): McpToolError {
     code: 'forbidden',
     message: REASON_MCP_FORBIDDEN,
     expected: EXPECTED_MCP_TARGET,
+  };
+}
+
+/**
+ * The failure of a permission that could not be checked at all.
+ *
+ * It is not `forbidden`: the platform did not answer, so nothing is known
+ * about what this person may read, and a refusal would be a claim the app
+ * cannot support.
+ */
+function unverified(): McpToolError {
+  return {
+    code: 'permission_unverified',
+    message: REASON_MCP_PERMISSION_UNVERIFIED,
+    expected: EXPECTED_MCP_STORE,
   };
 }
 
