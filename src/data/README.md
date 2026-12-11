@@ -438,44 +438,40 @@ something you want to keep, and the test will take it away.
 
 ## The Teamwork Graph contract
 
-`src/data/twgClient.ts` is the only place in `src/` that talks to the
-Teamwork Graph. This part of the file is the contract it keeps, in the
-repository rather than in a plan document, so a reviewer can check a caller
-against it without leaving the pull request.
+`apps/site/src/data/twgClient.ts` is the only place in the site app that
+talks to the Teamwork Graph. This part of the file is the contract it keeps,
+in the repository rather than in a plan document, so a reviewer can check a
+caller against it without leaving the pull request.
 
 The design rules and the reasons behind them are in the module header; this
-part is the reference: the two reads, the queries, the shape of the answer,
-the fallback and the bound.
+part is the reference: the read, the query, the shape of the answer, the
+fallback and the bound.
 
-### The two reads
+### The read
 
 | Read | What it answers | The curated field it asks for |
 |---|---|---|
 | `readAssignedWorkItems` | the Jira work items assigned to a person | `atlassianUserAssignedJiraWorkItems(userId: ID!)` — it returns a `JiraWorkItem`, so it needs `read:graph:issue:jira`, and it starts from an `AtlassianUser`, so it needs `read:graph:user:atlassian` |
-| `readTeamMembers` | the members of a team | `atlassianTeamMembers(teamAri: ID!)` |
 
-Both fields are **curated** fields of the graph, and both answer with a Relay
+The field is a **curated** field of the graph, and it answers with a Relay
 connection: `edges { node { … } }` and `pageInfo { hasNextPage endCursor }`.
 There is no `jiraWorkItem` at the root of a query — that was measured on the
 live schema on 2026-11-30 — so a direct object fetch is not asked for.
 
-The queries run under the operation names `pranata_assignedWorkItems` and
-`pranata_teamMembers`. Every operation this app runs under the graph carries
-the `pranata_` prefix.
+The query runs under the operation name `pranata_assignedWorkItems`. Every
+operation this app runs under the graph carries the `pranata_` prefix.
 
-The untrusted text never reaches the query. The account id and the team id
-are **validated** first — an account id has the shape `<digits>:<uuid>`, a
-team id is one short token of `[A-Za-z0-9_-]`, a group name is a name with no
-control character in it — and then handed to the graph as GraphQL
-**variables**: `$userId: ID!` and `$teamAri: ID!`. An input that does not fit
-is refused with a failure and no call at all.
+The untrusted text never reaches the query. The account id is **validated**
+first — it has the shape `<digits>:<uuid>` — and then handed to the graph as
+a GraphQL **variable**: `$userId: ID!`, whose value is the account id wrapped
+as an Atlassian resource identifier, `ari:cloud:identity::user/<accountId>`.
+An input that does not fit is refused with a failure and no call at all.
 
 The **node of a work item** is read as a `JiraWorkItem`, which is the type
 the measured query answers with, and it carries `id key summary webUrl`. The
-**fields of a team member are not documented**: the catalogue says only that
-the field holds "the users belonging to the team". The node is therefore read
-tolerantly — on the node itself and on the user the node may hold — and a
-graph that refuses the selection has not answered, so the fallback runs.
+node is selected with an inline fragment on that type, so a node of another
+type carries none of those fields, the entry cannot be read, and it is left
+out of the list.
 
 ### The shape of the answer
 
@@ -509,7 +505,6 @@ never arrives. The read then goes to Jira REST:
 | Read | The fallback asks |
 |---|---|
 | `readAssignedWorkItems` | `GET /rest/api/3/search/jql?jql=assignee="<accountId>" ORDER BY updated DESC&fields=key,summary&maxResults=<n>` |
-| `readTeamMembers` | `GET /rest/api/3/group?groupname=<name>&expand=members` |
 
 The graph runs as the **user**, always: `requestTeamworkGraph` exists on
 `asUser()` and nowhere else. The fallback runs as the caller says — `'user'`
@@ -528,5 +523,7 @@ and the read says so rather than passing a part of a list for the whole.
 
 This client is **never imported by a trigger module**. The graph runs as the
 person who is looking, and a trigger has no person: `requestTeamworkGraph`
-does not exist there. `src/data/twgClient.test.ts` reads the sources of
-every module of the app and fails when one of them imports this client.
+does not exist there. `apps/site/src/data/twgClient.test.ts` reads the
+manifest, walks the imports of every trigger handler, and fails when the
+graph is reachable from one of them. The scan is not vacuous: a second test
+asserts that the resolver of the panel **does** reach this client.

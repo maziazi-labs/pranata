@@ -159,9 +159,10 @@ and the guard in `../../data/twgClient.test.ts` holds that: it reads the
 manifest, walks the imports of every trigger handler, and fails when the
 graph is reachable from one of them.
 
-The **team** half of the context is not reachable: the app holds no team id,
-so `readTeamMembers` is not called by the panel. What the panel shows is the
-**workload** of the owner.
+The panel asks for the **workload** of the owner: the Jira work items the
+owner is carrying. It asks the graph for no other context of the owner, and
+it asks for nothing else of the graph. The app holds no team id, so there is
+no second read to make.
 
 ### The assignment
 
