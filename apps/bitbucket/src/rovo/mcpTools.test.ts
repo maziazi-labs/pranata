@@ -29,6 +29,25 @@ const fake = vi.hoisted(() => {
       throw new Error('the query API is not available on this install');
     },
   };
+  /**
+   * What the person's own read of the pull request answers.
+   *
+   * The permission check of the tools is `asUser().requestBitbucket()` on the
+   * pull request itself, so this is the status that read answers with. 200 is
+   * a person who may read it; 403 and 404 are a person who may not, and the
+   * tools must answer them the same way.
+   */
+  const permission = {
+    status: 200,
+    /**
+     * Statuses for the person's reads, in order, when a test needs the two
+     * spellings of the repository path to answer differently. Empty means
+     * `status` answers every call.
+     */
+    queue: [] as number[],
+  };
+  /** Every URL the person's read was made against. */
+  const permissionCalls: string[] = [];
   return {
     store,
     counters,
@@ -37,6 +56,95 @@ const fake = vi.hoisted(() => {
     sqlFails: false,
     chatCalls: 0,
     rows: [] as Record<string, unknown>[],
+    permission,
+    permissionCalls,
+  };
+});
+
+/**
+ * A stand-in for `@forge/api`.
+ *
+ * The tools' permission check is a read of the pull request **as the person**,
+ * so the stand-in keeps the two callers apart: `asUser` answers the status the
+ * test arranged, and `asApp` is the app's own read, which the guard must never
+ * use — an app read passes for everybody and guards nothing.
+ *
+ * `route` refuses a segment that walks up the path, as the real one does, so
+ * the path the test sees is the path the platform would see.
+ */
+vi.mock('@forge/api', () => {
+  const asRoute = (value: unknown): { value: string } | null => {
+    if (typeof value !== 'object' || value === null) return null;
+    const candidate = value as { value?: unknown };
+    return typeof candidate.value === 'string' ? { value: candidate.value } : null;
+  };
+
+  const buildRoute = (
+    template: TemplateStringsArray,
+    ...parameters: unknown[]
+  ): { value: string } => {
+    let mode: 'path' | 'query' = 'path';
+    let result = '';
+    for (let index = 0; index < template.length; index += 1) {
+      const fragment = template[index] ?? '';
+      if (fragment.includes('?') || fragment.includes('#')) mode = 'query';
+      result += fragment;
+      if (index >= parameters.length) break;
+
+      const parameter = parameters[index];
+      if (parameter instanceof URLSearchParams) {
+        result += parameter.toString();
+        continue;
+      }
+      const route = asRoute(parameter);
+      if (mode === 'query') {
+        result += encodeURIComponent(route === null ? String(parameter) : route.value);
+        continue;
+      }
+      if (route !== null) {
+        result += route.value;
+        continue;
+      }
+      const text = String(parameter);
+      if (/[/?#\\]/.test(text) || text.includes('..')) {
+        throw new Error('Disallowing path manipulation attempt.');
+      }
+      result += text;
+    }
+    return { value: result };
+  };
+
+  const urlOf = (path: { value: string } | string): string =>
+    typeof path === 'string' ? path : path.value;
+
+  const answer = (status: number, body: string) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => body,
+    headers: { get: () => null },
+  });
+
+  return {
+    default: {
+      asApp: () => ({
+        requestBitbucket: async (path: { value: string } | string) => {
+          // The guard must not read the pull request as the app: the app holds
+          // the site's repository permission, so this answer would be 200 for
+          // a caller who may read nothing. A test that reaches this line has
+          // already lost.
+          throw new Error(`the app read the pull request itself: ${urlOf(path)}`);
+        },
+      }),
+      asUser: () => ({
+        requestBitbucket: async (path: { value: string } | string) => {
+          const url = urlOf(path);
+          fake.permissionCalls.push(url);
+          const status = fake.permission.queue.shift() ?? fake.permission.status;
+          return answer(status, JSON.stringify({ id: PR_ID }));
+        },
+      }),
+    },
+    route: buildRoute,
   };
 });
 
@@ -118,6 +226,10 @@ import {
   prClearanceResult,
   probableCauseResult,
   readingGuideResult,
+  REASON_MCP_FORBIDDEN,
+  REASON_MCP_PERMISSION_UNVERIFIED,
+  EXPECTED_MCP_PERMISSION,
+  EXPECTED_MCP_STORE,
 } from './mcpTools';
 import type { McpToolFailure, McpToolResult } from './mcpTools';
 import { prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
@@ -248,6 +360,176 @@ beforeEach(() => {
   fake.sqlFails = false;
   fake.chatCalls = 0;
   fake.rows = [];
+  fake.permission.status = 200;
+  fake.permission.queue.length = 0;
+  fake.permissionCalls.length = 0;
+});
+
+describe('the permission of the caller', () => {
+  /** The three pull request tools, and a request each of them accepts. */
+  const tools: { name: string; run: () => Promise<McpToolResult<unknown>> }[] = [
+    {
+      name: 'get-pr-clearance',
+      run: () => prClearanceResult(request()),
+    },
+    {
+      name: 'get-reading-guide',
+      run: () => readingGuideResult(request()),
+    },
+    {
+      name: 'find-probable-cause',
+      run: () => probableCauseResult(request()),
+    },
+  ];
+
+  beforeEach(() => {
+    // Everything these tools read is in place, so a refusal can only come
+    // from the permission check and never from a store that had nothing.
+    storeState(state());
+    storeLastRun('d1', 'c1');
+    storeCachedAudit('d1', 'c1');
+    storeCachedGuide('d1', 1);
+    storeFiles(['src/billing/invoice.ts']);
+  });
+
+  it('reads the pull request as the person, not as the app', async () => {
+    for (const tool of tools) {
+      await tool.run();
+    }
+
+    // Every read of every tool addresses the pull request itself — the thing
+    // the person's permission is about. Each tool reads every spelling of the
+    // path, so the count is per tool the number of spellings, not one.
+    expect(fake.permissionCalls.length).toBeGreaterThanOrEqual(3);
+    for (const url of fake.permissionCalls) {
+      expect(url).toContain(`/pullrequests/${PR_ID}`);
+      expect(url).toContain(REPO_UUID);
+    }
+  });
+
+  it('refuses a caller who may not read the pull request', async () => {
+    fake.permission.status = 403;
+
+    for (const tool of tools) {
+      fake.counters.reads = 0;
+      fake.counters.writes = 0;
+      const result = await tool.run();
+
+      const failure = failureOf(result);
+      expect(failure.error.code, tool.name).toBe('forbidden');
+      expect(failure.error.message, tool.name).toBe(REASON_MCP_FORBIDDEN);
+      // Nothing of the pull request was read: the check is before the read.
+      expect(fake.counters.reads, tool.name).toBe(0);
+      expect(fake.counters.writes, tool.name).toBe(0);
+    }
+  });
+
+  it('says the same thing whether the pull request is missing or forbidden', async () => {
+    // Telling the two apart would tell a caller whether a pull request they
+    // may not see exists, which is the thing the refusal is for.
+    const answers: string[] = [];
+    for (const status of [403, 404]) {
+      fake.permission.status = status;
+      const result = await prClearanceResult(request());
+      answers.push(failureOf(result).error.message);
+    }
+
+    expect(answers[0]).toBe(answers[1]);
+    expect(answers[0]).toBe(REASON_MCP_FORBIDDEN);
+  });
+
+  it('answers a caller who may read the pull request exactly what it answered before', async () => {
+    const allowed = await Promise.all(tools.map((tool) => tool.run()));
+
+    for (const result of allowed) {
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it('spends the same number of reads whatever the pull request answers', async () => {
+    // A read that stopped at the first non-404 would spend one request on a
+    // refusal and two on a pull request that is not there. The number of
+    // round trips would then be a clock the caller can read, and it would say
+    // exactly what the shared sentence exists to hide. The number is the
+    // **number of spellings** — two for a uuid-only reference, the raw uuid
+    // and its braced form — and it does not move with the answer.
+    const counts: { status: number; reads: number }[] = [];
+    for (const status of [200, 401, 403, 404]) {
+      fake.permission.status = status;
+      fake.permissionCalls.length = 0;
+      await prClearanceResult(request());
+      counts.push({ status, reads: fake.permissionCalls.length });
+    }
+
+    const expected = new Set(counts.map((count) => count.reads));
+    expect([...expected]).toHaveLength(1);
+    expect(counts[0]?.reads).toBe(2);
+  });
+
+  it('allows the caller when one spelling answers and the other refuses', async () => {
+    // The spellings address the same repository and differ only in how the
+    // uuid is encoded, so an `ok` under one of them is proof the person may
+    // read the pull request. A refusal under the other must not outweigh it —
+    // the platform says `forbidden` about a path it knows, and a spelling it
+    // does not know answers 404, not 403.
+    fake.permission.queue.push(403, 200);
+
+    const result = await prClearanceResult(request());
+
+    expect(result.ok).toBe(true);
+    expect(fake.permissionCalls).toHaveLength(2);
+  });
+
+  it('allows the caller whichever order the two answers arrive in', async () => {
+    // The order must not decide the answer either: a guard that let the first
+    // entry of the array speak would refuse this one.
+    fake.permission.queue.push(200, 403);
+
+    const result = await prClearanceResult(request());
+
+    expect(result.ok).toBe(true);
+    expect(fake.permissionCalls).toHaveLength(2);
+  });
+
+  it('stays a refusal when the repository path itself cannot be found', async () => {
+    // Every spelling of the path answers 404. The guard fails closed — the
+    // caller learns nothing — and the tool answers instead of throwing.
+    fake.permission.status = 404;
+
+    for (const tool of tools) {
+      const result = await tool.run();
+      expect(result.ok, tool.name).toBe(false);
+      expect(!result.ok && result.error.code, tool.name).toBe('forbidden');
+    }
+  });
+
+  it('refuses a caller the platform answers 401 for, as it refuses a 403', async () => {
+    const answers: string[] = [];
+    for (const status of [401, 403]) {
+      fake.permission.status = status;
+      answers.push(failureOf(await prClearanceResult(request())).error.message);
+    }
+
+    expect(answers[0]).toBe(answers[1]);
+  });
+
+  it('does not pretend the caller was refused when the check itself fails', async () => {
+    // A 500 on the person's read says nothing about the person's permission:
+    // the answer is the store that could not be read, not a refusal.
+    fake.permission.status = 500;
+
+    const result = await prClearanceResult(request());
+
+    const failure = failureOf(result);
+    expect(failure.error.code).toBe('permission_unverified');
+    expect(failure.error.code).not.toBe('forbidden');
+    expect(failure.error.message).toBe(REASON_MCP_PERMISSION_UNVERIFIED);
+    // The recovery hint names the platform, not the store: the read that
+    // failed was the permission read, and a caller sent to the store would
+    // look in the wrong place.
+    expect(failure.error.expected).toBe(EXPECTED_MCP_PERMISSION);
+    expect(failure.error.expected).not.toBe(EXPECTED_MCP_STORE);
+  });
 });
 
 describe('the clearance tool', () => {

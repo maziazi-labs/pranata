@@ -1,9 +1,14 @@
 /**
  * The Bitbucket side of the boundary.
  *
- * Every read here runs **as the app** (`api.asApp()`), because a trigger has
- * no user to run as: the checks run on the pull request event, and the event
- * is the app's own work.
+ * Almost every read here runs **as the app** (`api.asApp()`), because a
+ * trigger has no user to run as: the checks run on the pull request event, and
+ * the event is the app's own work.
+ *
+ * The one exception is `canReadPullRequest()`, which runs `asUser()` on
+ * purpose. It asks whether **this person** may see the pull request, and an
+ * app read cannot answer that: the app holds the site's own permission and
+ * would say yes to everybody.
  *
  * The repository is addressed by its **path**. The pull request event carries
  * the repository's UUID and slug, and the workspace's UUID, so the path
@@ -263,6 +268,74 @@ function addressOf(answer: Record<string, unknown>): Partial<RepositoryRef> {
   if (slug !== null && slug.length > 0) address.slug = slug;
 
   return address;
+}
+
+/**
+ * Whether the **person** the app is acting for may read one pull request.
+ *
+ * The read is `asUser()` on purpose: the platform answers with the person's
+ * own permissions, so a pull request that person may not see comes back 403
+ * or 404 — the two answers this function refuses. A read that the platform
+ * refuses is the only proof of permission there is, and it is proof of
+ * exactly the thing that matters: whether this person may see this pull
+ * request.
+ *
+ * It is deliberately **not** the app's own read. `asApp()` passes every time,
+ * because the app holds `read:pullrequest:bitbucket` for the whole site — a
+ * guard built on it would answer "yes" to everybody and guard nothing.
+ *
+ * Every spelling of the path is read, so that the number of requests does not
+ * depend on the answer: a read that stopped early would spend fewer requests
+ * on a refusal than on a pull request that is not there, and the difference
+ * would be a clock the caller can read.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns `true` when the person may read it, or the reason it is not known
+ */
+export async function canReadPullRequest(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<true>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  // Every spelling is read, every time, and the answers are combined by
+  // precedence instead of by the first one that is not a 404.
+  //
+  // The constant number of reads is the point. A read that stopped at the
+  // first non-404 would spend one request on a pull request the person may not
+  // see (403) and two on one that is not there (404), and the number of round
+  // trips would tell the caller which of the two it was — the exact thing the
+  // one shared sentence exists to hide. Reading them together also means the
+  // count is paid in parallel, so the wall clock does not move either.
+  const answers = await Promise.all(
+    spellings.map((spelling) =>
+      readJson(
+        () => api.asUser().requestBitbucket(route`${spelling.route}/pullrequests/${target}`),
+        isRecord,
+      ),
+    ),
+  );
+
+  // One pass: any answer that allowed the read wins, and a refusal is kept in
+  // case none did. The first failure is the fallback, so an answer set that
+  // holds nothing (`spellings` is never empty, but the type does not say so)
+  // is `unreadable` rather than a thrown error.
+  let refusal: ApiFailure | null = null;
+  let firstFailure: ApiFailure | null = null;
+  for (const answer of answers) {
+    if (answer.ok) return { ok: true, value: true, status: answer.status };
+    firstFailure ??= answer.failure;
+    // A refusal under one spelling is a refusal: the platform only says
+    // `forbidden` about a path it knows.
+    if (answer.failure.code === 'forbidden') refusal = answer.failure;
+  }
+
+  return { ok: false, failure: refusal ?? firstFailure ?? { code: 'unreadable', status: null } };
 }
 
 /**

@@ -54,6 +54,7 @@ import {
   REASON_MERGE_NOT_CHECKED,
   REASON_MERGE_STATE_UNREADABLE,
 } from '../modules/check/reasons';
+import { canReadPullRequest } from '../api/bitbucket';
 import { toPanelView } from '../modules/check/panel';
 import {
   cachedReadingGuideParser,
@@ -93,6 +94,13 @@ export type McpToolErrorCode =
   | 'not_checked'
   | 'cache_missing'
   | 'store_unreadable'
+  // The caller may not read this pull request — or it is not there. The two
+  // are one code, because telling them apart would tell a caller whether a
+  // pull request they cannot see exists.
+  | 'forbidden'
+  // The permission check itself could not be carried out. Not a refusal: the
+  // app learned nothing about what the caller may read.
+  | 'permission_unverified'
   | 'run_failed';
 
 /** What went wrong, in the words a caller reads. */
@@ -253,6 +261,25 @@ export const REASON_MCP_BAD_DETAIL_LEVEL =
 export const REASON_MCP_GUIDE_NOT_CACHED =
   "Couldn't check this one — there is no reading guide in the cache for this pull request.";
 
+/**
+ * The sentence a tool says when the caller may not read the pull request.
+ *
+ * One sentence for both causes — a pull request that is not there and one the
+ * caller may not see — because an answer that named the cause would tell the
+ * caller whether a pull request they are not allowed to see exists.
+ */
+export const REASON_MCP_FORBIDDEN =
+  "Couldn't check this one — this pull request is not one you can read.";
+
+/**
+ * The sentence a tool says when the permission check itself could not run.
+ *
+ * Not a refusal: nothing was learned about what the caller may read, and
+ * saying "not one you can read" would be a claim the app cannot support.
+ */
+export const REASON_MCP_PERMISSION_UNVERIFIED =
+  "Couldn't check this one — the app could not confirm what you may read, so it answered nothing.";
+
 export const REASON_MCP_RUN_FAILED =
   "Couldn't check this one — the app could not answer.";
 
@@ -273,6 +300,16 @@ export const EXPECTED_MCP_GUIDE =
 
 /** The format a caller may pass to recover from a store that could not be read. */
 export const EXPECTED_MCP_STORE = 'retry — the store could not be reached.';
+
+/**
+ * The format a caller may pass to recover from a permission nobody could check.
+ *
+ * It is not the store: the read that failed was the platform's, and the hint
+ * says so, because a caller told to look at a store would look in the wrong
+ * place.
+ */
+export const EXPECTED_MCP_PERMISSION =
+  'retry — the app could not ask the platform what you may read.';
 
 /** The format a caller may pass to recover from a pull request nobody checked. */
 export const EXPECTED_MCP_NOT_CHECKED =
@@ -322,6 +359,35 @@ function readTarget(
 }
 
 /**
+ * Answers whether the person the tool runs for may read the pull request.
+ *
+ * Three tools need this and they need it identically, so it is one call: the
+ * person's own read of the pull request, answered as the failure the tool
+ * already has. `undefined` means the caller may read it.
+ *
+ * @param repoUuid the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns the failure to answer with, or `undefined` when the read may go on
+ */
+async function callerMayNotRead(
+  repoUuid: string,
+  prId: number,
+): Promise<McpToolError | undefined> {
+  const access = await canReadPullRequest({ uuid: repoUuid }, prId);
+  if (access.ok) return undefined;
+
+  if (access.failure.code === 'forbidden' || access.failure.code === 'not_found') {
+    // One sentence for both causes: an answer that named the cause would tell
+    // the caller whether a pull request they cannot see exists.
+    return forbidden();
+  }
+  // The check itself could not be carried out. The answer says it was not
+  // carried out rather than pretending the caller was refused — a platform
+  // that did not answer has said nothing about this person's permission.
+  return unverified();
+}
+
+/**
  * Answers what the check decided about a pull request.
  *
  * The answer is the panel's own answer — the same verdict the Bitbucket
@@ -342,6 +408,14 @@ export async function prClearanceResult(
       return { ok: false, tool, error: read.error };
     }
     const request = read.request;
+
+    // The caller's own permission is checked before anything is read, and the
+    // check is the person's read of the pull request: the app's own read would
+    // pass every time and guard nothing.
+    const notAllowed = await callerMayNotRead(request.repoUuid, request.prId);
+    if (notAllowed !== undefined) {
+      return { ok: false, tool, error: notAllowed };
+    }
 
     const state = await readPrState(request.repoUuid, request.prId);
     if (state.kind === 'missing') {
@@ -396,6 +470,13 @@ export async function readingGuideResult(
       return { ok: false, tool, error: read.error };
     }
     const request = read.request;
+
+    // The guide is the module's reading of this pull request's diff, so the
+    // caller has to be able to read the pull request before it is answered.
+    const notAllowed = await callerMayNotRead(request.repoUuid, request.prId);
+    if (notAllowed !== undefined) {
+      return { ok: false, tool, error: notAllowed };
+    }
 
     const last = await readLastLlmRun(request.repoUuid, request.prId);
     if (last.kind === 'missing') {
@@ -457,6 +538,13 @@ export async function probableCauseResult(
       return { ok: false, tool, error: read.error };
     }
     const request = read.request;
+
+    // The lookup is about this pull request's files, so a caller who may not
+    // read the pull request may not learn which files it changed either.
+    const notAllowed = await callerMayNotRead(request.repoUuid, request.prId);
+    if (notAllowed !== undefined) {
+      return { ok: false, tool, error: notAllowed };
+    }
 
     const paths = await pathsOf(request);
     if (!paths.ok) {
@@ -841,6 +929,35 @@ function notChecked(): McpToolError {
     code: 'not_checked',
     message: REASON_MERGE_NOT_CHECKED,
     expected: EXPECTED_MCP_NOT_CHECKED,
+  };
+}
+
+/**
+ * The failure of a pull request the caller may not read.
+ *
+ * The code is `forbidden` and the sentence does not say which of the two
+ * causes it was — that is the whole point of answering them the same way.
+ */
+function forbidden(): McpToolError {
+  return {
+    code: 'forbidden',
+    message: REASON_MCP_FORBIDDEN,
+    expected: EXPECTED_MCP_TARGET,
+  };
+}
+
+/**
+ * The failure of a permission that could not be checked at all.
+ *
+ * It is not `forbidden`: the platform did not answer, so nothing is known
+ * about what this person may read, and a refusal would be a claim the app
+ * cannot support.
+ */
+function unverified(): McpToolError {
+  return {
+    code: 'permission_unverified',
+    message: REASON_MCP_PERMISSION_UNVERIFIED,
+    expected: EXPECTED_MCP_PERMISSION,
   };
 }
 
