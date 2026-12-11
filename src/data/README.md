@@ -268,7 +268,7 @@ statement is a query that fails.
 | `recordDeliveryEvent` | one `INSERT` with `ON DUPLICATE KEY UPDATE`, so a trigger that is retried writes one decision |
 | `insertFileBugHistory` | one `INSERT` with one tuple per file, in statements of at most 100 files, and an `ON DUPLICATE KEY UPDATE`: the count is added to what is there, and the newest bug wins the date **and** the pull request, so the two always belong to the same bug |
 | `readBugHistory` | one `SELECT` with `WHERE file_path IN (…)`, split into statements of at most 100 paths |
-| `topBugAttribution` | one `SELECT` with a `JOIN`, `LIMIT 10` and a condition for each list that is not empty — a bug report names files *and* modules, and a report that names only one of them is an ordinary report. A list that is empty is left out of the statement: an `IN ()` with nothing in it is not a statement the engine can run |
+| `topBugAttribution` | one `SELECT` with a `JOIN`, `LIMIT 10` and a condition for each list that is not empty — a bug report names files *and* modules, and a report that names only one of them is an ordinary report. A list that is empty is left out of the statement: an `IN ()` with nothing in it is not a statement the engine can run. A lookup that names a repository adds `pr_key LIKE ?` with the pattern `uuid:%`, so a pull request lookup cannot answer with the rows of another repository that shares a module |
 | `readDeliveryEvents` | one `SELECT` with `LIMIT ? OFFSET ?`, asked for one row more than the page holds, so that the page can say whether the log holds rows past it |
 | `countDeliveryEvents` | one `SELECT COUNT(*)` |
 | `countDeliveryEventsByType` | one `SELECT … GROUP BY event_type` |
