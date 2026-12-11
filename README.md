@@ -63,6 +63,79 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 - **Advisory vs. Blocking:** Only deterministic failures block `bitbucket:mergeCheck`; `@forge/llm` findings are strictly advisory.
 - **Degradation:** If Rovo/`@forge/llm` is disabled, TWG permissions are missing, Confluence is unavailable, or SQL history is empty, checks report `unknown` or `skipped` with an explicit reason — never a silent pass and never a crash.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Jira["Jira site"]
+    TI[Ticket<br/>acceptance criteria]
+    IP1["Pranata panel<br/>Brief · resolver"]
+    IP2["Pranata panel<br/>Bug Trace · resolver"]
+    AGENT["Rovo agent<br/>Pranata Check"]
+    MCP2["MCP server<br/>compile-pr-brief"]
+  end
+
+  subgraph BB["Bitbucket site"]
+    PR[Pull request<br/>diff · title key]
+    PNL["Pranata panel<br/>Check verdict"]
+    GATE["bitbucket:mergeCheck<br/>deterministic gate"]
+    MCP1["MCP server<br/>clearance · guide · cause"]
+  end
+
+  subgraph SiteApp["apps/site — site scopes"]
+    BR[Brief compiler<br/>+ context slice]
+    TR[Trace attribution<br/>owner from module]
+    TWG[["Teamwork Graph<br/>atlassianUserAssignedJiraWorkItems"]]:::graph
+    JREST[["Jira REST<br/>fallback"]]:::fb
+    SQLS[(Forge SQL<br/>file_bug_history)]
+  end
+
+  subgraph PrApp["apps/bitbucket — pull request scopes"]
+    CHK[Check pipeline]
+    LEA[Lead decision]
+    WT[Watch overlap]
+    TRC[Trace fan-out]
+    KVS[(KVS<br/>verdict · cache)]
+    SQLP[(Forge SQL<br/>pr_ownership)]
+  end
+
+  TI --> BR
+  IP1 --> BR
+  PR --> CHK
+  CHK --> GATE
+  CHK --> PNL
+  LEA --> PR
+  WT --> PR
+  TRC --> SQLP
+  SQLS -. "written by the site app,<br/>and the boundary stops Check" .-> CHK
+  SQLP -. "written by the pull request app,<br/>and the boundary stops attribution" .-> TR
+  TI --> TR
+  IP2 --> TR
+  TR --> TWG
+  TWG -. "denied / empty" .-> JREST
+  TR --> SQLS
+  AGENT --> KVS
+  MCP1 --> KVS
+  BR --> MCP2
+
+  classDef graph fill:#1f6feb,stroke:#0b3d91,color:#fff
+  classDef fb fill:#57606a,stroke:#30363d,color:#fff
+```
+
+**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; `pr_ownership` is written by the pull request app and read by the site's attribution, which is in the other app, so the same holds there. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
+
+**The five surfaces read what already exists, and each from a different place.** One of them can go further, and the table says which:
+
+| Surface | What it answers from |
+|---|---|
+| Rovo agent, `Pranata Check` | the stored verdict (`readPrState`). When the store holds none, it **runs the check once**, the way the panel's button does — which is the only path here that can reach the model |
+| `get-pr-clearance` | the stored verdict (`readPrState`) |
+| `get-reading-guide` | the reading-guide cache the Decide module wrote, keyed by the diff hash (`readLastLlmRun`, `readGuideCache`) |
+| `find-probable-cause` | the ownership table, through the same attribution query the site's bug-created trigger uses (`topBugAttribution`) |
+| `compile-pr-brief` | **compiles the ticket when it is called** — a live compile over Jira and Confluence, because a brief is about an issue rather than a pull request. It calls no model |
+
+The three MCP tools and the brief compile call no model at all: a verdict is a conclusion the check already reached, a guide and an attribution are evidence read fresh from storage, and a brief is a compile over records. The agent is the one surface that may spend a model call, and only on a pull request nobody checked yet — which is what makes it useful on a fresh installation and what makes its cost bounded by the same cache the panel uses.
+
 ## Tech Stack
 
 - **Platform & Language:** Atlassian Forge (`nodejs22.x`), TypeScript (`strict: true`)
@@ -104,6 +177,10 @@ src/                       # The code both apps share
 ├── api/                   # The HTTP boundary: the result shape every client answers in
 └── data/                  # kvsStore.ts, sqlSchema.ts, ownershipRepo.ts
 ```
+
+## What is proven, and what is not
+
+[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md) lists every scenario a reviewer can run, states what each one proves, and marks with a date only the rows someone actually observed. Two rows fail today and carry their issue numbers; the rest say *not observed* until they are.
 
 ## Setup & Local Development (Judges & Contributors)
 
