@@ -58,6 +58,10 @@ import {
   REASON_FORGET_PROPOSAL_CHANGED,
 } from '../../../../../src/core/forgetSurface';
 import type { ForgetPayload, ForgetSurfaceView } from '../../../../../src/core/forgetSurface';
+import {
+  isForgetScopeAuthorised,
+  REASON_FORGET_SCOPE_UNAVAILABLE,
+} from '../../../../../src/core/forgetSurface';
 import { readPanelContextTarget } from '../../../../../src/core/panelContext';
 import { canReadPullRequest } from '../../api/bitbucket';
 import { forgetTrail } from './forget';
@@ -105,6 +109,11 @@ export function defineForgetSurface(resolver: Resolver): void {
     if (scope === null) {
       return refusedForgetView(REASON_FORGET_NO_TARGET);
     }
+    if (!isForgetScopeAuthorised(scope.kind)) {
+      // Refused here as well as hidden in the page: a page is a suggestion,
+      // and this is the only place a request can be asked of the app.
+      return refusedForgetView(REASON_FORGET_SCOPE_UNAVAILABLE);
+    }
     const requestedBy = readRequestingAccount(request.context);
     if (requestedBy === null) {
       return refusedForgetView(REASON_FORGET_NO_ACCOUNT);
@@ -128,6 +137,13 @@ export function defineForgetSurface(resolver: Resolver): void {
     const scope = readForgetScope(request.payload, request.context);
     if (scope === null) {
       return refusedForgetView(REASON_FORGET_NO_TARGET);
+    }
+    if (!isForgetScopeAuthorised(scope.kind)) {
+      // The one gate that matters. Everything below authorises a **pull
+      // request**, so a scope that removes more than a pull request cannot be
+      // authorised by it: the permission on the pull request in the context
+      // says nothing about the repository, let alone the installation.
+      return refusedForgetView(REASON_FORGET_SCOPE_UNAVAILABLE);
     }
     const requestedBy = readRequestingAccount(request.context);
     if (requestedBy === null) {

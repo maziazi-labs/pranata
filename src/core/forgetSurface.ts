@@ -114,6 +114,42 @@ export type ForgetScopeKind = ForgetScope['kind'];
 export const FORGET_SCOPE_KINDS = ['pull-request', 'repository', 'installation'] as const;
 
 /**
+ * The scopes this surface may act on **today**.
+ *
+ * One, and the other two are not an oversight.
+ *
+ * The only authorization this app can perform is "may the caller read this
+ * pull request", because that is the only read Bitbucket offers it that is
+ * scoped to a person. Every scope of the surface would therefore be
+ * authorized by permission on **one** pull request — and the other two
+ * remove far more than that pull request:
+ *
+ * - `repository` removes the trail of every pull request in the repository;
+ * - `installation` removes every row the app holds, for every repository and
+ *   every person on the site.
+ *
+ * A developer who can read a single pull request would be able to confirm
+ * either. That is not a second click, it is the same click twice from
+ * somebody who was never authorised for the blast radius.
+ *
+ * They come back when there is an admin predicate to gate them — a
+ * permission read against the workspace as the user — and not before. The
+ * deletion itself is unchanged and still tested; it is the *surface* that
+ * declines to offer what it cannot authorise.
+ */
+export const FORGET_AUTHORISED_SCOPE_KINDS: readonly ForgetScopeKind[] = ['pull-request'];
+
+/**
+ * Says whether this surface may act on a scope.
+ *
+ * @param kind the kind of scope
+ * @returns whether the surface offers it
+ */
+export function isForgetScopeAuthorised(kind: ForgetScopeKind): boolean {
+  return FORGET_AUTHORISED_SCOPE_KINDS.includes(kind);
+}
+
+/**
  * Whether a value is a kind of scope the surface knows.
  *
  * @param value the value to look at
@@ -358,6 +394,16 @@ export const REASON_FORGET_DONE =
   'The trail was forgotten. What follows is what was removed and what was not.';
 
 /** The panel could not tell which pull request it is about. */
+/**
+ * The sentence of a scope the surface may not act on.
+ *
+ * It names what would be needed rather than only refusing: the reason the
+ * scope is withheld is that nothing here can tell an administrator from a
+ * reader of one pull request.
+ */
+export const REASON_FORGET_SCOPE_UNAVAILABLE =
+  'This app can only forget the trail of the pull request you are looking at. Forgetting a whole repository or the whole installation needs a permission this app cannot check yet, so it is not offered rather than offered and unauthorised.';
+
 export const REASON_FORGET_NO_TARGET =
   "Couldn't offer to forget anything — the panel could not tell which pull request it is about.";
 
@@ -403,7 +449,7 @@ export const REASON_FORGET_FAILED = "Couldn't forget anything — the app could 
 export function availableForgetView(): ForgetSurfaceView {
   return {
     stage: 'available',
-    scopes: [...FORGET_SCOPE_KINDS],
+    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
     sentence: REASON_FORGET_AVAILABLE,
     proposal: null,
     report: null,

@@ -76,6 +76,12 @@ const ask = (functionKey: string, payload: unknown): Promise<Answer> =>
     { principal: { accountId: 'acct-1' } },
   );
 
+/** The same question, from an invocation the platform gave no account. */
+const askWithoutPrincipal = (
+  functionKey: string,
+  payload: unknown,
+): Promise<Answer> => handler({ call: { functionKey, payload }, context });
+
 const context = {
   extension: {
     pullRequest: { id: 42 },
@@ -192,5 +198,70 @@ describe('the forget surface a panel invokes', () => {
 
     expect(calls.trail).toHaveLength(1);
     expect(answer.stage).toBe('refused');
+  });
+
+  it('refuses the installation scope, which no pull request permission can authorise', async () => {
+    // The blocker this test exists for: the only authorization the app can
+    // perform is "may the caller read this pull request", and that says
+    // nothing about every row of the installation. A developer who can read
+    // one pull request could otherwise confirm this and remove everything.
+    const idOfTheInstallation = proposalIdOf({ kind: 'installation' }, 'acct-1');
+
+    const proposed = await ask('proposeForget', {
+      forgetAction: FORGET_ACTION_PROPOSE,
+      scope: { kind: 'installation' },
+    });
+    expect(proposed.stage).toBe('refused');
+
+    const confirmed = await ask('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: { kind: 'installation' },
+      proposalId: idOfTheInstallation,
+    });
+
+    expect(confirmed.stage).toBe('refused');
+    expect(calls.trail).toHaveLength(0);
+    expect(calls.reads).toHaveLength(0);
+  });
+
+  it('refuses the repository scope for the same reason', async () => {
+    const confirmed = await ask('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: { kind: 'repository' },
+      proposalId: proposalIdOf(
+        { kind: 'repository', repoUuid: 'repo-a-uuid' },
+        'acct-1',
+      ),
+    });
+
+    expect(confirmed.stage).toBe('refused');
+    expect(calls.trail).toHaveLength(0);
+  });
+
+  it('offers only the scope it can authorise', async () => {
+    // The page is told the same thing the resolver enforces, so a person is
+    // never shown a button the server would refuse.
+    const proposed = await ask('proposeForget', {
+      forgetAction: FORGET_ACTION_PROPOSE,
+      scope: scopeOf,
+    });
+
+    expect(proposed.stage).toBe('proposed');
+  });
+
+  it('does not delete when the invocation names no account', async () => {
+    // The account is the platform's principal, never the payload. Without
+    // one there is nobody to attribute the delete to, and nothing is removed.
+    const answer = await askWithoutPrincipal('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: scopeOf,
+      proposalId: proposalIdOf(
+        { kind: 'pull-request', repoUuid: 'repo-a-uuid', prId: 42 },
+        'acct-1',
+      ),
+    });
+
+    expect(answer.stage).toBe('refused');
+    expect(calls.trail).toHaveLength(0);
   });
 });
