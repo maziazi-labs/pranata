@@ -554,7 +554,11 @@ export async function probableCauseResult(
     const modulePrefixes = modulePrefixesOf(paths.paths);
     let candidates: AttributionCandidate[];
     try {
-      candidates = await topBugAttribution({ paths: paths.paths, modulePrefixes });
+      candidates = await topBugAttribution({
+        paths: paths.paths,
+        modulePrefixes,
+        repoUuid: request.repoUuid,
+      });
     } catch (error) {
       if (error instanceof SqlDataError) {
         console.warn(`pranata: the mcp cause tool could not read the database: ${error.message}`);

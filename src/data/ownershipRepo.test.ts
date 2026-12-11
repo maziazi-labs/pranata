@@ -25,8 +25,10 @@ const fake = vi.hoisted(() => {
     params: unknown[];
   }
 
+  type Answer = unknown[] | ((query: string, params: unknown[]) => unknown[]);
+
   const calls: RecordedCall[] = [];
-  const answers = new Map<string, unknown[]>();
+  const answers = new Map<string, Answer>();
   const applied = new Set<string>();
   const enqueued = new Map<string, string>();
   const switches = {
@@ -55,10 +57,10 @@ const fake = vi.hoisted(() => {
   }
 
   /** The rows a statement is answered with, by a word of its text. */
-  function answerFor(query: string): unknown[] {
+  function answerFor(query: string, params: unknown[]): unknown[] {
     for (const [word, rows] of answers) {
       if (query.includes(word)) {
-        return rows;
+        return typeof rows === 'function' ? rows(query, params) : rows;
       }
     }
     throw new Error(`the stand-in has no answer for: ${query}`);
@@ -85,7 +87,7 @@ const fake = vi.hoisted(() => {
           throw new Error('the store refused this statement');
         }
         if (query.trimStart().startsWith('SELECT')) {
-          return { rows: answerFor(query) };
+          return { rows: answerFor(query, params) };
         }
         const changed = affectedRowsFor(query, switches.affectedRows);
         if (changed !== null) {
@@ -162,8 +164,17 @@ function calls() {
   return fake.calls;
 }
 
-/** The rows the stand-in answers a read with. */
-function answer(fragment: string, rows: unknown[]) {
+/**
+ * The rows the stand-in answers a read with.
+ *
+ * A function is answered with the statement's own text and the values bound
+ * to it, which is how a test says "the engine filters this one" without
+ * restating the SQL in the stand-in.
+ */
+function answer(
+  fragment: string,
+  rows: unknown[] | ((query: string, params: unknown[]) => unknown[]),
+) {
   fake.answers.set(fragment, rows);
 }
 
@@ -1142,6 +1153,55 @@ describe('topBugAttribution', () => {
         summary: 'Adds the timezone handling.',
       },
     ]);
+  });
+
+  it('answers a pull request lookup with its own repository only', async () => {
+    // Two repositories have touched the same module, `src/api`. The stand-in
+    // answers as the engine would: when the statement binds a `pr_key LIKE`
+    // pattern, only the rows whose key matches it come back; a statement
+    // without one is answered across the whole table.
+    const rows = [
+      {
+        pr_key: 'repo-a-uuid:42',
+        author_id: 'author-a',
+        reviewer_id: 'reviewer-a',
+        jira_keys: 'PROJ-114',
+        merged_at: '2026-12-01 10:00:00',
+        summary: 'Changes the handler in repository A.',
+      },
+      {
+        pr_key: 'repo-b-uuid:7',
+        author_id: 'author-b',
+        reviewer_id: null,
+        jira_keys: 'PROJ-900',
+        merged_at: '2026-11-30 09:00:00',
+        summary: 'Changes the handler in repository B.',
+      },
+    ];
+    answer('JOIN pr_ownership', (query: string, params: unknown[]) => {
+      const pattern = params.find(
+        (param): param is string => typeof param === 'string' && param.endsWith(':%'),
+      );
+      return pattern === undefined
+        ? rows
+        : rows.filter((row) => row.pr_key.startsWith(pattern.slice(0, -1)));
+    });
+    const repo = await import('./ownershipRepo');
+
+    const candidates = await repo.topBugAttribution({
+      paths: ['src/api/handler.ts'],
+      modulePrefixes: ['src/api'],
+      repoUuid: 'repo-a-uuid',
+    });
+
+    // Measured before the predicate: the same answer carried both rows —
+    // two candidates, one of them the pull request of repository B, which
+    // is the leak. The lookup is scoped to repository A, so only its row
+    // may come back, and the row of A is still found.
+    expect(candidates.map((candidate) => candidate.prKey)).toEqual(['repo-a-uuid:42']);
+    const statement = calls().find((call) => call.query.includes('JOIN pr_ownership'));
+    expect(statement?.query).toContain('f.pr_key LIKE ?');
+    expect(statement?.params).toEqual(['src/api/handler.ts', 'src/api', 'repo-a-uuid:%']);
   });
 
   it('is empty when the file has never been touched', async () => {

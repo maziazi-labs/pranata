@@ -281,6 +281,16 @@ export interface AttributionQuery {
   paths: readonly string[];
   /** The modules the bug names. */
   modulePrefixes: readonly string[];
+  /**
+   * The repository the answer is scoped to, as the uuid the platform spells.
+   *
+   * A pull request lookup passes the uuid of the pull request's repository,
+   * so the answer cannot carry the rows of another repository that happens
+   * to share a module prefix. The site's Bug Trace panel does not pass one:
+   * it looks up a module, not a pull request, and its own scope is a
+   * separate question.
+   */
+  repoUuid?: string;
 }
 
 /** The row of `pr_ownership_file` joined with `pr_ownership`. */
@@ -427,6 +437,13 @@ ON DUPLICATE KEY UPDATE detail = VALUES(detail)`,
    * — or only a module — is an ordinary report, not a broken one. The
    * condition that is left out is the condition that had nothing to look
    * for.
+   *
+   * **A lookup that names a repository is scoped to it.** The rows of the
+   * table belong to every repository the app is installed on, so a pull
+   * request lookup adds a `pr_key LIKE ?` for the repository of the pull
+   * request it names. The pattern is the one the deletes of a repository
+   * use, and `repositoryPrefix` refuses a uuid that would reach past its
+   * own repository.
    */
   topBugAttribution: `SELECT o.pr_key, o.author_id, o.reviewer_id, o.jira_keys, o.merged_at, o.summary
 FROM ${PR_OWNERSHIP_FILE_TABLE} f
@@ -630,13 +647,20 @@ export function bugHistoryReadStatement(paths: readonly string[]): BoundStatemen
  * with nothing in it is not valid SQL — and a bug report that names only
  * files, or only a module, is an ordinary report.
  *
+ * A repository that is named is one more condition, `AND`-ed with the
+ * files and the modules: the rows of the table belong to every repository
+ * the app is installed on, and a lookup for one pull request may not
+ * answer with the rows of another repository that shares a module.
+ *
  * @param paths the paths of the files to look for
  * @param modulePrefixes the modules to look for
+ * @param repoUuid the repository to scope the answer to, when one is named
  * @returns the statement and the values bound to it
  */
 export function attributionStatement(
   paths: readonly string[],
   modulePrefixes: readonly string[],
+  repoUuid?: string,
 ): BoundStatement {
   const normalizedPaths = paths.map((path) => normalizePath(path));
   const normalizedModules = modulePrefixes.map((prefix) => normalizePath(prefix));
@@ -655,8 +679,14 @@ export function attributionStatement(
     throw new SqlDataError('refused', 'An attribution lookup cannot look for nothing.');
   }
 
+  let where = conditions.join(' OR ');
+  if (repoUuid !== undefined) {
+    where = `(${where}) AND f.pr_key LIKE ?`;
+    params.push(repositoryPrefix(repoUuid));
+  }
+
   return {
-    query: STATEMENTS.topBugAttribution.replace('__WHERE__', conditions.join(' OR ')),
+    query: STATEMENTS.topBugAttribution.replace('__WHERE__', where),
     params,
   };
 }
@@ -1510,7 +1540,7 @@ export async function topBugAttribution(
   }
 
   await ensureSchema();
-  const statement = attributionStatement(query.paths, query.modulePrefixes);
+  const statement = attributionStatement(query.paths, query.modulePrefixes, query.repoUuid);
   const rows = await selectRows<AttributionRow>(
     statement.query,
     statement.params,
