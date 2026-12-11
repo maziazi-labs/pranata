@@ -266,6 +266,45 @@ function addressOf(answer: Record<string, unknown>): Partial<RepositoryRef> {
 }
 
 /**
+ * Whether the **person** the app is acting for may read one pull request.
+ *
+ * The read is `asUser()` on purpose: the platform answers with the person's
+ * own permissions, so a pull request that person may not see comes back 403
+ * or 404 — the two answers this function refuses. A read that the platform
+ * refuses is the only proof of permission there is, and it is proof of
+ * exactly the thing that matters: whether this person may see this pull
+ * request.
+ *
+ * It is deliberately **not** the app's own read. `asApp()` passes every time,
+ * because the app holds `read:pullrequest:bitbucket` for the whole site — a
+ * guard built on it would answer "yes" to everybody and guard nothing.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns `true` when the person may read it, or the reason it is not known
+ */
+export async function canReadPullRequest(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<true>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const first = await firstAnswering(spellings, (root) =>
+    readJson(
+      () => api.asUser().requestBitbucket(route`${root}/pullrequests/${target}`),
+      isRecord,
+    ),
+  );
+  if (!first.answer.ok) return first.answer;
+
+  return { ok: true, value: true, status: first.answer.status };
+}
+
+/**
  * Reads one pull request.
  *
  * @param repository the repository the pull request is in
