@@ -7,8 +7,12 @@ on:
   # has to report on every pull request. It used to skip a change that
   # touched only markdown, which meant a documentation pull request never
   # produced the check it was required to produce and could never merge.
-  # The suite takes under a minute; a check that is sometimes absent is
+  # The suite takes about a minute; a check that is sometimes absent is
   # worth less than a minute.
+  #
+  # No filter is written: the platform's default activity types (opened,
+  # synchronize, reopened) are the three that matter, and every branch is
+  # included.
   pull_request:
   push:
     branches:
