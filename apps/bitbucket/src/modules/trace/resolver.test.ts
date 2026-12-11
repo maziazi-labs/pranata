@@ -17,8 +17,12 @@ import { defineForgetSurface } from './resolver';
  */
 const calls = vi.hoisted(() => ({
   reads: [] as { repoUuid: string; prId: number }[],
+  rights: [] as string[],
   trail: [] as unknown[],
+  audit: [] as unknown[],
   canRead: true,
+  administrator: false,
+  rightsFail: false,
   trailFails: false,
 }));
 
@@ -32,6 +36,22 @@ vi.mock('../../api/bitbucket', () => ({
     return calls.canRead
       ? { ok: true }
       : { ok: false, failure: { code: 'forbidden', message: 'no' } };
+  },
+  // The administrator right of the caller. It is a read of the caller's own
+  // permissions, so the stand-in answers with the person it stands for.
+  readForgetRights: async (repository: { uuid: string }) => {
+    calls.rights.push(repository.uuid);
+    if (calls.rightsFail) {
+      return { ok: false, failure: { code: 'server', status: 500 } };
+    }
+    return { ok: true, value: { administrator: calls.administrator ? 'yes' : 'no' } };
+  },
+}));
+
+vi.mock('../../../../../src/data/kvsStore', () => ({
+  forgetPressScope: (request: unknown) => ({ kind: 'press', request }),
+  writeForgetAudit: async (_scope: unknown, record: unknown) => {
+    calls.audit.push(record);
   },
 }));
 
@@ -57,6 +77,7 @@ defineForgetSurface(resolver);
 type Answer = {
   stage: string;
   scopes: string[];
+  sentence: string;
   proposal: { id: string } | null;
   report: { removedTotal: number; notRemoved: readonly string[] } | null;
 };
@@ -98,8 +119,12 @@ const scopeOf = { kind: 'pull-request' as const };
 
 beforeEach(() => {
   calls.reads = [];
+  calls.rights = [];
   calls.trail = [];
+  calls.audit = [];
   calls.canRead = true;
+  calls.administrator = false;
+  calls.rightsFail = false;
   calls.trailFails = false;
 });
 
@@ -121,6 +146,9 @@ describe('the forget surface a panel invokes', () => {
     expect(answer.stage).toBe('proposed');
     expect(answer.proposal).not.toBeNull();
     expect(calls.reads).toHaveLength(0);
+    // A pull request needs no administrator right, so the proposal does not
+    // read one either.
+    expect(calls.rights).toHaveLength(0);
     expect(calls.trail).toHaveLength(0);
   });
 
@@ -209,11 +237,12 @@ describe('the forget surface a panel invokes', () => {
     expect(answer.stage).toBe('refused');
   });
 
-  it('refuses the installation scope, which no pull request permission can authorise', async () => {
-    // The blocker this test exists for: the only authorization the app can
-    // perform is "may the caller read this pull request", and that says
-    // nothing about every row of the installation. A developer who can read
-    // one pull request could otherwise confirm this and remove everything.
+  it('refuses the installation scope to an ordinary reader, at both clicks', async () => {
+    // The blocker this test exists for: the installation scope removes every
+    // row the app holds, and the read of one pull request says nothing about
+    // that. A developer who can read one pull request must not be able to
+    // confirm this — and the refusal has to name the permission that was
+    // missing, so the person knows what to ask for.
     const idOfTheInstallation = proposalIdOf({ kind: 'installation' }, 'acct-1');
 
     const proposed = await ask('proposeForget', {
@@ -221,6 +250,7 @@ describe('the forget surface a panel invokes', () => {
       scope: { kind: 'installation' },
     });
     expect(proposed.stage).toBe('refused');
+    expect(proposed.sentence).toContain('administrator rights on the workspace');
 
     const confirmed = await ask('confirmForget', {
       forgetAction: FORGET_ACTION_CONFIRM,
@@ -229,11 +259,19 @@ describe('the forget surface a panel invokes', () => {
     });
 
     expect(confirmed.stage).toBe('refused');
+    expect(confirmed.sentence).toContain('administrator rights on the workspace');
     expect(calls.trail).toHaveLength(0);
     expect(calls.reads).toHaveLength(0);
   });
 
-  it('refuses the repository scope for the same reason', async () => {
+  it('refuses the repository scope to an ordinary reader, at both clicks', async () => {
+    const proposed = await ask('proposeForget', {
+      forgetAction: FORGET_ACTION_PROPOSE,
+      scope: { kind: 'repository' },
+    });
+    expect(proposed.stage).toBe('refused');
+    expect(proposed.sentence).toContain('administrator rights on the workspace');
+
     const confirmed = await ask('confirmForget', {
       forgetAction: FORGET_ACTION_CONFIRM,
       scope: { kind: 'repository' },
@@ -244,22 +282,65 @@ describe('the forget surface a panel invokes', () => {
     });
 
     expect(confirmed.stage).toBe('refused');
+    expect(confirmed.sentence).toContain('administrator rights on the workspace');
     expect(calls.trail).toHaveLength(0);
   });
 
-  it('offers only the scope it can authorise', async () => {
-    // The page is told the same thing the resolver enforces, so a person is
-    // never shown a button the server would refuse. The list is asserted
-    // exactly: a view that offered `repository` or `installation` would give
-    // a button that dead-ends, and the server refusing it afterwards is not
-    // the same thing as not offering it.
+  it('lets an administrator forget the installation, and writes the audit first', async () => {
+    calls.administrator = true;
+
     const proposed = await ask('proposeForget', {
       forgetAction: FORGET_ACTION_PROPOSE,
-      scope: scopeOf,
+      scope: { kind: 'installation' },
+    });
+    expect(proposed.stage).toBe('proposed');
+
+    const confirmed = await ask('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: { kind: 'installation' },
+      proposalId: proposalIdOf({ kind: 'installation' }, 'acct-1'),
     });
 
-    expect(proposed.stage).toBe('proposed');
-    expect(proposed.scopes).toEqual(['pull-request']);
+    expect(confirmed.stage).toBe('forgotten');
+    expect(calls.trail).toHaveLength(1);
+    // The line of the audit is written before the rows are removed, so a
+    // forgetting that happened is a forgetting that was written down.
+    expect(calls.audit).toHaveLength(1);
+    expect(calls.audit[0]).toMatchObject({ scope: 'installation', requestedBy: 'acct-1' });
+  });
+
+  it('refuses when the permission read fails, and removes nothing', async () => {
+    // A read that could not be made says nothing about the caller. It does
+    // not fall back to allowing, and it does not claim the caller was
+    // refused: the sentence says the app could not tell.
+    calls.administrator = true;
+    calls.rightsFail = true;
+
+    const confirmed = await ask('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: { kind: 'installation' },
+      proposalId: proposalIdOf({ kind: 'installation' }, 'acct-1'),
+    });
+
+    expect(confirmed.stage).toBe('refused');
+    expect(confirmed.sentence).toContain('could not confirm');
+    expect(calls.trail).toHaveLength(0);
+    expect(calls.audit).toHaveLength(0);
+  });
+
+  it('offers the wider scopes to an administrator, and only the pull request to a reader', async () => {
+    // The page is told the same thing the resolver enforces, so a person is
+    // never shown a button the server would refuse. The list is asserted
+    // exactly: a view that offered `repository` or `installation` to a reader
+    // would give a button that dead-ends, and the server refusing it
+    // afterwards is not the same thing as not offering it.
+    const reader = await ask('getForgetSurface', {});
+    expect(reader.stage).toBe('available');
+    expect(reader.scopes).toEqual(['pull-request']);
+
+    calls.administrator = true;
+    const administrator = await ask('getForgetSurface', {});
+    expect(administrator.scopes).toEqual(['pull-request', 'repository', 'installation']);
   });
 
   it('does not delete when the invocation names no account', async () => {

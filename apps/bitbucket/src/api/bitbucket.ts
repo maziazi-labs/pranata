@@ -30,6 +30,7 @@ import api, { route } from '@forge/api';
 import type { APIResponse, Route } from '@forge/api';
 
 import { toChangedFileStatus } from '../../../../src/core/guards';
+import type { ForgetAuthority } from '../../../../src/core/forgetSurface';
 import { unwrapUuid } from '../../../../src/core/uuid';
 import type { ChangedFileStatus } from '../../../../src/core/types';
 import {
@@ -336,6 +337,60 @@ export async function canReadPullRequest(
   }
 
   return { ok: false, failure: refusal ?? firstFailure ?? { code: 'unreadable', status: null } };
+}
+
+/**
+ * What the app could learn about the person who is asking.
+ *
+ * The read is `asUser()` on purpose, for the same reason `canReadPullRequest`
+ * is: the question is about **this person**, and the app's own read would
+ * answer "yes" to everybody.
+ *
+ * The endpoint is one the platform reserves for the administrators of a
+ * workspace: the platform answers it to an administrator and refuses it to
+ * everybody else. The refusal is therefore the answer — a caller that is not
+ * an administrator gets `403`, and a caller that is one gets `200`. A read that
+ * did not answer at all says nothing about the caller, and is reported as
+ * such: the caller is not turned into an administrator by a store that fell
+ * over.
+ *
+ * The repository is resolved first, because the endpoint is addressed by the
+ * path of the workspace, and that path is the app's own read: it says where
+ * the repository is, not who may do what with it.
+ *
+ * @param repository the repository the panel is on
+ * @returns what the app could learn about the caller, or the reason it could
+ *   learn nothing
+ */
+export async function readForgetRights(
+  repository: RepositoryRef,
+): Promise<ApiResult<ForgetAuthority>> {
+  const resolved = await resolveRepository(repository);
+  if (!resolved.ok) return resolved;
+
+  const workspace = resolved.value.workspace;
+  if (workspace === undefined) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+  const segment = safeSegment(workspace);
+  if (segment === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const answer = await readText(() =>
+    api.asUser().requestBitbucket(route`/2.0/workspaces/${segment}/permissions/repositories`),
+  );
+
+  if (answer.ok) {
+    return { ok: true, value: { administrator: 'yes' }, status: answer.status };
+  }
+  if (answer.failure.code === 'forbidden' && answer.failure.status !== null) {
+    // The platform knows the path and refuses it: the caller is not an
+    // administrator of the workspace.
+    return { ok: true, value: { administrator: 'no' }, status: answer.failure.status };
+  }
+  // The read did not answer, so nothing is known about the caller.
+  return { ok: false, failure: answer.failure };
 }
 
 /**

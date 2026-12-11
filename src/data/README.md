@@ -320,6 +320,18 @@ nothing of that table was removed either, and that is reported the same
 way. The answer of a scope is `{ removed, failed }`, and `removed` is
 always a number per table — never a count that was invented.
 
+**The audit of a forgetting is not among the rows it removes.** The rows a
+forgetting removes *are* the trail, so the record of the request cannot live
+among them: the installation scope removes every row of every table. The
+record is written to the key-value store instead, under the prefix
+`forget:audit:`, and it is written **before** the rows are removed — a
+forgetting that happened is a forgetting that was written down, and a store
+that refuses the line stops the removal rather than losing the record of it.
+The line holds the kind of scope, the repository when the scope was one
+repository, the account that asked and the moment; it is kept for a year,
+and it is written by the person who confirmed, through a scope of its own
+(`forgetPressScope`), so a render path cannot write one.
+
 **The bug history is not part of the trail of a pull request, nor of the
 trail of a repository.** The rows of that table are keyed by the path of a
 file, and their count is a total over every pull request that ever touched

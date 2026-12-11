@@ -356,6 +356,26 @@ tab, and the console steps to resubmit, are written down in
 [`MARKETPLACE.md`](MARKETPLACE.md) — the section *"The Privacy & Security tab,
 and the steps to resubmit"*.
 
+### The forgetting of the trail (`apps/bitbucket/src/modules/trace/`)
+
+The panel of a pull request offers to forget the trail the app holds about
+it. Three scopes are on offer, and **who** is offered which is decided by the
+platform, not by the app:
+
+| Scope | What it removes | Who may use it |
+|---|---|---|
+| the pull request | the trail of the pull request the panel is on | anybody who may read that pull request |
+| the repository | the trail of every pull request of the repository | an administrator of the workspace |
+| the installation | every row the app holds on the site | an administrator of the workspace |
+
+The administrator right is a read of the caller's **own** permissions, made
+`asUser()`: the app's own read would answer "yes" to everybody and guard
+nothing. A read that cannot be made refuses the scope rather than allowing
+it, and the refusal names the permission that was missing. A forgetting of a
+repository or of the installation writes a line of the audit — into the
+key-value store, which is not part of what it removes — **before** it removes
+anything, so a forgetting that happened is a forgetting that was written down.
+
 ## License
 
 [Apache License 2.0](LICENSE)

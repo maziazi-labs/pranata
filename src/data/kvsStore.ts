@@ -43,6 +43,7 @@ import {
   LEAD_MODAL_WRITE_ACTIONS,
 } from '../core/decideModal';
 import { isPullRequestStatus } from '../core/guards';
+import { FORGET_ACTION_FIELD, FORGET_WRITE_ACTIONS } from '../core/forgetSurface';
 import { isPanelPressAction, readPanelAction } from '../core/panelContext';
 import { type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
@@ -640,6 +641,105 @@ function leadPressMarkerOf(request: unknown): string | null {
   }
   const value = (payload as Record<string, unknown>)[LEAD_ACTION_FIELD];
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Take a press scope for a button of the **forget surface**.
+ *
+ * The surface is a surface of its own, and its buttons press in its own
+ * words: the request names the action of the surface that was pressed. Only
+ * the action that **writes** gets a scope — a proposal writes nothing, and a
+ * scope for it would be a permission the store hands out for nothing.
+ *
+ * @param request the request the platform delivered
+ * @returns the scope, when the request names a pressed action of the surface
+ */
+export function forgetPressScope(request: unknown): PressScope {
+  const marker = forgetPressMarkerOf(request);
+  if (marker === null || !FORGET_WRITE_ACTIONS.includes(marker)) {
+    throw new KvsStoreError(
+      'This screen can only read — only a person asking may write.',
+      'not-a-pressed-action',
+    );
+  }
+  const scope: PressScope = { kind: 'press' };
+  issuedScopes.add(scope);
+  return scope;
+}
+
+/**
+ * The name of the action of the forget surface that was pressed.
+ *
+ * @param request the request the platform delivered
+ * @returns the name of the action, or `null` when the request names none
+ */
+function forgetPressMarkerOf(request: unknown): string | null {
+  if (typeof request !== 'object' || request === null) {
+    return null;
+  }
+  const payload = (request as { payload?: unknown }).payload;
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>)[FORGET_ACTION_FIELD];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** The prefix every key of the audit of a forgetting shares. */
+export const FORGET_AUDIT_KEY_PREFIX = 'forget:audit:';
+
+/** How long the audit of a forgetting is kept, in days. */
+export const FORGET_AUDIT_TTL_DAYS = 365;
+
+/**
+ * What one forgetting leaves behind in the key store.
+ *
+ * The rows a forgetting removes **are** the trail, so a record of the
+ * forgetting cannot live among them: the installation scope removes every row
+ * the app holds. The key store is a different store, and a line there outlives
+ * the trail.
+ */
+export interface ForgetAuditRecord {
+  /** The kind of scope that was forgotten. */
+  readonly scope: 'repository' | 'installation';
+  /** The repository, when the scope was one repository. */
+  readonly repositoryUuid?: string;
+  /** The account that asked. */
+  readonly requestedBy: string;
+  /** When it was asked, as an instant in text. */
+  readonly askedAt: string;
+}
+
+/**
+ * The key of one line of the audit.
+ *
+ * @param scope the kind of scope that was forgotten
+ * @param askedAt when it was asked
+ * @param token a token that keeps two lines of the same instant apart
+ * @returns the key
+ */
+export function forgetAuditKey(scope: string, askedAt: string, token: string): string {
+  return `${FORGET_AUDIT_KEY_PREFIX}${scope}:${askedAt.replace(/[:.]/g, '-')}:${token}`;
+}
+
+/**
+ * Write one line of the audit of a forgetting.
+ *
+ * The line is written **before** the rows are removed, so a forgetting that
+ * happened is a forgetting that was written down: a store that refuses the
+ * line stops the removal rather than losing the record of it.
+ *
+ * @param scope the scope of the person who confirmed
+ * @param record what was forgotten, by whom and when
+ * @returns nothing
+ */
+export async function writeForgetAudit(
+  scope: PressScope,
+  record: ForgetAuditRecord,
+): Promise<void> {
+  requireWriteScope(scope);
+  const key = forgetAuditKey(record.scope, record.askedAt, newToken());
+  await setWithTtl(key, record, FORGET_AUDIT_TTL_DAYS);
 }
 
 /**
