@@ -11,6 +11,10 @@ import {
   cutOffMarkerKey,
   DEFAULT_LLM_COOLDOWN_MS,
   eventScope,
+  FORGET_AUDIT_KEY_PREFIX,
+  FORGET_AUDIT_TTL_DAYS,
+  forgetAuditKey,
+  forgetPressScope,
   guideCacheKey,
   KvsStoreError,
   MAX_ASSIGNEE_BYTES,
@@ -48,6 +52,7 @@ import {
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
+  writeForgetAudit,
   writeGuideCache,
   writeOpenPrIndexState,
   writeStaleReminder,
@@ -56,6 +61,7 @@ import {
   type EventScope,
   type PrState,
 } from './kvsStore';
+import { FORGET_ACTION_CONFIRM, FORGET_ACTION_PROPOSE } from '../core/forgetSurface';
 
 /**
  * A stand-in for `@forge/kvs`.
@@ -2394,6 +2400,72 @@ describe('kvsStore — moving a pull request behind main', () => {
   it('refuses a scope that was not handed out', async () => {
     await expect(markOutdatedWithMain({ kind: 'event' } as never, REPO, 7)).rejects.toThrow(
       KvsStoreError,
+    );
+  });
+});
+
+describe('the audit of a forgetting', () => {
+  /** The press of the confirmation of the forget surface: the one that removes. */
+  const CONFIRM = { payload: { forgetAction: FORGET_ACTION_CONFIRM } };
+
+  /** One line of the audit, as the resolver writes it for a repository. */
+  const LINE = {
+    scope: 'repository' as const,
+    repositoryUuid: BARE_REPO,
+    requestedBy: 'acct-1',
+    askedAt: '2026-12-12T00:00:00.000Z',
+  };
+
+  it('hands out a press scope for the confirmation alone, and for no other request', () => {
+    // A proposal writes nothing and a render asks for nothing, so neither is
+    // given the permission to write: the line of the audit is written by the
+    // person who confirmed, and by no other path.
+    expect(forgetPressScope(CONFIRM).kind).toBe('press');
+    expect(() => forgetPressScope(null)).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({})).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({ payload: 'the payload' })).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({ payload: [] })).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({ payload: {} })).toThrow(KvsStoreError);
+    expect(() =>
+      forgetPressScope({ payload: { forgetAction: FORGET_ACTION_PROPOSE } }),
+    ).toThrow(KvsStoreError);
+    expect(() =>
+      forgetPressScope({ payload: { forgetAction: 'somethingElse' } }),
+    ).toThrow(KvsStoreError);
+  });
+
+  it('refuses to write the line for a scope that was not handed out', async () => {
+    // The gate the audit stands on: a render path holds no scope, and one it
+    // makes up on its own — even one that says `press` — is refused by the
+    // store, and nothing is written.
+    await expect(writeForgetAudit({ kind: 'press' } as never, LINE)).rejects.toThrow(
+      KvsStoreError,
+    );
+    await expect(writeForgetAudit(undefined as never, LINE)).rejects.toThrow(KvsStoreError);
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('writes the line under its own prefix, kept for a year', async () => {
+    // The rows a forgetting removes are the trail, so the line lives in the
+    // key store instead, and it outlives the trail by as long as it is kept.
+    await writeForgetAudit(forgetPressScope(CONFIRM), LINE);
+
+    expect(fake.counters.writes).toBe(1);
+    const keys = [...fake.store.keys()];
+    expect(keys).toHaveLength(1);
+    const key = keys[0] ?? '';
+    expect(key.startsWith(`${FORGET_AUDIT_KEY_PREFIX}repository:`)).toBe(true);
+    // The colon and the dot of the moment are written as dashes, so the
+    // moment is one piece of the key and not three.
+    expect(key).toContain('2026-12-12T00-00-00-000Z');
+    expect(fake.store.get(key)).toEqual(LINE);
+    expect(fake.setOptions.get(key)?.ttl).toEqual({
+      value: FORGET_AUDIT_TTL_DAYS,
+      unit: 'DAYS',
+    });
+    expect(FORGET_AUDIT_TTL_DAYS).toBe(365);
+    expect(forgetAuditKey('installation', LINE.askedAt, 'token-1')).toBe(
+      'forget:audit:installation:2026-12-12T00-00-00-000Z:token-1',
     );
   });
 });
