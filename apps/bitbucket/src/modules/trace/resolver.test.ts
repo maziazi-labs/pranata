@@ -5,6 +5,7 @@ import { proposalIdOf } from '../../../../../src/core/forgetProposal';
 import {
   FORGET_ACTION_CONFIRM,
   FORGET_ACTION_PROPOSE,
+  REASON_FORGET_FAILED,
 } from '../../../../../src/core/forgetSurface';
 import { defineForgetSurface } from './resolver';
 
@@ -20,9 +21,12 @@ const calls = vi.hoisted(() => ({
   rights: [] as string[],
   trail: [] as unknown[],
   audit: [] as unknown[],
+  /** The order the confirmation reached the audit and the removal in. */
+  order: [] as string[],
   canRead: true,
   administrator: false,
   rightsFail: false,
+  auditFails: false,
   trailFails: false,
 }));
 
@@ -51,12 +55,17 @@ vi.mock('../../api/bitbucket', () => ({
 vi.mock('../../../../../src/data/kvsStore', () => ({
   forgetPressScope: (request: unknown) => ({ kind: 'press', request }),
   writeForgetAudit: async (_scope: unknown, record: unknown) => {
+    calls.order.push('audit');
+    if (calls.auditFails) {
+      throw new Error('the store refused the line of the audit');
+    }
     calls.audit.push(record);
   },
 }));
 
 vi.mock('./forget', () => ({
   forgetTrail: async (request: unknown) => {
+    calls.order.push('trail');
     calls.trail.push(request);
     if (calls.trailFails) {
       throw new Error('the store refused');
@@ -125,7 +134,9 @@ beforeEach(() => {
   calls.canRead = true;
   calls.administrator = false;
   calls.rightsFail = false;
+  calls.auditFails = false;
   calls.trailFails = false;
+  calls.order = [];
 });
 
 describe('the forget surface a panel invokes', () => {
@@ -304,9 +315,31 @@ describe('the forget surface a panel invokes', () => {
     expect(confirmed.stage).toBe('forgotten');
     expect(calls.trail).toHaveLength(1);
     // The line of the audit is written before the rows are removed, so a
-    // forgetting that happened is a forgetting that was written down.
+    // forgetting that happened is a forgetting that was written down. The
+    // order is asserted, not the count: one of each is also what a
+    // confirmation that removed first and wrote down after it would leave.
     expect(calls.audit).toHaveLength(1);
     expect(calls.audit[0]).toMatchObject({ scope: 'installation', requestedBy: 'acct-1' });
+    expect(calls.order).toEqual(['audit', 'trail']);
+  });
+
+  it('removes nothing when the line of the audit cannot be written', async () => {
+    // A store that refuses the line stops the removal rather than losing the
+    // record of it: a forgetting that happened has to be a forgetting that
+    // was written down.
+    calls.administrator = true;
+    calls.auditFails = true;
+
+    const confirmed = await ask('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: { kind: 'installation' },
+      proposalId: proposalIdOf({ kind: 'installation' }, 'acct-1'),
+    });
+
+    expect(confirmed.stage).toBe('refused');
+    expect(confirmed.sentence).toBe(REASON_FORGET_FAILED);
+    expect(calls.order).toEqual(['audit']);
+    expect(calls.audit).toHaveLength(0);
   });
 
   it('refuses when the permission read fails, and removes nothing', async () => {
