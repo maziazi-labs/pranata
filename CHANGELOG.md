@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.2](https://github.com/maziazi-labs/pranata/compare/v1.12.1...v1.12.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **trace:** the workload fallback runs as the user, and only as the user ([#169](https://github.com/maziazi-labs/pranata/issues/169)) ([6494385](https://github.com/maziazi-labs/pranata/commit/6494385abcb3078b5ba4e6e6f32d09bd7b66f486))
+
 ## [1.12.1](https://github.com/maziazi-labs/pranata/compare/v1.12.0...v1.12.1) (2026-12-11)
 
 
