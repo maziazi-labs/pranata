@@ -430,6 +430,11 @@ export async function runOverlapRadar(
       if (outcome.posted.wrote !== 'unchanged') {
         notified += 1;
       }
+      // The comment was written and something about it was not: the run says
+      // so, because every one of those costs a second comment later.
+      if (outcome.posted.note !== null) {
+        gaps.push(outcome.posted.note);
+      }
     } else {
       gaps.push(`the comment on pull request #${outcome.collision.prId} could not be posted (${outcome.posted.reason})`);
     }
@@ -560,6 +565,17 @@ async function moveState(
 }
 
 /**
+ * What writing the comment of one collision came to.
+ *
+ * `note` is the part the caller has to say out loud: the comment was written
+ * and something about remembering it was not. It is never silent, because
+ * every one of those cases costs a duplicate comment on the next run.
+ */
+type CommentWrite =
+  | { ok: true; wrote: 'posted' | 'updated' | 'unchanged'; note: string | null }
+  | { ok: false; reason: string };
+
+/**
  * Tells the author of a pull request that `main` moved under it — once.
  *
  * A pull request holds **one** comment from this module. The run reads the
@@ -569,19 +585,18 @@ async function moveState(
  *   that changed nothing does not touch the pull request;
  * - the text changed, or there is a comment to update — the same comment is
  *   updated in place, so the pull request never accumulates a second one;
- * - nothing is remembered, or the record cannot be read — a comment is
- *   posted, and the run says which of the two happened.
- *
- * A store that cannot be reached is **not** a reason to post blindly: the run
- * cannot tell whether it would be the second comment, so it posts and says
- * that it could not tell — silence would be worse than a duplicate.
+ * - nothing is remembered — a comment is posted, and nothing is said.
+ * - the record cannot be read, or a store cannot be reached — a comment is
+ *   posted, and the run **says** which of the two it was: a run that cannot
+ *   tell whether it is about to post a second comment is not a run that may
+ *   stay quiet about it.
  *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param merged the pull request that landed
  * @param collision the collision the comment is about
  * @param advice the sentence the model gave, when it gave one
- * @returns whether the comment was written, and why it was not
+ * @returns what was written, the part that has to be said out loud, and the reason nothing was
  */
 async function writeComment(
   repoUuid: string,
@@ -589,7 +604,7 @@ async function writeComment(
   merged: MergedPullRequest,
   collision: { prId: number; files: string[] },
   advice: string | null,
-): Promise<{ ok: true; wrote: 'posted' | 'updated' | 'unchanged' } | { ok: false; reason: string }> {
+): Promise<CommentWrite> {
   try {
     const body = overlapCommentBody(merged, collision, advice);
     const remembered = await readOverlapComment(repoUuid, prId);
@@ -597,25 +612,60 @@ async function writeComment(
     if (remembered.kind === 'found' && remembered.record.body === body) {
       // The same words as the comment already on the pull request: nothing is
       // written, and the run says so rather than counting a notification.
-      return { ok: true, wrote: 'unchanged' };
+      return { ok: true, wrote: 'unchanged', note: null };
     }
 
+    // The record that could not be read is the reason a second comment may
+    // appear, and it is said — with the record's own reason, not a generic
+    // one, so the log names what actually failed.
+    const unread = remembered.kind === 'unreadable' || remembered.kind === 'unavailable';
     const existingId = remembered.kind === 'found' ? remembered.record.commentId : null;
     const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existingId);
     if (!written.ok) {
       return { ok: false, reason: written.failure.code };
     }
 
-    // The id is remembered so the next run can update rather than post. A
-    // store that refuses the write costs one duplicate comment next run, and
-    // that is said in the run's gaps rather than swallowed.
+    const wrote = existingId === null ? 'posted' : 'updated';
+    // A write that the platform took and whose id could not be read is a
+    // comment that exists and that the next run cannot update: it says so,
+    // because the alternative is a duplicate nobody is warned about.
+    if (written.value === null) {
+      return {
+        ok: true,
+        wrote,
+        note: `the comment on pull request #${prId} was ${wrote} and its id could not be read, so the next run may post a second one`,
+      };
+    }
+
+    if (unread) {
+      const reason = remembered.kind === 'unreadable' ? remembered.reason : remembered.reason;
+      // The comment is written either way; what is said is why it was posted
+      // rather than updated.
+      const posted = `the comment on pull request #${prId} was posted rather than updated (${reason})`;
+      try {
+        await writeOverlapComment(repoUuid, prId, { commentId: written.value, body });
+      } catch {
+        return {
+          ok: true,
+          wrote,
+          note: `${posted}, and the record of it could not be written, so the next run may post a second one`,
+        };
+      }
+      return { ok: true, wrote, note: posted };
+    }
+
+    // The id is remembered so the next run can update rather than post.
     try {
       await writeOverlapComment(repoUuid, prId, { commentId: written.value, body });
     } catch {
-      return { ok: true, wrote: existingId === null ? 'posted' : 'updated' };
+      return {
+        ok: true,
+        wrote,
+        note: `the comment on pull request #${prId} was ${wrote} and the record of it could not be written, so the next run may post a second one`,
+      };
     }
 
-    return { ok: true, wrote: existingId === null ? 'posted' : 'updated' };
+    return { ok: true, wrote, note: null };
   } catch (error) {
     return { ok: false, reason: messageOf(error) };
   }

@@ -21,6 +21,8 @@ import type { MergedPullRequest } from './overlap';
 const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
   const counters = { reads: 0, writes: 0 };
+  /** When set, the store refuses every write — the record cannot be saved. */
+  const faults = { writeFails: false };
   const apiCalls: {
     method: string;
     url: string;
@@ -36,6 +38,7 @@ const fake = vi.hoisted(() => {
     },
     async set<T>(key: string, value: T): Promise<void> {
       counters.writes += 1;
+      if (faults.writeFails) throw new Error('the store refused the write');
       store.set(key, value);
     },
     async delete(key: string): Promise<void> {
@@ -68,6 +71,7 @@ const fake = vi.hoisted(() => {
   return {
     store,
     counters,
+    faults,
     apiCalls,
     apiQueue,
     chatCalls,
@@ -493,12 +497,18 @@ describe('the overlap rebase radar', () => {
 
     await runOverlapRadar(merged, scope(), NOW);
     fake.apiCalls.length = 0;
+    // The counters are counted from here: the first run wrote, the second
+    // must not, and a cumulative number cannot tell those apart.
+    fake.counters.reads = 0;
+    fake.counters.writes = 0;
     const second = await runOverlapRadar(merged, scope(), NOW);
 
-    // Nothing was written at all, and the run says the author was not told
-    // again — because they were not.
+    // Nothing was written at all — not on the pull request, and not in the
+    // store: a re-written record is a write that the next run would pay for.
     expect(fake.apiCalls.filter((call) => call.init?.method !== undefined)).toHaveLength(0);
+    expect(fake.counters.writes).toBe(0);
     expect(second.notified).toBe(0);
+    expect(second.reason).toBeNull();
   });
 
   it('updates that same comment in place when the words change', async () => {
@@ -545,5 +555,51 @@ describe('the overlap rebase radar', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]?.init?.method).toBe('POST');
     expect(result.notified).toBe(1);
+    // The run names what it could not do: "says it could not update" in this
+    // test's own title has to be a sentence somebody can read.
+    expect(result.reason).toContain('was posted rather than updated');
+    expect(result.reason).toContain('not the shape this module writes');
+  });
+
+  it('writes the comment and says what it costs when the record cannot be saved', async () => {
+    // The comment is the thing the author needs, so a store that refuses the
+    // record does not stop it. What it costs is a duplicate on the next run,
+    // and the run says that rather than swallowing it.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.faults.writeFails = true;
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('POST');
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('the record of it could not be written');
+    expect(result.reason).toContain('may post a second one');
+  });
+
+  it('posts, and says the next run may repeat it, when the id cannot be read', async () => {
+    // A comment that was taken without an id is a comment the next run cannot
+    // update. Reporting it as "could not be posted" would be a lie about a
+    // comment that is on the pull request.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: '{"content":{"raw":"no id here"}}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('its id could not be read');
+    expect(result.reason).not.toContain('could not be posted');
+    // Nothing was remembered, because there is no id to remember.
+    expect(fake.store.get(`pr:${REPO}:9:overlapComment`)).toBeUndefined();
   });
 });

@@ -861,7 +861,15 @@ export async function readOverlapComment(
   const record = stored as Record<string, unknown>;
   const commentId = record['commentId'];
   const body = record['body'];
-  if (typeof commentId !== 'number' || !Number.isInteger(commentId) || typeof body !== 'string') {
+  // The id becomes a path segment when the comment is updated, so it is
+  // checked here as strictly as it is when it is read off the platform: a
+  // zero, a negative number or a fraction is not an id.
+  if (
+    typeof commentId !== 'number' ||
+    !Number.isInteger(commentId) ||
+    commentId <= 0 ||
+    typeof body !== 'string'
+  ) {
     return { kind: 'unreadable', reason: 'the stored comment is not the shape this module writes' };
   }
   return { kind: 'found', record: { commentId, body } };

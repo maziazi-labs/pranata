@@ -377,14 +377,14 @@ export async function postPullRequestComment(
  * @param prId the pull request's number
  * @param body the text of the comment
  * @param existingId the id of the comment to update, or `null` to post one
- * @returns the id of the comment that now holds the text, and the reason it does not
+ * @returns the id of the comment that now holds the text — `null` when the write was taken and the id could not be read — and the reason the write did not happen
  */
 export async function upsertPullRequestComment(
   repository: RepositoryRef,
   prId: number,
   body: string,
   existingId: number | null,
-): Promise<ApiResult<number>> {
+): Promise<ApiResult<number | null>> {
   const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
   if (spellings.length === 0 || target === null) {
@@ -415,12 +415,16 @@ export async function upsertPullRequestComment(
 
   if (!first.answer.ok) return first.answer;
   // A comment that was written and whose id cannot be read is a comment the
-  // next run cannot update: the caller is told, because the alternative is a
-  // second comment nobody expects.
-  const id = readNumber(readRecord(first.answer.value)?.['id']);
-  if (id === null) {
-    return { ok: false, failure: { code: 'unreadable', status: first.answer.status } };
-  }
+  // next run cannot update — but it **was** written, so the answer is `ok`
+  // with no id rather than a failure. The caller is the one that can say
+  // what it costs, and a failure here would report a comment that exists as
+  // one that does not.
+  //
+  // The id becomes a path segment on the next run, so only a positive whole
+  // number is one: a fraction or a zero would build a path the platform does
+  // not have, and the update would be a 404 at best.
+  const read = readNumber(readRecord(first.answer.value)?.['id']);
+  const id = read !== null && Number.isSafeInteger(read) && read > 0 ? read : null;
   return { ok: true, value: id, status: first.answer.status };
 }
 
