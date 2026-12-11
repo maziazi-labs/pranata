@@ -323,6 +323,35 @@ describe('the forget surface a panel invokes', () => {
     expect(calls.order).toEqual(['audit', 'trail']);
   });
 
+  it('lets an administrator forget the repository, and the audit names it', async () => {
+    // The other wide scope, on its own: an administrator is not refused here
+    // either, and the line of the audit says which repository was forgotten.
+    calls.administrator = true;
+
+    const proposed = await ask('proposeForget', {
+      forgetAction: FORGET_ACTION_PROPOSE,
+      scope: { kind: 'repository' },
+    });
+    expect(proposed.stage).toBe('proposed');
+
+    const confirmed = await ask('confirmForget', {
+      forgetAction: FORGET_ACTION_CONFIRM,
+      scope: { kind: 'repository' },
+      proposalId: proposalIdOf({ kind: 'repository', repoUuid: 'repo-a-uuid' }, 'acct-1'),
+    });
+
+    expect(confirmed.stage).toBe('forgotten');
+    expect(calls.trail).toEqual([
+      { scope: { kind: 'repository', repoUuid: 'repo-a-uuid' }, requestedBy: 'acct-1' },
+    ]);
+    expect(calls.audit[0]).toMatchObject({
+      scope: 'repository',
+      repositoryUuid: 'repo-a-uuid',
+      requestedBy: 'acct-1',
+    });
+    expect(calls.order).toEqual(['audit', 'trail']);
+  });
+
   it('removes nothing when the line of the audit cannot be written', async () => {
     // A store that refuses the line stops the removal rather than losing the
     // record of it: a forgetting that happened has to be a forgetting that
