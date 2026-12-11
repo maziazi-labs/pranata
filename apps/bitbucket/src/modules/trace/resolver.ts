@@ -42,7 +42,6 @@ import {
   FORGET_ACTION_CONFIRM,
   FORGET_ACTION_PROPOSE,
   forgottenForgetView,
-  proposalIdOf,
   proposedForgetView,
   readForgetAction,
   readForgetScope,
@@ -62,6 +61,7 @@ import {
   isForgetScopeAuthorised,
   REASON_FORGET_SCOPE_UNAVAILABLE,
 } from '../../../../../src/core/forgetSurface';
+import { proposalIdOf } from '../../../../../src/core/forgetProposal';
 import { readPanelContextTarget } from '../../../../../src/core/panelContext';
 import { canReadPullRequest } from '../../api/bitbucket';
 import { forgetTrail } from './forget';
@@ -118,7 +118,7 @@ export function defineForgetSurface(resolver: Resolver): void {
     if (requestedBy === null) {
       return refusedForgetView(REASON_FORGET_NO_ACCOUNT);
     }
-    return proposedForgetView(scope, requestedBy);
+    return proposedForgetView(scope, proposalIdOf(scope, requestedBy));
   });
 
   /**

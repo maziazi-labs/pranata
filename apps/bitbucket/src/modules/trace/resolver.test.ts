@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Resolver from '@forge/resolver';
 
+import { proposalIdOf } from '../../../../../src/core/forgetProposal';
 import {
   FORGET_ACTION_CONFIRM,
   FORGET_ACTION_PROPOSE,
-  proposalIdOf,
 } from '../../../../../src/core/forgetSurface';
 import { defineForgetSurface } from './resolver';
 

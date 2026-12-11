@@ -28,9 +28,6 @@
  * the words of its own surface in `decideModal.ts`.
  */
 
-import { createHash } from 'node:crypto';
-
-import { canonicalJson } from './diffHash';
 import { readPanelContextTarget } from './panelContext';
 
 /**
@@ -238,24 +235,6 @@ export function readProposalId(payload: unknown): string | null {
   const root = isRecord(payload) ? payload : {};
   const value = root.proposalId;
   return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-/**
- * The id of a proposal.
- *
- * The id is the digest of the scope and the account: the second click
- * recomputes it, and a scope or an account that changed between the two
- * clicks does not match it any more. Nothing is kept on the server between
- * the clicks.
- *
- * @param scope what would be forgotten
- * @param requestedBy the account that asked
- * @returns the id of the proposal
- */
-export function proposalIdOf(scope: ForgetScope, requestedBy: string): string {
-  return createHash('sha256')
-    .update(canonicalJson({ scope, requestedBy }))
-    .digest('hex');
 }
 
 /**
@@ -479,12 +458,13 @@ export function refusedForgetView(sentence: string): ForgetSurfaceView {
  * sentence that says what would be removed. Nothing is written.
  *
  * @param scope what would be forgotten
- * @param requestedBy the account that asked
+ * @param proposalId the id of the proposal, hashed by the caller so that this
+ *   module stays free of `node:crypto` and can be bundled for the panel
  * @returns the view
  */
 export function proposedForgetView(
   scope: ForgetScope,
-  requestedBy: string,
+  proposalId: string,
 ): ForgetSurfaceView {
   return {
     stage: 'proposed',
@@ -492,7 +472,7 @@ export function proposedForgetView(
     sentence: REASON_FORGET_PROPOSED,
     proposal: {
       scope,
-      proposalId: proposalIdOf(scope, requestedBy),
+      proposalId,
       wouldRemove: forgetScopeSentence(scope),
     },
     report: null,
