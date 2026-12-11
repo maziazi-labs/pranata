@@ -19,7 +19,18 @@ import { invoke } from '@forge/bridge';
 import type { PanelAnswer } from '../../../../src/core/checkPanel';
 import type { PanelPayload } from '../../../../src/core/panelContext';
 import { PANEL_ACTION_FIELD, PANEL_ACTION_RUN_CHECK } from '../../../../src/core/panelContext';
+import {
+  FORGET_ACTION_CONFIRM,
+  FORGET_ACTION_FIELD,
+  FORGET_ACTION_PROPOSE,
+} from '../../../../src/core/forgetSurface';
+import type {
+  ForgetProposalView,
+  ForgetScopeKind,
+  ForgetSurfaceView,
+} from '../../../../src/core/forgetSurface';
 import { answerOf } from './answer';
+import { forgetAnswerOf } from './forgetAnswer';
 
 /**
  * Asks the server what the check concluded about this pull request.
@@ -49,4 +60,58 @@ export async function askRun(payload: PanelPayload | null): Promise<PanelAnswer 
     [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK,
   });
   return answerOf(response);
+}
+
+/**
+ * Asks the server what the forget surface may offer.
+ *
+ * @param payload what the page read from its own context, when it read it
+ * @returns the view of the surface, or `null` when it is not one the page can show
+ */
+export async function askForgetSurface(
+  payload: PanelPayload | null,
+): Promise<ForgetSurfaceView | null> {
+  const response = await invoke<ForgetSurfaceView>('getForgetSurface', payload ?? {});
+  return forgetAnswerOf(response);
+}
+
+/**
+ * Asks the server to propose a forgetting, because a person pressed the
+ * first of the two buttons. Nothing is removed by this call.
+ *
+ * @param payload what the page read from its own context, when it read it
+ * @param kind what would be forgotten
+ * @returns the view of the surface, or `null` when it is not one the page can show
+ */
+export async function askProposeForget(
+  payload: PanelPayload | null,
+  kind: ForgetScopeKind,
+): Promise<ForgetSurfaceView | null> {
+  const response = await invoke<ForgetSurfaceView>('proposeForget', {
+    ...(payload ?? {}),
+    scope: { kind },
+    [FORGET_ACTION_FIELD]: FORGET_ACTION_PROPOSE,
+  });
+  return forgetAnswerOf(response);
+}
+
+/**
+ * Asks the server to carry out the proposal, because a person pressed the
+ * second of the two buttons. This is the only call that removes rows.
+ *
+ * @param payload what the page read from its own context, when it read it
+ * @param proposal the proposal the person read
+ * @returns the view of the surface, or `null` when it is not one the page can show
+ */
+export async function askConfirmForget(
+  payload: PanelPayload | null,
+  proposal: ForgetProposalView,
+): Promise<ForgetSurfaceView | null> {
+  const response = await invoke<ForgetSurfaceView>('confirmForget', {
+    ...(payload ?? {}),
+    scope: { kind: proposal.scope.kind },
+    proposalId: proposal.proposalId,
+    [FORGET_ACTION_FIELD]: FORGET_ACTION_CONFIRM,
+  });
+  return forgetAnswerOf(response);
 }

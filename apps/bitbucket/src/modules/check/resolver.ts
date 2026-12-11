@@ -1,7 +1,8 @@
 /**
  * The resolver of the Check panel.
  *
- * Two definitions, and the difference between them is the whole design:
+ * Two definitions of the Check module, and the difference between them is
+ * the whole design:
  *
  * - `getCheckStatus` **reads.** It reads the state the check wrote and it
  *   writes nothing: no key, no claim, no model. Rendering the panel or the
@@ -9,6 +10,11 @@
  * - `runCheckNow` **writes**, because a person pressed a button. It runs
  *   the check again, it ignores the cooldown of the burst of pushes, and it
  *   writes the state when the check decided something.
+ *
+ * The handler the panel invokes is the union of these two definitions and
+ * the three of the forget surface (`../trace/resolver.ts`): a panel is bound
+ * to one resolver function, and the forget surface of the panel is served by
+ * the same function as the check it sits beside.
  *
  * The two paths are told apart by the request, and the write path is the
  * careful one:
@@ -60,6 +66,7 @@ import {
   readPanelAnswer,
   runCheckNow,
 } from './panel';
+import { defineForgetSurface } from '../trace/resolver';
 
 const resolver = new Resolver();
 
@@ -126,7 +133,20 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
   return runCheckNow(target, scope);
 });
 
+/**
+ * The definitions the panel may invoke.
+ *
+ * The panel is bound to one resolver function, so the forget surface of the
+ * Trace module registers its definitions on this same resolver before the
+ * handler is taken. A second function would be a definition nothing could
+ * reach, and a spread of the other module's handler would be an object, not
+ * a function — `getDefinitions()` answers a function, and spreading a
+ * function gives none of its definitions.
+ */
+defineForgetSurface(resolver);
+
 export const handler = resolver.getDefinitions();
+
 
 /**
  * What the panel shows when a press did not happen.

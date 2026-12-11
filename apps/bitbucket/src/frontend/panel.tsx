@@ -5,11 +5,12 @@
  * rule of its own, and it decides nothing. What a developer reads here is
  * what the check wrote, in the words the naming document fixes.
  *
- * The two buttons are the two things a person can do here:
+ * The page holds the actions a person can take here, and nothing else: run
+ * the check, copy the things to fix, propose a forgetting, and confirm it.
  *
  * - **Run check** asks the server to run the check again. It is the only
- *   thing on this page that writes, and it is a different definition on the
- *   server — a page that renders asks for nothing.
+ *   press here that writes a check result, and it is a different definition
+ *   on the server — a page that renders asks for nothing.
  * - **Copy fix instructions** takes the things to fix to the clipboard, so
  *   that they can be pasted into the work. The text is on the screen either
  *   way, so a clipboard that is out of reach costs the person nothing.
@@ -38,18 +39,28 @@ import ForgeReconciler, {
 import type { PanelView } from '../../../../src/core/checkPanel';
 import type { PanelPayload } from '../../../../src/core/panelContext';
 import {
+  FORGET_BUTTON_CONFIRM,
+  forgetCanConfirm,
+  forgetOffers,
+  forgetProposeLabel,
+  REASON_FORGET_FAILED,
+  removedRowSentence,
+} from '../../../../src/core/forgetSurface';
+import type { ForgetScopeKind, ForgetSurfaceView } from '../../../../src/core/forgetSurface';
+import {
   PANEL_BUTTON_COPY_FIX,
   PANEL_BUTTON_RUN_CHECK,
   REASON_PANEL_RUN_FAILED,
   REASON_PANEL_RUNNING,
 } from '../modules/check/reasons';
-import { askRun, askStatus } from './ask';
+import { askConfirmForget, askForgetSurface, askProposeForget, askRun, askStatus } from './ask';
 import { clipboardOf, copyText, instructionsText } from './clipboard';
 import {
   answerToShow,
   appearanceOf,
   degradationsToShow,
   firstRunOf,
+  forgetAfterAnswer,
   loadAnswer,
   noticeOf,
   slotsAfter,
@@ -70,6 +81,13 @@ const App = () => {
   const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
+  // The forget surface is its own flow: the view the server answered with,
+  // the sentence of a press that could not be answered, and whether a press
+  // is in flight. A proposal is only a proposal until the second click, and
+  // the view is what says which stage the flow is in.
+  const [forget, setForget] = React.useState<ForgetSurfaceView | null>(null);
+  const [forgetFailure, setForgetFailure] = React.useState<string | null>(null);
+  const [forgetting, setForgetting] = React.useState(false);
   // The two sentences the page has are kept apart: the sentence that says
   // the run could not be answered and the sentence that says the clipboard
   // took the instructions. One slot for both would let a copy erase the
@@ -99,6 +117,15 @@ const App = () => {
       if (!alive.current) return;
       setSlots((current) => slotsAfter(current, { kind: 'read', answer: loaded.answer }));
       setFailed(loaded.failed);
+      // The forget surface is asked as well: it is the second thing the
+      // panel offers, and it is asked even when the check could not answer.
+      const loadedForget = await loadAnswer(() => askForgetSurface(target));
+      if (!alive.current) return;
+      if (loadedForget.answer === null) {
+        setForgetFailure(REASON_FORGET_FAILED);
+      } else {
+        setForget((current) => forgetAfterAnswer(current, loadedForget.answer));
+      }
     };
     void load();
     return () => {
@@ -143,12 +170,52 @@ const App = () => {
     setNotice(sentence);
   };
 
+  /**
+   * Asks what would be removed, because a person pressed the first of the
+   * two buttons. Nothing is removed by this press.
+   */
+  const proposeForget = async (kind: ForgetScopeKind): Promise<void> => {
+    setForgetting(true);
+    setForgetFailure(null);
+    const loaded = await loadAnswer(() => askProposeForget(payload, kind));
+    if (!alive.current) return;
+    if (loaded.answer === null) {
+      setForgetFailure(REASON_FORGET_FAILED);
+    } else {
+      setForget((current) => forgetAfterAnswer(current, loaded.answer));
+    }
+    setForgetting(false);
+  };
+
+  /**
+   * Asks for the proposal to be carried out, because a person pressed the
+   * second of the two buttons. This is the only press that removes rows.
+   */
+  const confirmForget = async (view: ForgetSurfaceView): Promise<void> => {
+    const proposal = view.proposal;
+    setForgetting(true);
+    setForgetFailure(null);
+    if (proposal === null) {
+      // The second click has nothing to confirm: the first one did not happen.
+      setForgetting(false);
+      return;
+    }
+    const loaded = await loadAnswer(() => askConfirmForget(payload, proposal));
+    if (!alive.current) return;
+    if (loaded.answer === null) {
+      setForgetFailure(REASON_FORGET_FAILED);
+    } else {
+      setForget((current) => forgetAfterAnswer(current, loaded.answer));
+    }
+    setForgetting(false);
+  };
+
   const answer = answerToShow(slots);
   const view = answer?.view ?? null;
   const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);
   const firstRun = firstRunOf(answer);
-  const isIdle = !running;
+  const isIdle = !running && !forgetting;
 
   return (
     <Stack space="space.200">
@@ -203,6 +270,53 @@ const App = () => {
           </Button>
         )}
       </Inline>
+
+      {forget !== null && (
+        <Stack space="space.100">
+          <Text>{forget.sentence}</Text>
+          {forgetOffers(forget) && (
+            <Inline space="space.100" shouldWrap>
+              {forget.scopes.map((kind) => (
+                <Button
+                  key={kind}
+                  isDisabled={!isIdle}
+                  onClick={() => void proposeForget(kind)}
+                >
+                  {forgetProposeLabel(kind)}
+                </Button>
+              ))}
+            </Inline>
+          )}
+          {forgetCanConfirm(forget) && forget.proposal !== null && (
+            <Stack space="space.100">
+              <Text>{forget.proposal.wouldRemove}</Text>
+              <Inline>
+                <Button isDisabled={!isIdle} onClick={() => void confirmForget(forget)}>
+                  {FORGET_BUTTON_CONFIRM}
+                </Button>
+              </Inline>
+            </Stack>
+          )}
+          {forget.report !== null && (
+            <Stack space="space.100">
+              <Text>{`${forget.report.removedTotal} ${forget.report.removedTotal === 1 ? 'row' : 'rows'} removed, in ${forget.report.removed.length} tables.`}</Text>
+              {forget.report.removed.map((row) => (
+                <Text key={row.table}>{removedRowSentence(row)}</Text>
+              ))}
+              {forget.report.failed.map((failure) => (
+                <Text key={failure}>{failure}</Text>
+              ))}
+              {forget.report.notRemoved.map((sentence) => (
+                <Text key={sentence}>{sentence}</Text>
+              ))}
+            </Stack>
+          )}
+        </Stack>
+      )}
+
+      {forgetFailure !== null && (
+        <SectionMessage appearance="information">{forgetFailure}</SectionMessage>
+      )}
 
       {running && (
         <Inline space="space.100">
