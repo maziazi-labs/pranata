@@ -5,10 +5,11 @@
  * trigger has no user to run as: the checks run on the pull request event, and
  * the event is the app's own work.
  *
- * The one exception is `canReadPullRequest()`, which runs `asUser()` on
- * purpose. It asks whether **this person** may see the pull request, and an
- * app read cannot answer that: the app holds the site's own permission and
- * would say yes to everybody.
+ * The two exceptions are `canReadPullRequest()` and `readForgetRights()`,
+ * which run `asUser()` on purpose. Each asks about **this person** — whether
+ * they may see the pull request, whether they administer its workspace — and
+ * an app read cannot answer either: the app holds the site's own permission
+ * and would say yes to everybody.
  *
  * The repository is addressed by its **path**. The pull request event carries
  * the repository's UUID and slug, and the workspace's UUID, so the path
