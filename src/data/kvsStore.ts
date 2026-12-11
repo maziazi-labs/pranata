@@ -862,11 +862,12 @@ export async function readOverlapComment(
   const commentId = record['commentId'];
   const body = record['body'];
   // The id becomes a path segment when the comment is updated, so it is
-  // checked here as strictly as it is when it is read off the platform: a
-  // zero, a negative number or a fraction is not an id.
+  // checked here exactly as strictly as it is when it is read off the
+  // platform: a zero, a negative number, a fraction or a number past the safe
+  // range is not an id.
   if (
     typeof commentId !== 'number' ||
-    !Number.isInteger(commentId) ||
+    !Number.isSafeInteger(commentId) ||
     commentId <= 0 ||
     typeof body !== 'string'
   ) {

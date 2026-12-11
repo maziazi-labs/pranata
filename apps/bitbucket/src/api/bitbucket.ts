@@ -420,9 +420,11 @@ export async function upsertPullRequestComment(
   // what it costs, and a failure here would report a comment that exists as
   // one that does not.
   //
-  // The id becomes a path segment on the next run, so only a positive whole
-  // number is one: a fraction or a zero would build a path the platform does
-  // not have, and the update would be a 404 at best.
+  // The id becomes a path segment on the next run, so only a positive safe
+  // integer is one: a fraction, a zero or a number past the safe range would
+  // build a path the platform does not have, and the update would be a 404 at
+  // best. The null test is not decoration: `Number.isSafeInteger` answers for
+  // `unknown` and so does not narrow, and the comparison below needs a number.
   const read = readNumber(readRecord(first.answer.value)?.['id']);
   const id = read !== null && Number.isSafeInteger(read) && read > 0 ? read : null;
   return { ok: true, value: id, status: first.answer.status };

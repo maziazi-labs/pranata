@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { eventScope } from '../../../../../src/data/kvsStore';
 import type { PrState, WriteScope } from '../../../../../src/data/kvsStore';
+import { upsertPullRequestComment } from '../../api/bitbucket';
 import { runOverlapRadar } from './overlapRadar';
 import type { MergedPullRequest } from './overlap';
 
@@ -22,7 +23,14 @@ const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
   const counters = { reads: 0, writes: 0 };
   /** When set, the store refuses every write — the record cannot be saved. */
-  const faults = { writeFails: false };
+  const faults = { writeFails: false, readFails: false, readFailsOn: null as string | null };
+  /**
+   * The key whose read fails, or `null` for every key.
+   *
+   * A read fault on every key is a run that never starts: the radar reads the
+   * pull request before it reads the comment. The outage this test is about
+   * is the one the comment read hits alone.
+   */
   const apiCalls: {
     method: string;
     url: string;
@@ -34,6 +42,9 @@ const fake = vi.hoisted(() => {
   const kvs = {
     async get<T>(key: string): Promise<T | undefined> {
       counters.reads += 1;
+      if (faults.readFails && (faults.readFailsOn === null || key === faults.readFailsOn)) {
+        throw new Error('the store could not be reached');
+      }
       return store.get(key) as T | undefined;
     },
     async set<T>(key: string, value: T): Promise<void> {
@@ -315,6 +326,11 @@ beforeEach(() => {
   fake.answer = null;
   fake.chatError = null;
   fake.listFails = false;
+  // The faults are per-test: a fault left on from an earlier test makes the
+  // next one pass for the wrong reason.
+  fake.faults.writeFails = false;
+  fake.faults.readFails = false;
+  fake.faults.readFailsOn = null;
 });
 
 describe('the overlap rebase radar', () => {
@@ -601,5 +617,90 @@ describe('the overlap rebase radar', () => {
     expect(result.reason).not.toContain('could not be posted');
     // Nothing was remembered, because there is no id to remember.
     expect(fake.store.get(`pr:${REPO}:9:overlapComment`)).toBeUndefined();
+  });
+
+  it('says an update was repeated, not that a second comment may appear, when its id is unread', async () => {
+    // The record already holds the id this run updated, so the next run can
+    // only update it again. "May post a second one" would name a cost the
+    // code cannot incur, and the comment is refreshed either way.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.store.set(`pr:${REPO}:9:overlapComment`, { commentId: 41, body: 'older words' });
+    fake.apiQueue.push({ status: 200, body: '{"content":{"raw":"updated, but no id"}}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('PUT');
+    expect(result.notified).toBe(1);
+    // The id it updated is the id it keeps, so the record is refreshed rather
+    // than abandoned.
+    const kept = fake.store.get(`pr:${REPO}:9:overlapComment`) as { commentId: number; body: string };
+    expect(kept.commentId).toBe(41);
+    expect(kept.body).toContain('Rebase before you continue.');
+    expect(result.reason).toBeNull();
+  });
+
+  it('posts rather than updates when the record itself could not be read', async () => {
+    // A store hit by an outage is not a pulled request without a comment: the
+    // run cannot tell what it posted last time, so it posts and says why.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.faults.readFails = true;
+    fake.faults.readFailsOn = `pr:${REPO}:9:overlapComment`;
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('POST');
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('was posted rather than updated');
+    expect(result.reason).toContain('the store could not be reached');
+  });
+
+  it('reads a stored id that is not a comment id as unreadable, and posts', async () => {
+    // The stored id becomes a path segment, so a zero, a negative number, a
+    // fraction or a number past the safe range is not an id: a record holding
+    // one is a record that cannot be trusted, and the run posts afresh.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.store.set(`pr:${REPO}:9:overlapComment`, { commentId: 0, body: 'older words' });
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('POST');
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('was posted rather than updated');
+    expect(result.reason).toContain('not the shape this module writes');
+  });
+
+  it('treats a platform id that is not a comment id as no id at all', async () => {
+    // A whole number past the safe range is not an id either: the path it
+    // builds is one the platform does not have, and the update would be a 404
+    // at best. The comment **was** written, so the answer is `ok` with no id —
+    // never a failure, which would report a comment that exists as one that
+    // does not.
+    for (const id of [9007199254740992, 1.5, 0, -3]) {
+      fake.apiQueue.push({ status: 201, body: `{"id":${id},"content":{"raw":"x"}}` });
+      const answer = await upsertPullRequestComment({ uuid: REPO }, 9, 'body', null);
+
+      expect(answer.ok).toBe(true);
+      expect(answer.ok && answer.value).toBeNull();
+    }
   });
 });

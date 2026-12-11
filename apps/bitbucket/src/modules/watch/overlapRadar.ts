@@ -626,46 +626,47 @@ async function writeComment(
     }
 
     const wrote = existingId === null ? 'posted' : 'updated';
-    // A write that the platform took and whose id could not be read is a
-    // comment that exists and that the next run cannot update: it says so,
-    // because the alternative is a duplicate nobody is warned about.
-    if (written.value === null) {
+    // The id to remember is the one the platform answered with. When it
+    // answered with none, an **update** still has the id it just updated: the
+    // comment is there, it is the one this module owns, and saying a second
+    // one may appear would name a cost the code cannot incur.
+    const keepId = written.value ?? existingId;
+    if (keepId === null) {
+      // A comment that was posted and whose id could not be read is a comment
+      // the next run cannot update: it says so, because that is a second one.
       return {
         ok: true,
         wrote,
-        note: `the comment on pull request #${prId} was ${wrote} and its id could not be read, so the next run may post a second one`,
+        note: `the comment on pull request #${prId} was posted and its id could not be read, so the next run may post a second one`,
       };
     }
 
-    if (unread) {
-      const reason = remembered.kind === 'unreadable' ? remembered.reason : remembered.reason;
-      // The comment is written either way; what is said is why it was posted
-      // rather than updated.
-      const posted = `the comment on pull request #${prId} was posted rather than updated (${reason})`;
-      try {
-        await writeOverlapComment(repoUuid, prId, { commentId: written.value, body });
-      } catch {
-        return {
-          ok: true,
-          wrote,
-          note: `${posted}, and the record of it could not be written, so the next run may post a second one`,
-        };
-      }
-      return { ok: true, wrote, note: posted };
-    }
-
-    // The id is remembered so the next run can update rather than post.
+    // Why this run posted instead of updating, when it was forced into that:
+    // a record that could not be read is the reason a second comment may now
+    // exist, and the record's own reason is what the run names.
+    const why = unread ? ` rather than updated (${remembered.reason})` : '';
     try {
-      await writeOverlapComment(repoUuid, prId, { commentId: written.value, body });
+      await writeOverlapComment(repoUuid, prId, { commentId: keepId, body });
     } catch {
+      // A record that could not be written costs the next run the ability to
+      // recognise this comment: for a post that is a second comment, for an
+      // update a repeated one.
+      const cost =
+        wrote === 'posted'
+          ? 'so the next run may post a second one'
+          : 'so the next run will repeat this update';
       return {
         ok: true,
         wrote,
-        note: `the comment on pull request #${prId} was ${wrote} and the record of it could not be written, so the next run may post a second one`,
+        note: `the comment on pull request #${prId} was ${wrote}${why}, and the record of it could not be written, ${cost}`,
       };
     }
 
-    return { ok: true, wrote, note: null };
+    return {
+      ok: true,
+      wrote,
+      note: unread ? `the comment on pull request #${prId} was posted${why}` : null,
+    };
   } catch (error) {
     return { ok: false, reason: messageOf(error) };
   }
