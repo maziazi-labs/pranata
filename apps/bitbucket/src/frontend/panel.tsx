@@ -49,6 +49,7 @@ import {
   answerToShow,
   appearanceOf,
   degradationsToShow,
+  firstRunOf,
   loadAnswer,
   noticeOf,
   slotsAfter,
@@ -146,6 +147,7 @@ const App = () => {
   const view = answer?.view ?? null;
   const stage = stageOf({ answer, failed });
   const stageNotice = noticeOf(stage);
+  const firstRun = firstRunOf(answer);
   const isIdle = !running;
 
   return (
@@ -162,6 +164,13 @@ const App = () => {
             <Lozenge appearance={appearanceOf(view.outcome)}>{view.badge}</Lozenge>
             <Text>{view.headline}</Text>
           </Stack>
+
+          {firstRun !== null && (
+            // The state a person meets first: the badge says nothing has been
+            // checked, and this says what will change that. It is beside the
+            // badge, never instead of it.
+            <SectionMessage appearance="information">{firstRun}</SectionMessage>
+          )}
 
           {view.failures.length > 0 && (
             <Stack space="space.100">
