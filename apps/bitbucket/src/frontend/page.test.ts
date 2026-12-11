@@ -340,6 +340,34 @@ describe('the sentence a page shows the first time', () => {
     degradations: [],
   };
 
+  /** A pull request the Lead sent back. */
+  const SENT_BACK: PanelAnswer = {
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Sent back',
+      status: 'RETURNED_FOR_FIX',
+    },
+    degradations: [],
+  };
+
+  /** A pull request `main` has moved past. */
+  const BEHIND_MAIN: PanelAnswer = {
+    view: {
+      ...ANSWER.view,
+      outcome: 'skipped',
+      badge: 'Behind main',
+      status: 'OUTDATED_WITH_MAIN',
+    },
+    degradations: [],
+  };
+
+  /** A pull request that already landed. */
+  const MERGED: PanelAnswer = {
+    view: { ...ANSWER.view, outcome: 'skipped', badge: 'Merged', status: 'MERGED' },
+    degradations: [],
+  };
+
   it('is shown beside a badge that says nothing has been checked', () => {
     // The person meeting the app for the first time needs to know that the
     // check starts on its own and where the key goes. The badge on its own
@@ -352,10 +380,26 @@ describe('the sentence a page shows the first time', () => {
     // against the app.
     expect(firstRunOf(ANSWER)).toBeNull();
     const holding: PanelAnswer = {
-      view: { ...ANSWER.view, outcome: 'fail', badge: 'Holding', failures: ['No test file.'] },
+      view: {
+        ...ANSWER.view,
+        outcome: 'fail',
+        badge: 'Holding',
+        status: 'NEEDS_FIX',
+        failures: ['No test file.'],
+      },
       degradations: [],
     };
     expect(firstRunOf(holding)).toBeNull();
+  });
+
+  it('is not shown on a verdict whose outcome is skipped and whose status is set', () => {
+    // Sent back, behind `main`, and already merged all carry `outcome:
+    // 'skipped'` with a status of their own. A gate keyed on the outcome
+    // instead of the status would pass every other test here and still put
+    // first-run advice under a real verdict.
+    expect(firstRunOf(SENT_BACK)).toBeNull();
+    expect(firstRunOf(BEHIND_MAIN)).toBeNull();
+    expect(firstRunOf(MERGED)).toBeNull();
   });
 
   it('is not shown when the state could not be read, which is a failure and not a first run', () => {
