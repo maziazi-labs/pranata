@@ -5,8 +5,8 @@
  * and it answers as the **person who is looking**: `requestTeamworkGraph`
  * exists on `asUser()` only, and a trigger has no person to answer as. This
  * client therefore may not be reached from a trigger — the guard in
- * `src/data/twgClient.test.ts` reads the sources of the modules and fails
- * when one of them imports it.
+ * `apps/site/src/data/twgClient.test.ts` reads the manifest, walks the
+ * imports of every trigger handler, and fails when it is reachable from one.
  *
  * The rules of this module:
  *
