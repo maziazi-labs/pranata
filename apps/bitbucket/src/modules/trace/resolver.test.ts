@@ -54,7 +54,7 @@ vi.mock('./forget', () => ({
 
 const resolver = new Resolver();
 defineForgetSurface(resolver);
-type Answer = { stage: string; proposal: { id: string } | null };
+type Answer = { stage: string; scopes: string[]; proposal: { id: string } | null };
 
 const handler = resolver.getDefinitions() as (
   request: { call: { functionKey: string; payload: unknown }; context: unknown },
@@ -240,13 +240,17 @@ describe('the forget surface a panel invokes', () => {
 
   it('offers only the scope it can authorise', async () => {
     // The page is told the same thing the resolver enforces, so a person is
-    // never shown a button the server would refuse.
+    // never shown a button the server would refuse. The list is asserted
+    // exactly: a view that offered `repository` or `installation` would give
+    // a button that dead-ends, and the server refusing it afterwards is not
+    // the same thing as not offering it.
     const proposed = await ask('proposeForget', {
       forgetAction: FORGET_ACTION_PROPOSE,
       scope: scopeOf,
     });
 
     expect(proposed.stage).toBe('proposed');
+    expect(proposed.scopes).toEqual(['pull-request']);
   });
 
   it('does not delete when the invocation names no account', async () => {

@@ -488,7 +488,7 @@ export function proposedForgetView(
 ): ForgetSurfaceView {
   return {
     stage: 'proposed',
-    scopes: [...FORGET_SCOPE_KINDS],
+    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
     sentence: REASON_FORGET_PROPOSED,
     proposal: {
       scope,
@@ -563,7 +563,7 @@ export function forgottenForgetView(report: {
   const removed = removedRowsOf(report.removed);
   return {
     stage: 'forgotten',
-    scopes: [...FORGET_SCOPE_KINDS],
+    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
     sentence: REASON_FORGET_DONE,
     proposal: null,
     report: {
