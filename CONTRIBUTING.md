@@ -26,7 +26,9 @@
   request that caused it.
 - The release pull request is opened by `release-please`, whose push stops its
   workflows at the approval gate GitHub puts in front of a bot. **Approve the
-  run before merging the release**, or the version tag ships unverified.
+  run before merging the release.** The required checks are what make this
+  visible: until the run is approved the pull request has no check runs, and a
+  pull request whose required checks have not run is blocked, not mergeable.
 
 ## Releases
 
