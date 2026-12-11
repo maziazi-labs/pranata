@@ -30,6 +30,7 @@ import {
   prFilesKey,
   prLastLlmRunAtKey,
   prOverlapClaimKey,
+  prOverlapClaimTakeoverKey,
   prStateKey,
   prStaleReminderKey,
   prTakeoverKey,
@@ -2448,6 +2449,57 @@ describe('kvsStore — the claim on the overlap comment', () => {
     // The second run reads the claim the first one took, and that claim is
     // warm: the comment is being written.
     expect(second.kind).toBe('held');
+  });
+
+  it('arbitrates the takeover of a cold claim under a key of its own', async () => {
+    // Two runs that read the same cold claim must not both take it over. The
+    // arbitration is a write of its own, made with the policy that refuses a
+    // key that is there.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    const arbitration = fake.setOptions.get(
+      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    );
+    expect(arbitration?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('gives the key of the arbitration a life of the length of the hold', async () => {
+    // A run that arbitrated the takeover and fell over before it wrote the
+    // claim holds nothing. The key that says "a run is taking this over" must
+    // go away with the hold, or the pull request is locked out for ever.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    const arbitration = fake.setOptions.get(
+      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    );
+    expect(arbitration?.ttl).toEqual({
+      value: Math.ceil(OVERLAP_CLAIM_HOLD_MS / 1000),
+      unit: 'SECONDS',
+    });
+  });
+
+  it('measures the age of a claim against the clock it is given', async () => {
+    // The claim is held against a clock, not against the moment of the claim
+    // itself: on the clock of the machine the claim is warm, and an hour
+    // later on that same clock it has gone cold.
+    const taken = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    expect(taken.kind).toBe('taken');
+
+    const warm = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    expect(warm.kind).toBe('held');
+
+    const cold = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW + 60 * 60 * 1000);
+    expect(cold.kind).toBe('taken');
   });
 
   it('gives the claim back, so the next run can take it', async () => {

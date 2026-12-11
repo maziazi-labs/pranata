@@ -420,7 +420,6 @@ export async function runOverlapRadar(
           merged,
           collision,
           adviceOf(summary, collision.prId),
-          now,
         ),
       ]);
       return { collision, moved, posted };
@@ -631,7 +630,6 @@ type CommentWrite =
  * @param merged the pull request that landed
  * @param collision the collision the comment is about
  * @param advice the sentence the model gave, when it gave one
- * @param now the moment the run is made at
  * @returns what was written, the part that has to be said out loud, and the reason nothing was
  */
 async function writeComment(
@@ -641,7 +639,6 @@ async function writeComment(
   merged: MergedPullRequest,
   collision: { prId: number; files: string[] },
   advice: string | null,
-  now: number,
 ): Promise<CommentWrite> {
   try {
     const body = overlapCommentBody(merged, collision, advice);
@@ -658,12 +655,20 @@ async function writeComment(
     // the platform delivers a merge event twice, say. The claim is what makes
     // the comment of a pull request a single comment — the run that takes it
     // writes, and the run that does not leaves the comment to it and says so.
-    const claim = await takeOverlapClaim(scope, repoUuid, prId, now);
+    //
+    // The claim is taken against the **wall clock**, not against the moment
+    // of the merge event: a run that fell over must not keep the pull request
+    // from ever being told again, and an event that is redelivered hours
+    // later finds the claim of the dead run as cold as it is.
+    const claim = await takeOverlapClaim(scope, repoUuid, prId);
     if (claim.kind === 'held') {
       return {
         ok: true,
         wrote: 'held',
-        note: `the comment on pull request #${prId} was left to the run that holds the claim on it`,
+        note:
+          claim.by === 'takeover'
+            ? `the comment on pull request #${prId} was left to the run that is taking the claim over`
+            : `the comment on pull request #${prId} was left to the run that holds the claim on it`,
       };
     }
     try {
@@ -672,7 +677,7 @@ async function writeComment(
       if (claim.kind === 'taken') {
         // The claim is given back, so the next run of this pull request can
         // take it. A claim that cannot be given back goes cold on its own.
-        await releaseQuietly(scope, repoUuid, prId, claim.id, now);
+        await releaseQuietly(scope, repoUuid, prId, claim.id);
       }
     }
   } catch (error) {
@@ -732,6 +737,12 @@ async function writeCommentUnderClaim(
   }
 
   const wrote = existingId === null ? 'posted' : 'updated';
+  // A claim that could not be taken is said as well: the comment may go out
+  // twice, and the run that wrote it is the one that has to say so.
+  const unclaimed =
+    claim.kind === 'unavailable'
+      ? ', and the claim on it could not be taken, so another run may write to the pull request as well'
+      : '';
   // The id to remember is the one the platform answered with. When it
   // answered with none, an **update** still has the id it just updated: the
   // comment is there, it is the one this module owns, and saying a second
@@ -743,7 +754,7 @@ async function writeCommentUnderClaim(
     return {
       ok: true,
       wrote,
-      note: `the comment on pull request #${prId} was posted and its id could not be read, so the next run may post a second one`,
+      note: `the comment on pull request #${prId} was ${wrote} and its id could not be read, so the next run may post a second one${unclaimed}`,
     };
   }
 
@@ -751,12 +762,6 @@ async function writeCommentUnderClaim(
   // a record that could not be read is the reason a second comment may now
   // exist, and the record's own reason is what the run names.
   const why = unread ? ` rather than updated (${current.reason})` : '';
-  // A claim that could not be taken is said as well: the comment may go out
-  // twice, and the run that wrote it is the one that has to say so.
-  const unclaimed =
-    claim.kind === 'unavailable'
-      ? ', and the claim on it could not be taken, so another run may write to the pull request as well'
-      : '';
   try {
     await writeOverlapComment(repoUuid, prId, { commentId: keepId, body });
   } catch {
@@ -779,7 +784,7 @@ async function writeCommentUnderClaim(
     wrote,
     note:
       unread || claim.kind === 'unavailable'
-        ? `the comment on pull request #${prId} was posted${why}${unclaimed}`
+        ? `the comment on pull request #${prId} was ${wrote}${why}${unclaimed}`
         : null,
   };
 }
@@ -795,17 +800,15 @@ async function writeCommentUnderClaim(
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param claimId the id of the claim this run holds
- * @param now the moment the run is made at
  */
 async function releaseQuietly(
   scope: WriteScope,
   repoUuid: string,
   prId: number,
   claimId: string,
-  now: number,
 ): Promise<void> {
   try {
-    await releaseOverlapClaim(scope, repoUuid, prId, claimId, now);
+    await releaseOverlapClaim(scope, repoUuid, prId, claimId);
   } catch {
     // The claim stays where it is, and it goes cold on its own.
   }

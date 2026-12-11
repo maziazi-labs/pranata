@@ -20,6 +20,7 @@ sees when the store cannot answer.
 | `pr:{repoUuid}:{prId}:lastLlmRunAt` | `{ id, at, diffHash, contextDigest }` — the last run | Same |
 | `pr:{repoUuid}:{prId}:claim` | `{ id, at, diffHash, contextDigest }` — the claim on the next run | Released when the run ends |
 | `pr:{repoUuid}:{prId}:overlapClaim` | `{ id, at }` — the claim on the overlap comment | Given back when the comment is written; goes cold after 30 seconds |
+| `pr:{repoUuid}:{prId}:overlapClaimTakeover:{coldClaimId}` | `{ id }` — the arbitration of the takeover of one cold claim | 30 seconds |
 | `openpr:{repoUuid}:{prId}` | `{ repoUuid, prId, updatedAt }` — one entry per open pull request | 30 days |
 | `watch:open-pr-manifest` | `{ keys: string[] }` — the list of the keys of the index | 30 days |
 | `watch:open-pr-state` | `{ at, complete, reason }` — what the Watch module knows about the list | 30 days |
@@ -64,7 +65,21 @@ key is there" policy, so two runs that read at the same instant cannot both
 take it, and it is given back when the comment is written. A claim whose run
 fell over goes cold after thirty seconds, and the takeover of a cold claim is
 arbitrated under a key of its own, so two runs that read the same cold claim
-do not both take it over.
+do not both take it over. The key of the arbitration is given a life of the
+length of the hold, so a run that fell over half way through the takeover
+cannot lock the pull request out for ever.
+
+The claim is held against the **clock of the machine the run is made on**,
+never against the moment of the event the run is about. An event that is
+redelivered hours later must find the claim of the run that died with it as
+cold as it is, or the pull request would never be told again.
+
+Taking the claim has four answers, and each of them says something different:
+the claim is **`taken`** (this run holds it), **`held`** by the run that holds
+it, **`held`** by the run that is taking a cold claim over, or
+**`unavailable`** (the store could not be reached, so the run cannot tell
+whether another run is writing, and says that another run may write to the
+pull request as well).
 
 `repoUuid` is stored **unwrapped**: Forge storage rejects the `{...}` form, so
 `unwrapUuid` runs once, at the boundary, and every key builder applies it

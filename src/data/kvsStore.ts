@@ -836,7 +836,8 @@ export function prOverlapClaimKey(repoUuid: string, prId: number | string): stri
  * takeover is arbitrated under a key of its own: the run that writes that key
  * first is the one that takes the claim over. The key is **not** deleted
  * afterwards — deleting it would let a second run that read the same cold
- * claim take it over as well.
+ * claim take it over as well — but it is given a life of the length of the
+ * hold, so the arbitration of a run that fell over goes away with it.
  *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
@@ -980,8 +981,16 @@ export type OverlapClaimRead =
 export type OverlapClaimOutcome =
   /** The claim is this run's, and it may write the comment. */
   | { kind: 'taken'; id: string }
-  /** Another run holds the claim and is writing the comment now. */
-  | { kind: 'held' }
+  /**
+   * Another run has the claim, so this run does not write the comment.
+   *
+   * `by` says which of the two there is: a run that **holds** the claim is
+   * writing the comment right now, and a run that is **taking it over** is
+   * about to. The two are kept apart because the log has to name the run the
+   * comment was left to, and a run that died between arbitrating the
+   * takeover and writing the claim holds nothing at all.
+   */
+  | { kind: 'held'; by: 'holder' | 'takeover' }
   /** The claim could not be taken, because the store could not be reached. */
   | { kind: 'unavailable' };
 
@@ -1045,7 +1054,10 @@ export async function readOverlapClaim(
  * @param scope the scope the write is made under
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
- * @param now the moment the claim is taken at
+ * @param wallClock the moment the claim is taken at — the clock of the
+ *   machine the run is made on, never the moment of the event the run is
+ *   about: a claim is held against the wall clock, and an event that is
+ *   redelivered hours later must find the claim of the run that died with it
  * @param holdMs how long the claim is held before it goes cold
  * @returns what taking the claim came to
  */
@@ -1053,12 +1065,12 @@ export async function takeOverlapClaim(
   scope: WriteScope,
   repoUuid: string,
   prId: number | string,
-  now: number = Date.now(),
+  wallClock: number = Date.now(),
   holdMs: number = OVERLAP_CLAIM_HOLD_MS,
 ): Promise<OverlapClaimOutcome> {
   requireWriteScope(scope);
   const id = normalizePrId(prId);
-  const at = requireMoment(now);
+  const at = requireMoment(wallClock);
   const key = prOverlapClaimKey(repoUuid, id);
   const record: OverlapClaimRecord = { id: newToken(), at: new Date(at).toISOString() };
 
@@ -1078,13 +1090,13 @@ export async function takeOverlapClaim(
         ? Math.max(0, at - new Date(before.record.at).getTime())
         : holdMs;
     if (age < holdMs) {
-      return { kind: 'held' };
+      return { kind: 'held', by: 'holder' };
     }
-    const arbitrated = await arbitrateOverlapTakeover(repoUuid, id, coldId);
+    const arbitrated = await arbitrateOverlapTakeover(repoUuid, id, coldId, holdMs);
     if (!arbitrated) {
       // Another run arbitrated the same cold claim first: it is taking it
       // over, and this run does not write the comment.
-      return { kind: 'held' };
+      return { kind: 'held', by: 'takeover' };
     }
     try {
       await kvs.set(key, record);
@@ -1097,7 +1109,7 @@ export async function takeOverlapClaim(
     }
     // Somebody else holds the claim now, so this run does not write the
     // comment.
-    return { kind: 'held' };
+    return { kind: 'held', by: 'holder' };
   }
 
   // Nothing holds the claim: the write is made with the platform's "fail if
@@ -1114,7 +1126,7 @@ export async function takeOverlapClaim(
       return { kind: 'taken', id: record.id };
     }
     if (current.kind === 'found' || current.kind === 'unreadable') {
-      return { kind: 'held' };
+      return { kind: 'held', by: 'holder' };
     }
     return { kind: 'unavailable' };
   }
@@ -1124,7 +1136,7 @@ export async function takeOverlapClaim(
   }
   // Somebody else holds the claim, or the install ignored the policy: either
   // way this run does not write the comment.
-  return { kind: 'held' };
+  return { kind: 'held', by: 'holder' };
 }
 
 /**
@@ -1139,7 +1151,9 @@ export async function takeOverlapClaim(
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param claimId the id of the claim this run holds
- * @param now the moment the claim is given back at
+ * @param wallClock the moment the claim is given back at — the clock of the
+ *   machine the run is made on, for the same reason the claim is taken
+ *   against it
  * @param holdMs how long the claim is held before it goes cold
  */
 export async function releaseOverlapClaim(
@@ -1147,12 +1161,12 @@ export async function releaseOverlapClaim(
   repoUuid: string,
   prId: number | string,
   claimId: string,
-  now: number = Date.now(),
+  wallClock: number = Date.now(),
   holdMs: number = OVERLAP_CLAIM_HOLD_MS,
 ): Promise<void> {
   requireWriteScope(scope);
   const id = normalizePrId(prId);
-  const at = requireMoment(now);
+  const at = requireMoment(wallClock);
   const stored = await readOverlapClaim(repoUuid, id);
   if (stored.kind !== 'found' || stored.record.id !== claimId) {
     // The claim is not this run's any more: another run has taken it over,
@@ -1179,20 +1193,33 @@ export async function releaseOverlapClaim(
  * is there" policy: the run that writes the key first is the one that takes
  * the claim over, and the other one leaves the comment to it.
  *
+ * The key is given a **life** of the same length as the hold, so the
+ * arbitration cannot lock the pull request out for ever: a run that arbitrated
+ * the takeover and fell over before it wrote the claim holds nothing, and the
+ * key that says "a run is taking this over" goes away with the hold. A later
+ * run then arbitrates the same cold claim and takes it over.
+ *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param coldClaimId the id of the claim that has gone cold
+ * @param holdMs how long the arbitration is held
  * @returns whether this run arbitrated the takeover
  */
 async function arbitrateOverlapTakeover(
   repoUuid: string,
   prId: number,
   coldClaimId: string,
+  holdMs: number = OVERLAP_CLAIM_HOLD_MS,
 ): Promise<boolean> {
   try {
-    await kvs.set(prOverlapClaimTakeoverKey(repoUuid, prId, coldClaimId), newToken(), {
-      keyPolicy: 'FAIL_IF_EXISTS',
-    });
+    await kvs.set(
+      prOverlapClaimTakeoverKey(repoUuid, prId, coldClaimId),
+      newToken(),
+      {
+        keyPolicy: 'FAIL_IF_EXISTS',
+        ttl: { value: Math.max(1, Math.ceil(holdMs / 1000)), unit: 'SECONDS' },
+      },
+    );
     return true;
   } catch {
     return false;
