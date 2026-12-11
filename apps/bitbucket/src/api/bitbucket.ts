@@ -384,9 +384,11 @@ export async function readForgetRights(
   if (answer.ok) {
     return { ok: true, value: { administrator: 'yes' }, status: answer.status };
   }
-  if (answer.failure.code === 'forbidden' && answer.failure.status !== null) {
+  if (answer.failure.code === 'forbidden' && answer.failure.status === 403) {
     // The platform knows the path and refuses it: the caller is not an
-    // administrator of the workspace.
+    // administrator of the workspace. The 403 alone says that — `forbidden`
+    // is the code of a 401 as well, and a call that was not let in says
+    // nothing about the caller.
     return { ok: true, value: { administrator: 'no' }, status: answer.failure.status };
   }
   // The read did not answer, so nothing is known about the caller.
