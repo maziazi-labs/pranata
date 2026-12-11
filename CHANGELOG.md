@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.13.0](https://github.com/maziazi-labs/pranata/compare/v1.12.1...v1.13.0) (2026-12-11)
+
+
+### Features
+
+* **check:** the panel says what a first run will do ([#177](https://github.com/maziazi-labs/pranata/issues/177)) ([568377c](https://github.com/maziazi-labs/pranata/commit/568377ca0203d8aec6344310e6b95bd58916c93c))
+
+
+### Bug Fixes
+
+* **trace:** the workload fallback runs as the user, and only as the user ([#169](https://github.com/maziazi-labs/pranata/issues/169)) ([6494385](https://github.com/maziazi-labs/pranata/commit/6494385abcb3078b5ba4e6e6f32d09bd7b66f486))
+* **watch:** one pull request holds one overlap comment, updated in place ([#178](https://github.com/maziazi-labs/pranata/issues/178)) ([bd0c1bd](https://github.com/maziazi-labs/pranata/commit/bd0c1bd3d80e4cb7d3abe3903de451903ae74454)), closes [#174](https://github.com/maziazi-labs/pranata/issues/174)
+
 ## [1.12.1](https://github.com/maziazi-labs/pranata/compare/v1.12.0...v1.12.1) (2026-12-11)
 
 
