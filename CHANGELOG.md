@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.12.1](https://github.com/maziazi-labs/pranata/compare/v1.12.0...v1.12.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** clear the dependency vulnerabilities the Marketplace security scan sees ([#157](https://github.com/maziazi-labs/pranata/issues/157)) ([7ba8942](https://github.com/maziazi-labs/pranata/commit/7ba89426f41978edf55fa894670de34814b730a5))
+* **site:** declare the Teamwork Graph scope the assigned-work-items field needs ([#158](https://github.com/maziazi-labs/pranata/issues/158)) ([#161](https://github.com/maziazi-labs/pranata/issues/161)) ([39477af](https://github.com/maziazi-labs/pranata/commit/39477af6d73a0dbee1db7a7ded929c26014b8636))
+* **site:** the site app declares two scopes it never uses ([#153](https://github.com/maziazi-labs/pranata/issues/153)) ([#160](https://github.com/maziazi-labs/pranata/issues/160)) ([33a69ca](https://github.com/maziazi-labs/pranata/commit/33a69cae1a77503aed489e6cd5137086644beb33))
+
 ## [1.12.0](https://github.com/maziazi-labs/pranata/compare/v1.11.4...v1.12.0) (2026-12-10)
 
 
