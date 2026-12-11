@@ -1,11 +1,15 @@
 name: CI
 
 on:
+  # Every pull request runs the suite, documentation included.
+  #
+  # This job is a **required** status check on `main`, and a required check
+  # has to report on every pull request. It used to skip a change that
+  # touched only markdown, which meant a documentation pull request never
+  # produced the check it was required to produce and could never merge.
+  # The suite takes under a minute; a check that is sometimes absent is
+  # worth less than a minute.
   pull_request:
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.gitignore'
   push:
     branches:
       - main
