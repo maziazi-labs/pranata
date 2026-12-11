@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.0](https://github.com/maziazi-labs/pranata/compare/v1.14.1...v1.15.0) (2026-12-11)
+
+
+### Features
+
+* **bitbucket:** offer the trail of the pull request to be forgotten ([#191](https://github.com/maziazi-labs/pranata/issues/191)) ([21f9ccd](https://github.com/maziazi-labs/pranata/commit/21f9ccda82a38ceb5086518ce4d066b49b31170e))
+
 ## [1.14.1](https://github.com/maziazi-labs/pranata/compare/v1.14.0...v1.14.1) (2026-12-11)
 
 
