@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.14.1](https://github.com/maziazi-labs/pranata/compare/v1.14.0...v1.14.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** pin prosemirror-model to one version so panels stop crossing copies ([#188](https://github.com/maziazi-labs/pranata/issues/188)) ([fd8b398](https://github.com/maziazi-labs/pranata/commit/fd8b3983d0c4876d89c7f3607201fa3b5b943284)), closes [#163](https://github.com/maziazi-labs/pranata/issues/163)
+* **trace:** a pull request lookup answers with its own repository only ([#189](https://github.com/maziazi-labs/pranata/issues/189)) ([2f054dd](https://github.com/maziazi-labs/pranata/commit/2f054dd50026b746faf6b34e512192dc42ca3ce1)), closes [#181](https://github.com/maziazi-labs/pranata/issues/181)
+
 ## [1.14.0](https://github.com/maziazi-labs/pranata/compare/v1.13.0...v1.14.0) (2026-12-11)
 
 
