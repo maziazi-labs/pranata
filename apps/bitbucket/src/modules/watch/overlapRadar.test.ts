@@ -645,6 +645,36 @@ describe('the overlap rebase radar', () => {
     expect(result.reason).toBeNull();
   });
 
+  it('says the next run will repeat the update when the record cannot be saved', async () => {
+    // The update went through and the id came back unknown, so the id it
+    // updated is the id it keeps — the next run can only update it again.
+    // The record too cannot be saved, so the stored body stays the old text
+    // and the run says the update will happen twice rather than "may post a
+    // second one", which is the cost of a post, not of an update.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.store.set(`pr:${REPO}:9:overlapComment`, { commentId: 41, body: 'older words' });
+    fake.apiQueue.push({ status: 200, body: '{"content":{"raw":"updated, but no id"}}' });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.faults.writeFails = true;
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('PUT');
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('was updated');
+    expect(result.reason).toContain('will repeat this update');
+    expect(result.reason).not.toContain('may post a second one');
+    // The refused write left the old body in the store, which is why the
+    // update repeats.
+    const kept = fake.store.get(`pr:${REPO}:9:overlapComment`) as { body: string };
+    expect(kept.body).toBe('older words');
+  });
+
   it('posts rather than updates when the record itself could not be read', async () => {
     // A store hit by an outage is not a pulled request without a comment: the
     // run cannot tell what it posted last time, so it posts and says why.
@@ -671,22 +701,31 @@ describe('the overlap rebase radar', () => {
     // The stored id becomes a path segment, so a zero, a negative number, a
     // fraction or a number past the safe range is not an id: a record holding
     // one is a record that cannot be trusted, and the run posts afresh.
-    seedOpenPr(9, ['src/gate.ts']);
-    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
-    fake.answer = answerOf(
-      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
-      'Two pull requests changed the same file.',
-    );
-    fake.store.set(`pr:${REPO}:9:overlapComment`, { commentId: 0, body: 'older words' });
+    //
+    // Past the safe range is the one that needs the safe-integer test and not
+    // a range test: `Number.isInteger` accepts it, and the path it builds is
+    // one the platform does not have.
+    for (const commentId of [0, -3, 1.5, 9007199254740992]) {
+      seedOpenPr(9, ['src/gate.ts']);
+      fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+      fake.answer = answerOf(
+        [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+        'Two pull requests changed the same file.',
+      );
+      fake.store.set(`pr:${REPO}:9:overlapComment`, { commentId, body: 'older words' });
+      const before = fake.apiCalls.length;
 
-    const result = await runOverlapRadar(merged, scope(), NOW);
+      const result = await runOverlapRadar(merged, scope(), NOW);
 
-    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.init?.method).toBe('POST');
-    expect(result.notified).toBe(1);
-    expect(result.reason).toContain('was posted rather than updated');
-    expect(result.reason).toContain('not the shape this module writes');
+      const writes = fake.apiCalls
+        .slice(before)
+        .filter((call) => call.init?.method !== undefined);
+      expect(writes, `commentId ${commentId}`).toHaveLength(1);
+      expect(writes[0]?.init?.method, `commentId ${commentId}`).toBe('POST');
+      expect(result.notified).toBe(1);
+      expect(result.reason).toContain('was posted rather than updated');
+      expect(result.reason).toContain('not the shape this module writes');
+    }
   });
 
   it('treats a platform id that is not a comment id as no id at all', async () => {

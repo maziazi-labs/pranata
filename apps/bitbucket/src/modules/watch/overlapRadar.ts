@@ -569,7 +569,9 @@ async function moveState(
  *
  * `note` is the part the caller has to say out loud: the comment was written
  * and something about remembering it was not. It is never silent, because
- * every one of those cases costs a duplicate comment on the next run.
+ * every one of those cases costs the next run the ability to recognise this
+ * comment — a duplicate when it was posted, a repeated update when it was
+ * updated.
  */
 type CommentWrite =
   | { ok: true; wrote: 'posted' | 'updated' | 'unchanged'; note: string | null }
