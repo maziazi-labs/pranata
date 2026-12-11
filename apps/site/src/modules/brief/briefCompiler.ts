@@ -53,10 +53,13 @@ import {
   PANEL_BADGE_COMPILED,
   PANEL_BADGE_EMPTY,
   PANEL_BADGE_UNKNOWN,
+  REASON_COMMENTS_NOT_READABLE,
   REASON_COMMENTS_PARTIAL,
   REASON_COMMENTS_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
+  REASON_LINKS_NOT_READABLE,
   REASON_LINKS_UNREADABLE,
+  REASON_PAGE_NOT_READABLE,
   REASON_PAGE_UNREADABLE,
   REASON_PAGE_UNKNOWN,
   REASON_PANEL_BRIEF_EMPTY,
@@ -172,16 +175,41 @@ export interface BriefInput {
   comments: readonly JiraCommentPayload[];
   /** Whether the comments could be read at all. */
   commentsReadable: boolean;
+  /**
+   * Whether the comments could not be read because this account may not read
+   * them.
+   *
+   * The comments are read as the person who is looking at the panel, so a
+   * refusal is about that account — and the panel says that, rather than
+   * that the comments could not be read at all.
+   */
+  commentsNotReadable?: boolean;
   /** Whether every comment of the ticket was read. */
   commentsComplete: boolean;
   /** Whether the links of the ticket could be read at all. */
   linksReadable: boolean;
+  /**
+   * Whether the links could not be read because this account may not read
+   * them.
+   *
+   * The links are read as the person who is looking at the panel, so a
+   * refusal is about that account — and the page is not known because of it.
+   */
+  linksNotReadable?: boolean;
   /** The Confluence page the ticket links to, when it could be read. */
   page: ConfluencePagePayload | null;
   /** Whether the page of the ticket could be named. */
   pageKnown: boolean;
   /** Whether the page could be read. */
   pageReadable: boolean;
+  /**
+   * Whether the page could not be read because this account may not read it.
+   *
+   * The page is read as the person who is looking at the panel, so a refusal
+   * is about that account — and the panel says that, rather than that the
+   * page could not be read at all.
+   */
+  pageNotReadable?: boolean;
   /** The moment the brief was compiled, as an ISO timestamp. */
   compiledAt: string;
 }
@@ -229,6 +257,7 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
   let page: ConfluencePagePayload | null = null;
   let pageKnown = false;
   let pageReadable = false;
+  let pageNotReadable = false;
   if (links.ok) {
     const answer = findConfluencePageInRemoteLinks(
       links.value.links,
@@ -243,6 +272,9 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
         pageReadable = true;
       } else {
         console.warn(`pranata: the page of ${issueKey} could not be read: ${read.failure.code}`);
+        // The page is read as the person who is looking, so a refusal is a
+        // page this account may not read — and the panel says that.
+        pageNotReadable = isAccountNotReadable(read.failure);
       }
     }
   } else {
@@ -257,11 +289,18 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
     unreadableFields: ticket.value.unreadableFields,
     comments: comments.ok ? comments.value.comments : [],
     commentsReadable: comments.ok,
+    // The comments are read as the person who is looking, so a refusal is
+    // about that account.
+    commentsNotReadable: comments.ok ? false : isAccountNotReadable(comments.failure),
     commentsComplete: comments.ok ? comments.value.complete : false,
     linksReadable: links.ok,
+    // The links are read as the person who is looking, so a refusal is about
+    // that account.
+    linksNotReadable: links.ok ? false : isAccountNotReadable(links.failure),
     page,
     pageKnown,
     pageReadable,
+    pageNotReadable,
     compiledAt: new Date().toISOString(),
   });
 }
@@ -369,17 +408,32 @@ function degradationsOf(input: BriefInput): Degradation[] {
     degradations.push({ status: 'unknown', reason: REASON_CRITERIA_UNREADABLE });
   }
   if (!input.commentsReadable) {
-    degradations.push({ status: 'unknown', reason: REASON_COMMENTS_UNREADABLE });
+    degradations.push({
+      status: 'unknown',
+      reason: input.commentsNotReadable === true
+        ? REASON_COMMENTS_NOT_READABLE
+        : REASON_COMMENTS_UNREADABLE,
+    });
   } else if (!input.commentsComplete) {
     degradations.push({ status: 'unknown', reason: REASON_COMMENTS_PARTIAL });
   }
   if (!input.linksReadable) {
-    degradations.push({ status: 'unknown', reason: REASON_LINKS_UNREADABLE });
+    degradations.push({
+      status: 'unknown',
+      reason: input.linksNotReadable === true
+        ? REASON_LINKS_NOT_READABLE
+        : REASON_LINKS_UNREADABLE,
+    });
   }
   if (!input.pageKnown) {
     degradations.push({ status: 'unknown', reason: REASON_PAGE_UNKNOWN });
   } else if (!input.pageReadable) {
-    degradations.push({ status: 'unknown', reason: REASON_PAGE_UNREADABLE });
+    degradations.push({
+      status: 'unknown',
+      reason: input.pageNotReadable === true
+        ? REASON_PAGE_NOT_READABLE
+        : REASON_PAGE_UNREADABLE,
+    });
   }
 
   return degradations;

@@ -72,6 +72,7 @@ import {
   PANEL_BADGE_UNKNOWN,
   REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
+  REASON_MODULE_SEARCH_NOT_READABLE,
   REASON_MODULE_SEARCH_UNREADABLE,
   REASON_PANEL_NO_OWNER,
   REASON_PANEL_OWNER_NAMED,
@@ -219,7 +220,15 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
         `pranata: the issues that mention ${module} could not be read: ${search.failure.code}`,
       );
       return {
-        read: { kind: 'unavailable', reason: REASON_MODULE_SEARCH_UNREADABLE },
+        // The search is made as the person who is looking, so a refusal is
+        // about that account — and the panel says that, rather than that the
+        // issues could not be read at all.
+        read: {
+          kind: 'unavailable',
+          reason: isAccountNotReadable(search.failure)
+            ? REASON_MODULE_SEARCH_NOT_READABLE
+            : REASON_MODULE_SEARCH_UNREADABLE,
+        },
         modules,
       };
     }

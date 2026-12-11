@@ -7,6 +7,7 @@ import {
   PANEL_BADGE_UNKNOWN,
   REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
+  REASON_MODULE_SEARCH_NOT_READABLE,
   REASON_MODULE_SEARCH_UNREADABLE,
   REASON_PANEL_NO_OWNER,
   REASON_PANEL_OWNER_NAMED,
@@ -303,6 +304,25 @@ describe('the panel of a bug the app could not read', () => {
     );
   });
 
+  it('says that this account may not read the issues that mention the module when the platform forbids the read', async () => {
+    // The search is made as the person who is looking, so a refusal is
+    // about that account — and the panel says that, rather than that the
+    // issues could not be read at all.
+    fake.mentions = new Map([
+      [
+        'src/core',
+        { ok: false, failure: { code: 'forbidden', status: 403 } } as ApiResult<JiraModuleMention[]>,
+      ],
+    ]);
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_MODULE_SEARCH_NOT_READABLE,
+    );
+  });
+
   it('names nobody when one of the modules could not be read', async () => {
     // The bug names two modules, and only the issues of one of them could
     // be read. The owner of the one that was read is **not** named: the app
@@ -326,8 +346,10 @@ describe('the panel of a bug the app could not read', () => {
     expect(answer.view.assignable).toBe(false);
     expect(fake.searches).toContain('src/core');
     expect(fake.searches).toContain('src/api');
+    // The search that was not answered came back as a 404, and a 404 is
+    // told the same way as a forbidden read: this account may not read it.
     expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
-      REASON_MODULE_SEARCH_UNREADABLE,
+      REASON_MODULE_SEARCH_NOT_READABLE,
     );
   });
 

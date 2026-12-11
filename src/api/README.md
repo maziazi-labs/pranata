@@ -10,9 +10,11 @@ this file is the contract a reviewer needs.
 
 The **clients** live with the app that reads, because the platform does not
 let one app hold the scopes of another: `apps/bitbucket/src/api/` holds the
-Bitbucket client, and `apps/site/src/api/` holds the Jira, Confluence and
-Teamwork Graph clients. Every one of them builds on the boundary in this
-folder.
+Bitbucket client, and `apps/site/src/api/` holds the Jira and Confluence
+clients. The client of the Teamwork Graph is
+`apps/site/src/data/twgClient.ts` — the graph has no client of its own here,
+because it is read through the Jira REST fallback as well. Every one of them
+builds on the boundary in this folder.
 
 ## What the boundary guarantees
 
@@ -27,13 +29,16 @@ folder.
    empty page or a pull request with nothing in it. A caller that cannot
    conclude anything says `unknown`.
 3. **Every read runs as the app** (`api.asApp()`) **or as the person who is
-   looking** (`api.asUser()`), and which one it is depends on the app. The
-   checks of the pull request app run on the pull request event, and a
-   trigger has no user to run as, so those reads run as the app. The reads of
-   the **site** app are the ones a person is looking at, so they run as that
-   person: the answer is about what they may read, and the app's own grant
-   would answer for everybody and guard nothing. Teamwork Graph cannot be
-   used from a trigger for the same reason — it only ever runs as the user.
+   looking** (`api.asUser()`), and which one it is depends on **whether a
+   person is there**. The checks of the pull request app run on the pull
+   request event, and a trigger has no user to run as, so those reads run as
+   the app. The reads of the **site** app are the ones a person is looking
+   at, so they run as that person: the answer is about what they may read,
+   and the app's own grant would answer for everybody and guard nothing. The
+   pull request app makes the same kind of read where a person is there — the
+   check of whether the caller may read the pull request — and that read runs
+   as the person too. Teamwork Graph cannot be used from a trigger for the
+   same reason — it only ever runs as the user.
 4. **Every path is built with `route`, and every segment in it is checked
    first.** `safeSegment` refuses a segment that is empty, too long, holds a
    character that has a meaning in a path, or walks up the path — `route`

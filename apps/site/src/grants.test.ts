@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -33,8 +33,11 @@ import ts from 'typescript';
 /** The root of the source of the site app. */
 const sourceRoot = dirname(fileURLToPath(import.meta.url));
 
+/** The root of the source the two apps share. */
+const sharedRoot = resolve(sourceRoot, '../../../src');
+
 /**
- * Every source file of the site app.
+ * Every source file of a directory.
  *
  * The tests are left out: they are stood-ins of the platform, not the
  * platform, and they are not shipped.
@@ -58,6 +61,83 @@ function sourcesOf(directory: string): string[] {
 }
 
 /**
+ * The source files a file reads from, by a relative path.
+ *
+ * A path that is not relative is a package or a platform, and it is not a
+ * file of this repository.
+ *
+ * @param file the file to read
+ * @returns the paths the file imports
+ */
+function importedPathsOf(file: string): string[] {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const imported: string[] = [];
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    const specifier = statement.moduleSpecifier;
+    if (!ts.isStringLiteral(specifier)) continue;
+    if (!specifier.text.startsWith('.')) continue;
+    imported.push(resolve(dirname(file), specifier.text));
+  }
+  return imported;
+}
+
+/**
+ * The file a path stands for.
+ *
+ * @param path the path without an extension
+ * @returns the file, or `null` when there is none
+ */
+function sourceAt(path: string): string | null {
+  const candidates = [
+    path,
+    `${path}.ts`,
+    `${path}.tsx`,
+    join(path, 'index.ts'),
+    join(path, 'index.tsx'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
+/**
+ * The shared source the site app runs.
+ *
+ * The app runs the source of its own folder and the source the two apps
+ * share: a read that asks for the app's own grant may sit in the shared
+ * source as well, and a guard that reads only the folder of the app would
+ * not see it.
+ *
+ * @returns the paths of the shared files the site app reaches
+ */
+function sharedSourceOfSiteApp(): string[] {
+  const reached = new Set<string>();
+  const queue = sourcesOf(sourceRoot);
+  const seen = new Set<string>(queue);
+
+  while (queue.length > 0) {
+    const file = queue.shift() as string;
+    for (const path of importedPathsOf(file)) {
+      const target = sourceAt(path);
+      if (target === null || seen.has(target)) continue;
+      seen.add(target);
+      if (target.startsWith(sharedRoot)) reached.add(target);
+      queue.push(target);
+    }
+  }
+
+  return [...reached].sort();
+}
+
+/**
  * The name the app's own grant is asked for by.
  *
  * The grant of the app is the one thing this app may not use: every read of
@@ -70,9 +150,9 @@ const APP_GRANT = 'asApp';
  *
  * A name is found wherever the source writes it: as a member (`api.asApp`),
  * as a name taken out of the client (`const { asApp } = api`), or as a name
- * spelled out in brackets (`api['asApp']`). What is **not** found is the
- * word in a comment or in a string: the headers of this app talk about the
- * grant, and a path may hold the word.
+ * spelled out in brackets (`api['asApp']`, with or without a cast around it).
+ * What is **not** found is the word in a comment or in a string: the headers
+ * of this app talk about the grant, and a path may hold the word.
  *
  * @param text the text of the file
  * @param fileName the name of the file, which says whether it holds markup
@@ -91,13 +171,26 @@ function grantUsesOf(text: string, fileName: string): string[] {
     if (ts.isIdentifier(node) && node.text === APP_GRANT) {
       found.push(node.text);
     }
-    if (
-      ts.isStringLiteral(node) &&
-      node.text === APP_GRANT &&
-      ts.isElementAccessExpression(node.parent) &&
-      node.parent.argumentExpression === node
-    ) {
-      found.push(node.text);
+    if (ts.isStringLiteral(node) && node.text === APP_GRANT) {
+      // The brackets may be written around the name itself, around a cast of
+      // it, or around both, so the name is looked for in every shape it can
+      // be written in.
+      let written: ts.Node = node;
+      while (
+        written.parent !== undefined &&
+        (ts.isAsExpression(written.parent) ||
+          ts.isTypeAssertionExpression(written.parent) ||
+          ts.isParenthesizedExpression(written.parent)) &&
+        written.parent.expression === written
+      ) {
+        written = written.parent;
+      }
+      if (
+        ts.isElementAccessExpression(written.parent) &&
+        written.parent.argumentExpression === written
+      ) {
+        found.push(node.text);
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -105,29 +198,52 @@ function grantUsesOf(text: string, fileName: string): string[] {
   return found;
 }
 
+/**
+ * The source the site app runs: its own folder and the shared source it
+ * reaches.
+ *
+ * @returns the paths of the files the guard reads
+ */
+function sourcesTheAppRuns(): string[] {
+  return [...sourcesOf(sourceRoot), ...sharedSourceOfSiteApp()];
+}
+
 describe('the grant of the site app', () => {
   it('reads as the person who is looking, and never as the app', () => {
     const offenders: string[] = [];
 
-    for (const file of sourcesOf(sourceRoot)) {
+    for (const file of sourcesTheAppRuns()) {
       const uses = grantUsesOf(readFileSync(file, 'utf8'), file);
       if (uses.length > 0) {
-        offenders.push(relative(sourceRoot, resolve(file)));
+        offenders.push(relative(resolve(sourceRoot, '../..'), resolve(file)));
       }
     }
 
     expect(offenders).toEqual([]);
   });
 
+  it('reads the shared source the app runs as well', () => {
+    // A guard that reads only the folder of the app would not see a read
+    // that asks for the app's own grant in the source the two apps share.
+    const shared = sharedSourceOfSiteApp();
+    const read = sourcesTheAppRuns();
+
+    expect(shared.length).toBeGreaterThan(0);
+    expect(shared.some((file) => file.includes(`${join('src', 'api')}`))).toBe(true);
+    expect(read).toContain(shared[0] as string);
+  });
+
   it('finds the grant however the source asks for it', () => {
     // The rule is held by the guard, so the guard is held by a test of its
-    // own: a grant asked for across two lines, with a space, by name, or in
-    // brackets is still the grant.
+    // own: a grant asked for across two lines, with a space, by name, in
+    // brackets, or in brackets with a cast around it is still the grant.
     for (const code of [
       'api.asApp().requestJira("/rest/api/3/issue/PROJ-1");',
       'api\n  .asApp()\n  .requestJira("/rest/api/3/issue/PROJ-1");',
       'api . asApp ();',
       "api['asApp']();",
+      "api['asApp' as string]();",
+      "(api as any)['asApp' as string]();",
       'const { asApp } = api;',
     ]) {
       expect(grantUsesOf(code, 'example.ts'), code).not.toEqual([]);
@@ -141,6 +257,8 @@ describe('the grant of the site app', () => {
       '// the other app reads with api.asApp()',
       '/* api.asApp() */',
       'const path = "api.asApp()";',
+      "const path = 'asApp';",
+      'const name = `asApp`;',
     ]) {
       expect(grantUsesOf(code, 'example.ts'), code).toEqual([]);
     }

@@ -144,9 +144,17 @@ grant would answer for a person who may not read the ticket.
 
 **AMS-80761** was raised against exactly that pattern, in the read of the
 workload. The reads it named are gone, and so are the ones it did not name.
-`../../grants.test.ts` holds the rule: it reads the source of the app and
-fails when a read asks for the app's own grant, so the next read that does
-is caught here rather than by the scanner.
+`../../grants.test.ts` holds the rule: it reads the source of the app — its
+own folder and the shared source it runs — and fails when a read asks for the
+app's own grant, so the next read that does is caught here rather than by the
+scanner.
+
+A **refusal** is told in one sentence — *this account may not read it* — for
+the bug and for the search of the issues that mention its modules alike, so a
+person is not told that something could not be read when it was their account
+that was refused. The rule is in one module
+(`../../api/permissions.ts`), so the bug panel, the brief panel and the Rovo
+tool cannot drift apart.
 
 ### The three states of the panel
 
@@ -219,4 +227,5 @@ while the platform names one.
 | The assignment writes the bug the server names, and nothing else | An assignment made for a bug nobody asked about |
 | The graph is never reachable from a trigger | A call to the graph with no person behind it |
 | The panel says that this account may not read the bug when Jira forbids the read or answers that there is no such bug | A bug that is reported as unreadable when the person simply may not read it |
+| The panel says that this account may not read the issues that mention the modules when the platform forbids the search | A search that is reported as unreadable when the person simply may not read it |
 | No read of this app asks for the app's own grant | A read that answers for a person who may not read the ticket — the finding of AMS-80761, in the reads it did not name |
