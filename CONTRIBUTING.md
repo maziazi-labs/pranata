@@ -10,6 +10,25 @@
   npm run lint
   npm test
   ```
+- **The rules above are enforced by the branch, not by good intentions.** `main`
+  is protected and requires three status checks — `ci / verify`,
+  `secrets / gitleaks` and `title / lint-title` — with the branch up to date
+  before merging. Force-pushes and deletions are refused, and the protection
+  applies to administrators too, because the only committer is one.
+  Required reviews are deliberately **not** set: a one-person repository with
+  a review requirement cannot merge anything. Revisit that when a second
+  committer exists.
+- **A required check must run on every pull request.** `ci.yml` used to skip
+  a change that touched only markdown, which meant a documentation pull
+  request never produced the check it was required to produce and could never
+  merge. The filter is gone from the `pull_request` trigger; it stays on the
+  `push` trigger, because a merge to `main` was already verified by the pull
+  request that caused it.
+- The release pull request is opened by `release-please`, whose push stops its
+  workflows at the approval gate GitHub puts in front of a bot. **Approve the
+  run before merging the release.** The required checks are what make this
+  visible: until the run is approved the pull request has no check runs, and a
+  pull request whose required checks have not run is blocked, not mergeable.
 
 ## Releases
 
