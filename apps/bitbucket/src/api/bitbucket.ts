@@ -361,6 +361,76 @@ export async function postPullRequestComment(
 }
 
 /**
+ * Writes the one comment a module keeps on a pull request, and answers its id.
+ *
+ * The two cases are one call because they are one intent: **one pull request
+ * holds one comment from this module.** When the caller knows the comment it
+ * posted before, the call updates that comment; when it does not, the call
+ * posts one. A caller that updates must not post a second one, and a caller
+ * that posts must learn the id so that the next run can update.
+ *
+ * Unlike `postPullRequestComment()`, this call **does** read the body of an
+ * answer: the id is in it, and the id is the whole point — it is what makes
+ * the next run an update rather than a second comment.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @param body the text of the comment
+ * @param existingId the id of the comment to update, or `null` to post one
+ * @returns the id of the comment that now holds the text — `null` when the write was taken and the id could not be read — and the reason the write did not happen
+ */
+export async function upsertPullRequestComment(
+  repository: RepositoryRef,
+  prId: number,
+  body: string,
+  existingId: number | null,
+): Promise<ApiResult<number | null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const payload = JSON.stringify({ content: { raw: body } });
+  const first = await firstAnswering(spellings, (root) =>
+    readJson(
+      () =>
+        existingId === null
+          ? api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/comments`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+            })
+          : api.asApp().requestBitbucket(
+              route`${root}/pullrequests/${target}/comments/${existingId}`,
+              {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload,
+              },
+            ),
+      isRecord,
+    ),
+  );
+
+  if (!first.answer.ok) return first.answer;
+  // A comment that was written and whose id cannot be read is a comment the
+  // next run cannot update — but it **was** written, so the answer is `ok`
+  // with no id rather than a failure. The caller is the one that can say
+  // what it costs, and a failure here would report a comment that exists as
+  // one that does not.
+  //
+  // The id becomes a path segment on the next run, so only a positive safe
+  // integer is one: a fraction, a zero or a number past the safe range would
+  // build a path the platform does not have, and the update would be a 404 at
+  // best. The null test is not decoration: `Number.isSafeInteger` answers for
+  // `unknown` and so does not narrow, and the comparison below needs a number.
+  const read = readNumber(readRecord(first.answer.value)?.['id']);
+  const id = read !== null && Number.isSafeInteger(read) && read > 0 ? read : null;
+  return { ok: true, value: id, status: first.answer.status };
+}
+
+/**
  * Makes a write and reads nothing but its status.
  *
  * A write that failed is a value with a code, like every other call of this
