@@ -63,6 +63,69 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 - **Advisory vs. Blocking:** Only deterministic failures block `bitbucket:mergeCheck`; `@forge/llm` findings are strictly advisory.
 - **Degradation:** If Rovo/`@forge/llm` is disabled, TWG permissions are missing, Confluence is unavailable, or SQL history is empty, checks report `unknown` or `skipped` with an explicit reason — never a silent pass and never a crash.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Jira["Jira site"]
+    TI[Ticket<br/>acceptance criteria]
+    IP1["Pranata panel<br/>Brief · resolver"]
+    IP2["Pranata panel<br/>Bug Trace · resolver"]
+    AGENT["Rovo agent<br/>Pranata Check"]
+    MCP2["MCP server<br/>compile-pr-brief"]
+  end
+
+  subgraph BB["Bitbucket site"]
+    PR[Pull request<br/>diff · title key]
+    PNL["Pranata panel<br/>Check verdict"]
+    GATE["bitbucket:mergeCheck<br/>deterministic gate"]
+    MCP1["MCP server<br/>clearance · guide · cause"]
+  end
+
+  subgraph SiteApp["apps/site — site scopes"]
+    BR[Brief compiler<br/>+ context slice]
+    TR[Trace attribution<br/>owner from module]
+    TWG[["Teamwork Graph<br/>atlassianUserAssignedJiraWorkItems"]]:::graph
+    JREST[["Jira REST<br/>fallback"]]:::fb
+    SQLS[(Forge SQL<br/>file_bug_history)]
+  end
+
+  subgraph PrApp["apps/bitbucket — pull request scopes"]
+    CHK[Check pipeline]
+    LEA[Lead decision]
+    WT[Watch overlap]
+    TRC[Trace fan-out]
+    KVS[(KVS<br/>verdict · cache)]
+    SQLP[(Forge SQL<br/>pr_ownership)]
+  end
+
+  TI --> BR
+  IP1 --> BR
+  PR --> CHK
+  CHK --> GATE
+  CHK --> PNL
+  PNL --> LEA
+  WT --> PR
+  TRC --> SQLP
+  SQLP -. "history unavailable<br/>across the app boundary" .-> CHK
+  TI --> TR
+  IP2 --> TR
+  TR --> TWG
+  TWG -. "denied / empty" .-> JREST
+  TR --> SQLS
+  SQLS -.-> TR
+  AGENT --> KVS
+  MCP1 --> KVS
+  BR --> MCP2
+
+  classDef graph fill:#1f6feb,stroke:#0b3d91,color:#fff
+  classDef fb fill:#57606a,stroke:#30363d,color:#fff
+```
+
+**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. The solid arrows are calls that exist today. The dashed arrows are the two places where the split costs something, both measured and both reported in the UI rather than hidden: the merge history written by the pull request app is not readable by the check that would use it, and a Teamwork Graph read that is denied falls back to Jira REST with a named degradation.
+
+**Rovo and MCP are readers of state the apps already computed** — the agent and all four MCP tools call the same stored verdict, they never re-run a check and never call a model. That is why every answer they give can be traced back to the panel it came from.
+
 ## Tech Stack
 
 - **Platform & Language:** Atlassian Forge (`nodejs22.x`), TypeScript (`strict: true`)
@@ -104,6 +167,10 @@ src/                       # The code both apps share
 ├── api/                   # The HTTP boundary: the result shape every client answers in
 └── data/                  # kvsStore.ts, sqlSchema.ts, ownershipRepo.ts
 ```
+
+## What is proven, and what is not
+
+[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md) lists every scenario a reviewer can run, states what each one proves, and marks with a date only the rows someone actually observed. Two rows fail today and carry their issue numbers; the rest say *not observed* until they are.
 
 ## Setup & Local Development (Judges & Contributors)
 
