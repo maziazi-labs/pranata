@@ -228,6 +228,8 @@ import {
   readingGuideResult,
   REASON_MCP_FORBIDDEN,
   REASON_MCP_PERMISSION_UNVERIFIED,
+  EXPECTED_MCP_PERMISSION,
+  EXPECTED_MCP_STORE,
 } from './mcpTools';
 import type { McpToolFailure, McpToolResult } from './mcpTools';
 import { prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
@@ -522,6 +524,11 @@ describe('the permission of the caller', () => {
     expect(failure.error.code).toBe('permission_unverified');
     expect(failure.error.code).not.toBe('forbidden');
     expect(failure.error.message).toBe(REASON_MCP_PERMISSION_UNVERIFIED);
+    // The recovery hint names the platform, not the store: the read that
+    // failed was the permission read, and a caller sent to the store would
+    // look in the wrong place.
+    expect(failure.error.expected).toBe(EXPECTED_MCP_PERMISSION);
+    expect(failure.error.expected).not.toBe(EXPECTED_MCP_STORE);
   });
 });
 
