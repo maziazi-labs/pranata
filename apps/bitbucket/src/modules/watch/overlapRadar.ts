@@ -430,8 +430,9 @@ export async function runOverlapRadar(
       if (outcome.posted.wrote !== 'unchanged') {
         notified += 1;
       }
-      // The comment was written and something about it was not: the run says
-      // so, because every one of those costs a second comment later.
+      // The comment was written and something about remembering it was not:
+      // the run says so, because every one of those costs the next run either
+      // a second comment or a repeated update.
       if (outcome.posted.note !== null) {
         gaps.push(outcome.posted.note);
       }
@@ -569,9 +570,9 @@ async function moveState(
  *
  * `note` is the part the caller has to say out loud: the comment was written
  * and something about remembering it was not. It is never silent, because
- * every one of those cases costs the next run the ability to recognise this
- * comment — a duplicate when it was posted, a repeated update when it was
- * updated.
+ * every one of those cases costs the next run a write it should not have to
+ * make — a second comment when this one was posted, a repeated update when it
+ * was updated.
  */
 type CommentWrite =
   | { ok: true; wrote: 'posted' | 'updated' | 'unchanged'; note: string | null }
