@@ -301,6 +301,16 @@ export const EXPECTED_MCP_GUIDE =
 /** The format a caller may pass to recover from a store that could not be read. */
 export const EXPECTED_MCP_STORE = 'retry — the store could not be reached.';
 
+/**
+ * The format a caller may pass to recover from a permission nobody could check.
+ *
+ * It is not the store: the read that failed was the platform's, and the hint
+ * says so, because a caller told to look at a store would look in the wrong
+ * place.
+ */
+export const EXPECTED_MCP_PERMISSION =
+  'retry — the app could not ask the platform what you may read.';
+
 /** The format a caller may pass to recover from a pull request nobody checked. */
 export const EXPECTED_MCP_NOT_CHECKED =
   'the pull request has to be checked by Pranata before this tool can answer.';
@@ -947,7 +957,7 @@ function unverified(): McpToolError {
   return {
     code: 'permission_unverified',
     message: REASON_MCP_PERMISSION_UNVERIFIED,
-    expected: EXPECTED_MCP_STORE,
+    expected: EXPECTED_MCP_PERMISSION,
   };
 }
 
