@@ -5,7 +5,9 @@ import {
   PANEL_BADGE_NO_OWNER,
   PANEL_BADGE_OWNER_NAMED,
   PANEL_BADGE_UNKNOWN,
+  REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
+  REASON_MODULE_SEARCH_NOT_READABLE,
   REASON_MODULE_SEARCH_UNREADABLE,
   REASON_PANEL_NO_OWNER,
   REASON_PANEL_OWNER_NAMED,
@@ -235,7 +237,7 @@ describe('the panel of a bug nobody carries', () => {
 
 describe('the panel of a bug the app could not read', () => {
   it('says that it could not tell when the bug could not be read', async () => {
-    fake.bug = { ok: false, failure: { code: 'forbidden', status: 403 } };
+    fake.bug = { ok: false, failure: { code: 'unreadable', status: null } };
 
     const answer = await readBugTrace('PROJ-114');
 
@@ -244,6 +246,42 @@ describe('the panel of a bug the app could not read', () => {
     expect(answer.view.headline).toBe(REASON_PANEL_STATE_UNREADABLE);
     expect(answer.view.assignable).toBe(false);
     expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_ISSUE_UNREADABLE,
+    );
+  });
+
+  it('says that this account may not read the bug when the platform forbids the read', async () => {
+    // The read runs as the person who is looking, so a refusal is a ticket
+    // this account may not read — and the panel says that, rather than that
+    // the bug could not be read at all.
+    fake.bug = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.assignable).toBe(false);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_ISSUE_NOT_READABLE,
+    );
+    expect(answer.degradations.map((degradation) => degradation.reason)).not.toContain(
+      REASON_ISSUE_UNREADABLE,
+    );
+  });
+
+  it('says that this account may not read the bug when the bug is not there either', async () => {
+    // Jira answers 404 for an issue the account may not read as well as for
+    // one that is not there, so the two look the same from the outside. The
+    // panel says the same thing for both: this account may not read it.
+    fake.bug = { ok: false, failure: { code: 'not_found', status: 404 } };
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.assignable).toBe(false);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_ISSUE_NOT_READABLE,
+    );
+    expect(answer.degradations.map((degradation) => degradation.reason)).not.toContain(
       REASON_ISSUE_UNREADABLE,
     );
   });
@@ -263,6 +301,25 @@ describe('the panel of a bug the app could not read', () => {
     expect(answer.view.assignable).toBe(false);
     expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_MODULE_SEARCH_UNREADABLE,
+    );
+  });
+
+  it('says that this account may not read the issues that mention the module when the platform forbids the read', async () => {
+    // The search is made as the person who is looking, so a refusal is
+    // about that account — and the panel says that, rather than that the
+    // issues could not be read at all.
+    fake.mentions = new Map([
+      [
+        'src/core',
+        { ok: false, failure: { code: 'forbidden', status: 403 } } as ApiResult<JiraModuleMention[]>,
+      ],
+    ]);
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_MODULE_SEARCH_NOT_READABLE,
     );
   });
 
@@ -289,8 +346,10 @@ describe('the panel of a bug the app could not read', () => {
     expect(answer.view.assignable).toBe(false);
     expect(fake.searches).toContain('src/core');
     expect(fake.searches).toContain('src/api');
+    // The search that was not answered came back as a 404, and a 404 is
+    // told the same way as a forbidden read: this account may not read it.
     expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
-      REASON_MODULE_SEARCH_UNREADABLE,
+      REASON_MODULE_SEARCH_NOT_READABLE,
     );
   });
 

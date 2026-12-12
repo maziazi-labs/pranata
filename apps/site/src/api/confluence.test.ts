@@ -86,9 +86,13 @@ vi.mock('@forge/api', () => {
 
   return {
     default: {
-      asApp: () => ({
-        requestBitbucket: (path: { value: string } | string) => respond('bitbucket', urlOf(path)),
-        requestJira: (path: { value: string } | string) => respond('jira', urlOf(path)),
+      // The site app reads as the person who is looking, and as nobody else:
+      // the app's own grant answers for everybody and guards nothing. A read
+      // that asks for it fails the test, rather than falling back to it.
+      asApp: () => {
+        throw new Error('the site app may not read as the app');
+      },
+      asUser: () => ({
         requestConfluence: (path: { value: string } | string) =>
           respond('confluence', urlOf(path)),
       }),

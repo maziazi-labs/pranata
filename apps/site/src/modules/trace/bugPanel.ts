@@ -51,6 +51,7 @@ import {
   readIssuesMentioningModule,
   readJiraIssue,
 } from '../../api/jira';
+import { isAccountNotReadable } from '../../api/permissions';
 import type { JiraModuleMention } from '../../api/jira';
 import { decideBugOwner, rankOwnerCandidates } from '../../../../../src/core/bugTrace';
 import type {
@@ -69,7 +70,9 @@ import {
   PANEL_BADGE_NO_OWNER,
   PANEL_BADGE_OWNER_NAMED,
   PANEL_BADGE_UNKNOWN,
+  REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
+  REASON_MODULE_SEARCH_NOT_READABLE,
   REASON_MODULE_SEARCH_UNREADABLE,
   REASON_PANEL_NO_OWNER,
   REASON_PANEL_OWNER_NAMED,
@@ -183,7 +186,15 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
   const bug = await readJiraIssue(issueKey);
   if (!bug.ok) {
     console.warn(`pranata: ${issueKey} could not be read: ${bug.failure.code}`);
-    return { read: { kind: 'unavailable', reason: REASON_ISSUE_UNREADABLE }, modules: [] };
+    // The read runs as the person who is looking, so a refusal is a ticket
+    // this account may not read — and the panel says that, rather than that
+    // the bug could not be read at all. A bug that is not there and a bug
+    // that may not be read look the same from the outside, and both are
+    // told the same way.
+    const reason = isAccountNotReadable(bug.failure)
+      ? REASON_ISSUE_NOT_READABLE
+      : REASON_ISSUE_UNREADABLE;
+    return { read: { kind: 'unavailable', reason }, modules: [] };
   }
 
   const fields = bug.value.issue.fields ?? {};
@@ -209,7 +220,15 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
         `pranata: the issues that mention ${module} could not be read: ${search.failure.code}`,
       );
       return {
-        read: { kind: 'unavailable', reason: REASON_MODULE_SEARCH_UNREADABLE },
+        // The search is made as the person who is looking, so a refusal is
+        // about that account — and the panel says that, rather than that the
+        // issues could not be read at all.
+        read: {
+          kind: 'unavailable',
+          reason: isAccountNotReadable(search.failure)
+            ? REASON_MODULE_SEARCH_NOT_READABLE
+            : REASON_MODULE_SEARCH_UNREADABLE,
+        },
         modules,
       };
     }
