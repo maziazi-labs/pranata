@@ -79,7 +79,7 @@ own event for ever.
 | The trail of the work | One comment on the pull request | One comment per pull request; the comment of this module is found by the tag of the envelope, and **the last comment that carries the tag is the one that is updated**. |
 | The decision | `delivery_event` | The detail is a small JSON object, under **1 KB**. |
 | The overlap | `delivery_event` | The files that are named are the ones that fit; the count of the ones that did not is said in their place. |
-| The attribution of a bug | `delivery_event` | The detail is a small JSON object, under **1 KB**. |
+| The attribution of a bug | `delivery_event` | The detail is a small JSON object, under **1 KB**. **This app writes none of them**: the attribution is the work of the other app, in its own database. |
 | The bugs a file has carried | `file_bug_history` | **100** files per statement; the count of a file is a delta of **1**. **This app writes none of them**: the table is written by the other app, in its own database. |
 
 What is **not** written:
@@ -92,9 +92,10 @@ What is **not** written:
   merge was seen — and a retried event is then a second row in the log.
 - **Anything about a declined pull request.** Nothing was delivered, so
   there is no ownership to write down and no decision to log.
-- **The cause of a bug, when the model could not be reached.** No pull
-  request is named as the cause and nothing is written down: a bug that is
-  attributed to nobody is better than a bug that is attributed to a guess.
+- **The cause of a bug.** This app names no cause: the pull requests it
+  finds are **candidates**, and the attribution that names a cause is the
+  work of the other app, in its own database. A bug that is attributed to
+  nobody is better than a bug that is attributed to a guess.
 - **The person who reported the bug.** The attribution is the app's own
   verdict, so the decision carries no actor rather than a guessed one.
 

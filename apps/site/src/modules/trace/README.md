@@ -86,9 +86,11 @@ is:
 
 - **unknown** — the model could not be reached, the report names no file,
   or no trail was carried into the ticket and this app has no candidate for
-  the bug. **No pull request is named as the cause and nothing is written
-  down in the database**: a bug that is attributed to nobody is better than a
-  bug that is attributed to a guess. The app says so in its log.
+  the bug. **No pull request is named as the cause, and no decision and no
+  history of the files are written down**: a bug that is attributed to nobody
+  is better than a bug that is attributed to a guess. The candidate row of a
+  trail that *was* carried is already there — it is written before the
+  lookup, so the next run finds it. The app says so in its log.
 - **attributed** — a pull request is named. It is either the verdict of the
   model (`source: 'model'`) or the **deterministic fallback**
   (`source: 'fallback'`): the candidates ranked by the moment they landed,
@@ -155,7 +157,8 @@ does not see: it has to be in the description.
 **A trail that was not carried leaves no candidates.** The copy exists only
 where a person put it, and a bug whose pull request nobody traced is not
 attributed to a guess: the answer is `unknown`, and the app says so in its
-log. Nothing is written down in the database for such a bug.
+log. Nothing is written down in the database for such a bug — there is no
+candidate row to write, because no trail was carried.
 
 ## The panel of a bug
 
