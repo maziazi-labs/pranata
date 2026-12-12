@@ -73,7 +73,7 @@ about the files it is about.
 | 2. The filter | Only a **bug** or an **incident** is attributed. A story and a task are not bugs, and an issue whose kind cannot be read is not a bug either — it is said out loud. | — |
 | 3. The cache | A bug that has already been attributed is not asked about again. | The delivery log, read |
 | 4. The trail | The ownership of a merged pull request, carried into the ticket by a person, is written into **this** app's own database as a candidate — the other app's rows are not read, because the databases are not shared. | `pr_ownership` and `pr_ownership_file` in `@forge/sql` |
-| 5. The candidates | The merged pull requests that touched the files or the modules the report names — **at most ten**, the newest first. **In this app the lookup finds the rows this app wrote**, and it keeps every one of them: a bug whose own report carries no trail can still be attributed to an earlier one. When the lookup finds nothing, the bug is not attributed to nobody but to nobody at all. | `pr_ownership_file` joined with `pr_ownership`, read |
+| 5. The candidates | The merged pull requests that touched the files or the modules the report names — **at most ten**, the newest first. **In this app the lookup finds the rows this app wrote**, and this app never deletes them: the rows are keyed by the pull request of the trail, not by the bug, so a bug whose own report carries no trail can still be attributed to an earlier one — among the ten newest that touched those files. When the lookup finds nothing, the bug is not attributed to nobody but to nobody at all. | `pr_ownership_file` joined with `pr_ownership`, read |
 | 6. The ranking | The model says which of them probably caused the bug, on the cheaper class, and the answer is **grounded**: a pull request that is not a candidate is dropped. | — |
 | 7. The history | What this app's own database knows about the files the bug is about — the number of bugs they had already carried. | `file_bug_history`, read |
 | 8. The decision | The attribution itself, as a `BUG_ATTRIBUTED` decision, with the state of the history at that moment. | `delivery_event` in `@forge/sql` |
@@ -84,13 +84,16 @@ about the files it is about.
 The answer is either **attributed** or **unknown**, and it says which one it
 is:
 
-- **unknown** — the model could not be reached, the report names no file,
-  or no trail was carried into the ticket and this app has no candidate for
-  the bug. **No pull request is named as the cause, and no decision and no
+- **unknown** — the model could not be reached, the report names no file and
+  no module and no trail was carried into the ticket, or this app has no
+  candidate for the bug among the ten newest that touched those files.
+  **No pull request is named as the cause, and no decision and no
   history of the files are written down**: a bug that is attributed to nobody
   is better than a bug that is attributed to a guess. The candidate row of a
   trail that *was* carried is already there — it is written before the
-  lookup, so the lookup of this run finds it. The app says so in its log.
+  lookup, so the lookup of this run can find it, among the ten newest that
+  touched those files, unless the store refused the write, which the app says
+  out loud.
 - **attributed** — a pull request is named. It is either the verdict of the
   model (`source: 'model'`) or the **deterministic fallback**
   (`source: 'fallback'`): the candidates ranked by the moment they landed,

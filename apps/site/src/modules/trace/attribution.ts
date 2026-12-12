@@ -139,7 +139,7 @@ export interface AttributionResult {
  * bug — <what was missing>."
  */
 export const REASON_ATTRIBUTION_NO_SCOPE =
-  "Couldn't attribute the bug — the report names no file and no module.";
+  "Couldn't attribute the bug — the report names no file and no module, and no trail was carried either.";
 export const REASON_ATTRIBUTION_NO_CANDIDATES =
   "Couldn't attribute the bug — no merged pull request touched the files or the modules the report names.";
 export const REASON_ATTRIBUTION_MODEL_UNAVAILABLE =
