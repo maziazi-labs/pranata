@@ -15,6 +15,14 @@ named a pull request it cannot see would be claiming something it does not
 know, so the panel answers a different question: **who likely owns this
 bug?**
 
+The **attribution** does reach a pull request, and it reaches it as text a
+person carried: the other app leaves the trail of a merged pull request in
+a comment on the pull request, a person copies it into the ticket of the
+bug, and this app reads it out of the description and writes **its own**
+candidate rows into **its own** database. That is the second bridge of the
+product — the brief carries Jira → the pull request, and the trail carries
+the pull request → Jira — and the person is the carrier of both.
+
 The likely owner is **measured, not guessed**:
 
 - The **modules** the bug names come from its own text — the files it names
@@ -42,12 +50,13 @@ than in a plan document.
 
 | File | What it holds |
 |---|---|
-| `onBugCreated.ts` | The handler of the bug report: the filter, the cache, the candidates, the decision and the closed loop. |
+| `onBugCreated.ts` | The handler of the bug report: the filter, the cache, the trail, the candidates, the decision and the closed loop. |
 | `attribution.ts` | The attribution itself: the scope of the report, the ranking of the candidates, the grounding of the answer and the prompt. |
 | `bugPanel.ts` | The panel of a bug: the modules, the candidates, the owner, the workload and the assignment. It holds the failures of those reads, and it holds no catch of its own callers' making. |
 | `bugResolver.ts` | The resolver of the panel: one definition that reads and one that assigns. It holds no catch of its own — the module holds the failures. |
 | `reasons.ts` | The sentences the panel says, written once. |
 | `../../../../../src/core/bugTrace.ts` | The rules of the panel: the ranking of the candidates, what a bug is `named`, `none` or `unknown`, and when the assignment may be offered. |
+| `../../../../../src/core/traceEnvelope.ts` | The trail of a merged pull request: how it is written and how it is read back. |
 | `../../api/jira.ts` | The read of the bug, the search of the issues that mention a module, and the one write of the app — the assignment. |
 | `../../api/adf.ts` | The text of a field of a ticket, whether it is written as a text or as a document. |
 
@@ -63,10 +72,12 @@ about the files it is about.
 | 1. The guard | The event the app itself caused is stopped, as it is of every handler. | — |
 | 2. The filter | Only a **bug** or an **incident** is attributed. A story and a task are not bugs, and an issue whose kind cannot be read is not a bug either — it is said out loud. | — |
 | 3. The cache | A bug that has already been attributed is not asked about again. | The delivery log, read |
-| 4. The candidates | The merged pull requests that touched the files or the modules the report names — **at most ten**, the newest first. **In this app the lookup finds nothing**: the ownership tables are written by the fan-out of the other app, and the databases are not shared. | `pr_ownership_file` joined with `pr_ownership`, read |
-| 5. The ranking | The model says which of them probably caused the bug, on the cheaper class, and the answer is **grounded**: a pull request that is not a candidate is dropped. | — |
-| 6. The decision | The attribution itself, as a `BUG_ATTRIBUTED` decision. | `delivery_event` in `@forge/sql` |
-| 7. The closed loop | The files the report names carry the bug from now on. | `file_bug_history` in `@forge/sql` |
+| 4. The trail | The ownership of a merged pull request, carried into the ticket by a person, is written into **this** app's own database as a candidate — the other app's rows are not read, because the databases are not shared. | `pr_ownership` and `pr_ownership_file` in `@forge/sql` |
+| 5. The candidates | The merged pull requests that touched the files or the modules the report names — **at most ten**, the newest first. **In this app the lookup finds the rows this app wrote**: without a trail it finds nothing, and the bug is not attributed to nobody but to nobody at all. | `pr_ownership_file` joined with `pr_ownership`, read |
+| 6. The ranking | The model says which of them probably caused the bug, on the cheaper class, and the answer is **grounded**: a pull request that is not a candidate is dropped. | — |
+| 7. The history | What this app's own database knows about the files the bug is about — the number of bugs they had already carried. | `file_bug_history`, read |
+| 8. The decision | The attribution itself, as a `BUG_ATTRIBUTED` decision, with the state of the history at that moment. | `delivery_event` in `@forge/sql` |
+| 9. The closed loop | The files the report names carry the bug from now on. | `file_bug_history` in `@forge/sql` |
 
 ### The two states of the attribution
 
@@ -74,9 +85,10 @@ The answer is either **attributed** or **unknown**, and it says which one it
 is:
 
 - **unknown** — the model could not be reached, the report names no file,
-  or no merged pull request ever touched those files. **No pull request is
-  named as the cause and nothing is written down**: a bug that is
-  attributed to nobody is better than a bug that is attributed to a guess.
+  or no trail was carried into the ticket and this app has no candidate for
+  the bug. **No pull request is named as the cause and nothing is written
+  down**: a bug that is attributed to nobody is better than a bug that is
+  attributed to a guess.
 - **attributed** — a pull request is named. It is either the verdict of the
   model (`source: 'model'`) or the **deterministic fallback**
   (`source: 'fallback'`): the candidates ranked by the moment they landed,
@@ -95,27 +107,53 @@ cannot be used here.
 The log is read in three pages of a hundred decisions, and a bug that was
 attributed longer ago than that is asked about again.
 
-### The closed loop — and why it no longer closes
+### The closed loop — and where it closes
 
 The risk ranking of the **Check** module reads `file_bug_history`, so a
 file that has been blamed before is ranked above a file that has not. The
 count is a **delta**: a file that has carried three bugs and is blamed again
 is written with `1`.
 
-**That loop does not close across the two apps.** The Check module lives in
-the app that reads Bitbucket, and it reads `file_bug_history` out of that
-app's own database; this app writes the history into its own. The two
-databases are not shared, so the weight this app writes is never read by
-the ranking. The history is still written — it is the honest record of what
-was blamed — and it is still written before nothing else, but it does not
-reach the Check module today. The bridge that would close it is out of
-scope: a non-analytics egress would forfeit *Runs on Atlassian*.
+**The closed loop closes in this app.** The history of the files is written
+here, and it is read here: the reader of the history is in the app that
+writes it, and the write and the read are of the same database. The
+attribution reads the history of the files the bug is about before it
+writes its decision, and the decision carries the number of bugs those
+files had already carried — the state of the loop at that moment.
+
+**It does not reach the Check module of the other app.** That module lives
+in the app that reads Bitbucket, and it reads `file_bug_history` out of
+*that* app's own database, where this app's blame does not reach it: the two
+databases are not shared. The risk weight of a file is therefore never
+raised by a bug this app attributed, and the module README of that app says
+so in its own words. The bridge that would carry the history the other way
+is out of scope: a non-analytics egress would forfeit *Runs on Atlassian*,
+and a third bridge would contradict the two bridges of the product.
 
 The decision is written **before** the closed loop, on purpose: the decision
 is what says that the bug has been attributed, and a bug that is attributed
 twice carries a count of two for one bug. A failure of the closed loop
 therefore costs a missing risk weight, and it is said out loud; the other
 order would cost a count that is wrong.
+
+### The two bridges
+
+The product has two bridges, and a person is the carrier of both.
+
+| Bridge | What it carries | Who writes it | Who reads it |
+|---|---|---|---|
+| The **brief** | The acceptance criteria of a ticket, from Jira to the pull request. | This app, from the ticket. | The other app, out of the description of the pull request. |
+| The **trail** | The ownership of a merged pull request, from the pull request to the ticket of the bug. | The other app, in a comment on the pull request. | This app, out of the description of the ticket. |
+
+**The trail is read from the description of the ticket.** A trigger runs as
+the app, and `api.asUser()` — the only grant that may read a ticket — does
+not exist in a trigger, so the comments of the ticket are not readable
+here. A trail pasted into a comment of the ticket is a trail this handler
+does not see: it has to be in the description.
+
+**A trail that was not carried leaves no candidates.** The copy exists only
+where a person put it, and a bug whose pull request nobody traced is not
+attributed to a guess: the answer is `unknown`, and the panel says so.
 
 ## The panel of a bug
 
@@ -208,12 +246,14 @@ while the platform names one.
 
 | Event | Handler | What it does |
 |---|---|---|
-| `avi:jira:created:issue` | `onBugCreated` | The attribution: the filter, the cache, the candidates, the ranking, the decision and the closed loop. |
+| `avi:jira:created:issue` | `onBugCreated` | The attribution: the filter, the cache, the trail, the candidates, the ranking, the history, the decision and the closed loop. |
 
 ## What the tests hold
 
 | What | What it prevents |
 |---|---|
+| The trail a person carried is written into the rows of this app, and the lookup of this app finds them | An attribution that finds nothing because the tables of the other app are not read |
+| The history of the files is read out of this app's own database, and the decision carries the count it read | A history that is written and never read by the app that owns it |
 | The owner is the candidate with the most mentions, and a tie is broken by the most recent mention and then by the account id | A panel that names a different person every time it is opened |
 | There is no owner when there is no candidate | A button that cannot work |
 | The panel says `none` when the reads worked and no issue that names the module is assigned | A bug that is blamed on nobody, or on a guess |
