@@ -515,10 +515,11 @@ The answers are the same for both listings except where a row says otherwise.
 | Where is the privacy policy? | `https://github.com/maziazi-labs/pranata-policies/blob/main/PRIVACY.md` |
 
 Two of those answers name the scopes the site app holds, and they have to
-agree with its manifest. **Pull request #160 (issue #153) must merge before the
-resubmission**: it removes `read:graph:team:atlassian` — the scope the app
-never used — and `storage:app`, together with the code that needed it, leaving
-`read:graph:issue:jira` as the site's only Teamwork Graph scope.
+agree with its manifest. **Pull request #160 (issue #153) has merged** — on
+2026-12-11 — and it removed `read:graph:team:atlassian` — the scope the app
+never used — and `storage:app`, together with the code that needed it. The site
+app now holds two Teamwork Graph scopes, `read:graph:issue:jira` and
+`read:graph:user:atlassian`, as the answer above says.
 
 ### The six steps, in the order that leaves the submission consistent
 
@@ -584,13 +585,13 @@ inside a portal the worker has no account for: the private AMS project, the
 ticket's Forge tab, the listing's Privacy & Security tab, the
 partner-verification flow, and the resubmission itself.
 
-The **worker** has done the part that lives in the repository, in three pull
-requests that must merge before the resubmission: the dependency
-vulnerabilities the scan names (#157, issue #152), the scopes the site app
-declared and never used (#160, issue #153), and this document (#159, issue
-#154). What is left inside the AMS project — a finding that names a package
-the repository does not know about — becomes a new issue of its own (issue
-#155).
+The **worker** has done the part that lives in the repository, in four pull
+requests, all merged on 2026-12-11: the dependency vulnerabilities the scan
+names (#157, issue #152), this document (#159, issue #154), the scopes the
+site app declared and never used (#160, issue #153), and the Teamwork Graph
+scope the assigned-work read needed (#161, issue #158). What is left inside
+the AMS project — a finding that names a package the repository does not know
+about — becomes a new issue of its own (issue #155).
 
 ### No numbers were measured
 
