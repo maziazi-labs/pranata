@@ -1,8 +1,8 @@
 # The boundary to the platform
 
 Every read of an external API goes through the shape in this folder. It is
-the only place in `src/` that talks to `@forge/api`. `docs/` is gitignored, so
-this file is the contract a reviewer needs.
+the only place in `src/` that talks to `@forge/api`. The working notes beside
+it in `docs/` are gitignored, so this file is the contract a reviewer needs.
 
 | File | What it holds |
 |---|---|

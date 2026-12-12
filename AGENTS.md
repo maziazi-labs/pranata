@@ -21,12 +21,12 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 
 1. **[`CLEARED.md`](CLEARED.md)** — the specification: the loop, the surfaces, the verdict and the gate, the degradation contract, the data model, and what the product deliberately does not do. **If any other document, comment, or prior knowledge contradicts it, the code holds the truth and the document is what has to be fixed.**
 2. **[`README.md`](README.md)** — the product, the setup, the runbooks of the demo and of the measurement.
-3. **[`JUDGE-GUIDE.md`](JUDGE-GUIDE.md)** — how a judge installs, seeds and reads the app.
-4. **[`DEVBEST.md`](DEVBEST.md)** — the write-up of the submission and the evidence of every prize claim.
-5. **[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md)** — what has been observed, and what has not.
+3. **[`docs/JUDGE-GUIDE.md`](docs/JUDGE-GUIDE.md)** — how a judge installs, seeds and reads the app.
+4. **[`docs/DEVBEST.md`](docs/DEVBEST.md)** — the write-up of the submission and the evidence of every prize claim.
+5. **[`docs/RUBRIC-EVIDENCE.md`](docs/RUBRIC-EVIDENCE.md)** — what has been observed, and what has not.
 6. **[`MARKETPLACE.md`](MARKETPLACE.md)** — the listing copy and the console steps of a resubmission.
 
-**Local working notes — `docs/` is gitignored, so these are not in the repository and may be absent in a fresh clone. They are the maintainer's notes, not the contract; where they differ from the tracked files above, the tracked file wins.**
+**Local working notes — the six notes below live in `docs/` but are gitignored, so they are not in the repository and may be absent in a fresh clone. The other documents in `docs/` are tracked and are part of the repository. The notes are the maintainer's, not the contract; where they differ from the tracked files above, the tracked file wins.**
 
 1. `docs/00-PLATFORM-CONSTRAINTS.md` — what the Forge platform actually does, and where the code holds the constraint.
 2. `docs/04-EXECUTION-RULES.md` — twelve rules, each with the specific failure it prevents. Treat as a review checklist.
@@ -66,7 +66,7 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 
 ## Scope discipline
 
-- One PR per row in [`docs/05-PLAN.md`](docs/05-PLAN.md). Do not merge two.
+- One PR per row in `docs/05-PLAN.md`. Do not merge two.
 - Do not add features that are not in the plan.
 - If you believe the plan is wrong, say so and stop. Do not improve it silently.
 

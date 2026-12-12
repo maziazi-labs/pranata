@@ -3,7 +3,7 @@
 One continuous run on real data, under five minutes, and every beat of it
 serves a line of the review. The rubric asks for one pull request that goes
 through **Preflight → fixed & cleared → Approve & split → bug attribution →
-drift & dashboard**; the runbook in `README.md` § "The Five-Minute Demo"
+drift & dashboard**; the runbook in `../README.md` § "The Five-Minute Demo"
 covers four of those five. This sheet adds the beats it misses, and puts a
 clock on every one.
 
