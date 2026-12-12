@@ -1,0 +1,15 @@
+{
+  "selfGenerated": false,
+  "eventType": "avi:jira:created:issue",
+  "issue": {
+    "key": "PROJ-114",
+    "fields": {
+      "issuetype": {
+        "name": "Bug"
+      },
+      "summary": "The export writes one file per invoice",
+      "description": "It happens in src/export/report.ts.",
+      "created": "2026-12-02T09:00:00.000Z"
+    }
+  }
+}

@@ -1,9 +1,39 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onMergedFanout } from './onMergedFanout';
 import type { MergedEvent } from './onMergedFanout';
 import { MAX_OWNERSHIP_BYTES, toSqlDateTime } from '../../../../../src/data/ownershipRepo';
 import type { DeliveryEventRecord, OwnershipRecord } from '../../../../../src/data/ownershipRepo';
+import { unwrapUuid } from '../../../../../src/core/uuid';
+
+/**
+ * The payload of the trigger.
+ *
+ * The payload is **held in a file**, not built here: the file is what a
+ * payload copied from the platform's own event log would replace, and the
+ * test reads it rather than writes it out.
+ *
+ * The file holds a hand-written payload in the shape the platform sends. It
+ * is not a recording of a live trigger — see the README of the directory.
+ */
+const PAYLOAD_FILE = fileURLToPath(
+  new URL('./__fixtures__/pullrequest-fulfilled.json', import.meta.url),
+);
+
+/** The payload of the trigger, as the file holds it. */
+const PAYLOAD = JSON.parse(readFileSync(PAYLOAD_FILE, 'utf8')) as MergedEvent;
+
+/** The uuid of the repository of the payload, as the handler reads it. */
+const REPO_UUID = unwrapUuid(PAYLOAD.repository?.uuid ?? '');
+
+/** The number of the pull request of the payload. */
+const PR_ID = PAYLOAD.pullrequest?.id ?? 0;
+
+/** The pull request of the payload, as the rows of the tables name it. */
+const PR_KEY = `${REPO_UUID}:${PR_ID}`;
 
 /**
  * The stand-ins of the boundary.
@@ -101,14 +131,14 @@ vi.mock('../watch/overlapRadar', () => ({
   },
 }));
 
-/** The event the platform delivers when a pull request lands. */
+/**
+ * The event the platform delivers when a pull request lands.
+ *
+ * The base of the event is the payload of the file; the overrides are the
+ * few shapes a test needs to ask about.
+ */
 function event(overrides: Partial<MergedEvent> = {}): MergedEvent {
-  return {
-    eventType: 'avi:bitbucket:fulfilled:pullrequest',
-    repository: { uuid: '{repo-uuid-1}' },
-    pullrequest: { id: 42 },
-    ...overrides,
-  };
+  return { ...PAYLOAD, ...overrides };
 }
 
 /** What the platform says about the pull request that landed. */
@@ -156,7 +186,7 @@ function writtenEvents(): DeliveryEventRecord[] {
 
 beforeEach(() => {
   clients.calls = [];
-  clients.resolved = { ok: true, value: { uuid: 'repo-uuid-1', root: 'ws/repo' }, status: 200 };
+  clients.resolved = { ok: true, value: { uuid: REPO_UUID, root: 'ws/repo' }, status: 200 };
   clients.ownership = ownership();
   clients.diffstat = diffstat(['src/export/report.ts', 'src/export/report.test.ts']);
 
@@ -191,6 +221,47 @@ function warnings(): string[] {
   return vi.mocked(console.warn).mock.calls.map((call) => String(call[0]));
 }
 
+describe('the payload of the trigger', () => {
+  it('carries the event the trigger is subscribed to', () => {
+    expect(PAYLOAD.eventType).toBe('avi:bitbucket:fulfilled:pullrequest');
+  });
+
+  it('carries nothing the handler does not read', () => {
+    expect(Object.keys(PAYLOAD).sort()).toEqual([
+      'context',
+      'eventType',
+      'pullrequest',
+      'repository',
+      'selfGenerated',
+      'workspace',
+    ]);
+  });
+
+  it('carries the repository the handler reads', () => {
+    // The uuid of the platform is spelled with braces, and the handler
+    // unwraps it once, at the boundary.
+    expect(PAYLOAD.repository?.uuid).toMatch(/^\{.+\}$/);
+    expect(typeof PAYLOAD.repository?.slug).toBe('string');
+    expect(typeof PAYLOAD.workspace?.uuid).toBe('string');
+    expect(typeof PAYLOAD.context?.cloudId).toBe('string');
+  });
+
+  it('carries the number of the pull request the handler reads', () => {
+    expect(Number.isSafeInteger(PAYLOAD.pullrequest?.id)).toBe(true);
+    expect(PAYLOAD.pullrequest?.id).toBeGreaterThan(0);
+  });
+
+  it('is not an event the app caused itself', () => {
+    expect(PAYLOAD.selfGenerated).not.toBe(true);
+  });
+
+  it('is a payload the handler acts on', async () => {
+    await onMergedFanout(PAYLOAD);
+
+    expect(clients.calls).toContain('readPullRequestOwnership');
+  });
+});
+
 describe('the fan-out of the merge event', () => {
   it('stops the event the app itself caused', async () => {
     await onMergedFanout(event({ selfGenerated: true }));
@@ -206,7 +277,7 @@ describe('the fan-out of the merge event', () => {
 
     expect(writtenOwnership()).toEqual([
       {
-        prKey: 'repo-uuid-1:42',
+        prKey: PR_KEY,
         authorId: 'account-author',
         reviewerId: 'account-reviewer',
         jiraKeys: ['PROJ-114'],
@@ -222,7 +293,7 @@ describe('the fan-out of the merge event', () => {
 
     expect(writtenEvents()).toEqual([
       {
-        prKey: 'repo-uuid-1:42',
+        prKey: PR_KEY,
         eventType: 'MERGED',
         actorId: '',
         occurredAt: new Date('2026-12-01T10:00:00.000Z'),
@@ -236,8 +307,8 @@ describe('the fan-out of the merge event', () => {
 
     expect(radar.calls).toEqual([
       {
-        repoUuid: 'repo-uuid-1',
-        prId: 42,
+        repoUuid: REPO_UUID,
+        prId: PR_ID,
         files: ['src/export/report.ts', 'src/export/report.test.ts'],
       },
     ]);
@@ -246,7 +317,7 @@ describe('the fan-out of the merge event', () => {
   it('writes a warning against the open pull request the radar found', async () => {
     radar.result = {
       collisions: [
-        { prKey: 'repo-uuid-1:9', prId: 9, files: ['src/export/report.ts'] },
+        { prKey: `${REPO_UUID}:9`, prId: 9, files: ['src/export/report.ts'] },
       ],
       complete: true,
       reason: null,
@@ -260,12 +331,12 @@ describe('the fan-out of the merge event', () => {
     await onMergedFanout(event());
 
     expect(writtenEvents()).toContainEqual({
-      prKey: 'repo-uuid-1:9',
+      prKey: `${REPO_UUID}:9`,
       eventType: 'WATCH_WARNED',
       actorId: '',
       occurredAt: new Date('2026-12-01T10:00:00.000Z'),
       detail: JSON.stringify({
-        merged: 'repo-uuid-1:42',
+        merged: PR_KEY,
         files: ['src/export/report.ts'],
         more: 0,
       }),
@@ -275,7 +346,7 @@ describe('the fan-out of the merge event', () => {
   it('cleans the store of everything the pull request left behind', async () => {
     await onMergedFanout(event());
 
-    expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
+    expect(store.cleanups).toEqual([{ repoUuid: REPO_UUID, prId: PR_ID }]);
   });
 
   it('says that the cleanup could not look at every key of the pull request', async () => {
@@ -284,7 +355,7 @@ describe('the fan-out of the merge event', () => {
     await onMergedFanout(event());
 
     expect(warnings().join('\n')).toContain(
-      'the cleanup of repo-uuid-1:42 could not look at every key',
+      `the cleanup of ${PR_KEY} could not look at every key`,
     );
   });
 
@@ -294,7 +365,7 @@ describe('the fan-out of the merge event', () => {
     await onMergedFanout(event());
 
     expect(writtenOwnership()).toEqual([]);
-    expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
+    expect(store.cleanups).toEqual([{ repoUuid: REPO_UUID, prId: PR_ID }]);
   });
 
   it('runs the overlap radar even when the database refused the ownership', async () => {
@@ -310,7 +381,7 @@ describe('the fan-out of the merge event', () => {
 
     await onMergedFanout(event());
 
-    expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
+    expect(store.cleanups).toEqual([{ repoUuid: REPO_UUID, prId: PR_ID }]);
   });
 
   it('cleans the store even when the database refused the merge', async () => {
@@ -318,7 +389,7 @@ describe('the fan-out of the merge event', () => {
 
     await onMergedFanout(event());
 
-    expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
+    expect(store.cleanups).toEqual([{ repoUuid: REPO_UUID, prId: PR_ID }]);
   });
 
   it('cleans the store when the repository could not be addressed', async () => {
@@ -329,13 +400,13 @@ describe('the fan-out of the merge event', () => {
     expect(writtenOwnership()).toEqual([]);
     expect(writtenEvents()).toEqual([]);
     expect(radar.calls).toEqual([]);
-    expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
+    expect(store.cleanups).toEqual([{ repoUuid: REPO_UUID, prId: PR_ID }]);
   });
 
   it('reads nothing when the event carries no repository', async () => {
     await onMergedFanout({
       eventType: 'avi:bitbucket:fulfilled:pullrequest',
-      pullrequest: { id: 42 },
+      pullrequest: { id: PR_ID },
     });
 
     expect(clients.calls).toEqual([]);
@@ -362,8 +433,8 @@ describe('the fan-out of the merge event', () => {
     await onMergedFanout(event());
 
     expect(writtenOwnership()).toEqual([]);
-    expect(warnings().join('\n')).toContain('the people of repo-uuid-1:42 could not be read');
-    expect(store.cleanups).toEqual([{ repoUuid: 'repo-uuid-1', prId: 42 }]);
+    expect(warnings().join('\n')).toContain(`the people of ${PR_KEY} could not be read`);
+    expect(store.cleanups).toEqual([{ repoUuid: REPO_UUID, prId: PR_ID }]);
   });
 
   it('records the pull request without files when the diffstat could not be read', async () => {

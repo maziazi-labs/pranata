@@ -1,0 +1,17 @@
+{
+  "selfGenerated": false,
+  "eventType": "avi:bitbucket:fulfilled:pullrequest",
+  "repository": {
+    "uuid": "{repo-uuid-1}",
+    "slug": "repo"
+  },
+  "workspace": {
+    "uuid": "{workspace-uuid}"
+  },
+  "context": {
+    "cloudId": "workspace-uuid"
+  },
+  "pullrequest": {
+    "id": 42
+  }
+}

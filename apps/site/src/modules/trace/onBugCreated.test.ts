@@ -1,9 +1,50 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onBugCreated } from './onBugCreated';
 import type { BugCreatedEvent } from './onBugCreated';
+import { extractBugScope } from './attribution';
+import { readTextField } from '../../api/adf';
 import type { DeliveryEventRecord } from '../../../../../src/data/ownershipRepo';
 import type { BugHistoryEntryToSave } from '../../../../../src/data/ownershipRepo';
+
+/**
+ * The payload of the trigger.
+ *
+ * The payload is **held in a file**, not built here: the file is what a
+ * payload copied from the platform's own event log would replace, and the
+ * test reads it rather than writes it out.
+ *
+ * The file holds a hand-written payload in the shape the platform sends. It
+ * is not a recording of a live trigger — see the README of the directory.
+ */
+const PAYLOAD_FILE = fileURLToPath(
+  new URL('./__fixtures__/issue-created.json', import.meta.url),
+);
+
+/** The payload of the trigger, as the file holds it. */
+const PAYLOAD = JSON.parse(readFileSync(PAYLOAD_FILE, 'utf8')) as BugCreatedEvent;
+
+/** The key of the issue of the payload. */
+const ISSUE_KEY = PAYLOAD.issue?.key ?? '';
+
+/** The moment the issue of the payload was created. */
+const CREATED_AT = PAYLOAD.issue?.fields?.created ?? '';
+
+/**
+ * The report of the payload, as the handler reads it.
+ *
+ * The report is the title of the issue and its description, and it is what
+ * the files the report names are read out of. The reading of the report is
+ * the attribution module's own; the test reads the scope out of the payload
+ * so that a payload copied from the platform can replace the file without
+ * the test being written again.
+ */
+const SCOPE = extractBugScope(
+  `${PAYLOAD.issue?.fields?.summary ?? ''}\n${readTextField(PAYLOAD.issue?.fields?.description) ?? ''}`,
+);
 
 /**
  * The stand-ins of the boundary.
@@ -87,21 +128,14 @@ vi.mock('../../../../../src/llm/client', async () => {
   };
 });
 
-/** The event the platform delivers when an issue is created. */
+/**
+ * The event the platform delivers when an issue is created.
+ *
+ * The base of the event is the payload of the file; the overrides are the
+ * few shapes a test needs to ask about.
+ */
 function event(overrides: Partial<BugCreatedEvent> = {}): BugCreatedEvent {
-  return {
-    eventType: 'avi:jira:created:issue',
-    issue: {
-      key: 'PROJ-114',
-      fields: {
-        issuetype: { name: 'Bug' },
-        summary: 'The export writes one file per invoice',
-        description: 'It happens in src/export/report.ts.',
-        created: '2026-12-02T09:00:00.000Z',
-      },
-    },
-    ...overrides,
-  };
+  return { ...PAYLOAD, ...overrides };
 }
 
 /** The model named the candidate. */
@@ -164,6 +198,53 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
+describe('the payload of the trigger', () => {
+  it('carries the event the trigger is subscribed to', () => {
+    expect(PAYLOAD.eventType).toBe('avi:jira:created:issue');
+  });
+
+  it('carries the event it is of, and nothing else', () => {
+    expect(Object.keys(PAYLOAD).sort()).toEqual(['eventType', 'issue', 'selfGenerated']);
+  });
+
+  it('carries the key of the issue the handler reads', () => {
+    expect(typeof PAYLOAD.issue?.key).toBe('string');
+    expect(PAYLOAD.issue?.key?.trim().length).toBeGreaterThan(0);
+  });
+
+  it('carries the kind of the issue the handler reads', () => {
+    const issuetype = PAYLOAD.issue?.fields?.issuetype;
+    const name = typeof issuetype === 'string' ? issuetype : issuetype?.name;
+    expect(typeof name).toBe('string');
+    // A story and a task are not attributed, so the payload has to carry a
+    // kind the handler attributes.
+    expect(String(name).toLowerCase()).toMatch(/^(bug|incident)$/);
+  });
+
+  it('carries the report the handler reads', () => {
+    expect(typeof PAYLOAD.issue?.fields?.summary).toBe('string');
+    expect(typeof PAYLOAD.issue?.fields?.description).toBe('string');
+  });
+
+  it('carries the moment the issue was created', () => {
+    expect(Number.isNaN(Date.parse(CREATED_AT))).toBe(false);
+  });
+
+  it('is not an event the app caused itself', () => {
+    expect(PAYLOAD.selfGenerated).not.toBe(true);
+  });
+
+  it('names a file, so that the handler has something to look for', () => {
+    expect(SCOPE.paths.length).toBeGreaterThan(0);
+  });
+
+  it('is a payload the handler acts on', async () => {
+    await onBugCreated(PAYLOAD);
+
+    expect(database.candidates.length).toBeGreaterThan(0);
+  });
+});
+
 describe('the handler of the bug report', () => {
   it('stops the event the app itself caused', async () => {
     await onBugCreated(event({ selfGenerated: true }));
@@ -185,7 +266,7 @@ describe('the handler of the bug report', () => {
     await onBugCreated(
       event({
         issue: {
-          key: 'PROJ-114',
+          key: ISSUE_KEY,
           fields: { issuetype: { name: 'Story' }, summary: 'A story' },
         },
       }),
@@ -198,20 +279,20 @@ describe('the handler of the bug report', () => {
   it('attributes nothing when the kind of the issue could not be read', async () => {
     await onBugCreated(
       event({
-        issue: { key: 'PROJ-114', fields: { summary: 'A report without a kind' } },
+        issue: { key: ISSUE_KEY, fields: { summary: 'A report without a kind' } },
       }),
     );
 
     expect(database.candidates).toEqual([]);
     expect(writtenEvents()).toEqual([]);
-    expect(warnings().join('\n')).toContain('the kind of PROJ-114 could not be read');
+    expect(warnings().join('\n')).toContain(`the kind of ${ISSUE_KEY} could not be read`);
   });
 
   it('attributes nothing when the report names no file', async () => {
     await onBugCreated(
       event({
         issue: {
-          key: 'PROJ-114',
+          key: ISSUE_KEY,
           fields: {
             issuetype: { name: 'Bug' },
             summary: 'The export writes one file per invoice',
@@ -234,19 +315,17 @@ describe('the handler of the bug report', () => {
         prKey: 'repo-uuid-1:42',
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
-        occurredAt: new Date('2026-12-02T09:00:00.000Z'),
-        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model' }),
+        occurredAt: new Date(CREATED_AT),
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: SCOPE.paths.length, source: 'model' }),
       },
     ]);
     expect(writtenHistory()).toEqual([
-      [
-        {
-          filePath: 'src/export/report.ts',
-          bugCountDelta: 1,
-          lastBugAt: new Date('2026-12-02T09:00:00.000Z'),
-          lastPrKey: 'repo-uuid-1:42',
-        },
-      ],
+      SCOPE.paths.map((filePath) => ({
+        filePath,
+        bugCountDelta: 1,
+        lastBugAt: new Date(CREATED_AT),
+        lastPrKey: 'repo-uuid-1:42',
+      })),
     ]);
   });
 
@@ -254,7 +333,7 @@ describe('the handler of the bug report', () => {
     await onBugCreated(event());
 
     expect(database.candidates).toEqual([
-      { paths: ['src/export/report.ts'], modulePrefixes: ['src/export'] },
+      { paths: SCOPE.paths, modulePrefixes: SCOPE.modulePrefixes },
     ]);
   });
 
@@ -285,7 +364,7 @@ describe('the handler of the bug report', () => {
 
     expect(writtenEvents()).toEqual([]);
     expect(writtenHistory()).toEqual([]);
-    expect(warnings().join('\n')).toContain('the candidates of PROJ-114 could not be read');
+    expect(warnings().join('\n')).toContain(`the candidates of ${ISSUE_KEY} could not be read`);
   });
 
   it('does not close the loop when the decision could not be written', async () => {
@@ -310,8 +389,8 @@ describe('the handler of the bug report', () => {
         prKey: 'repo-uuid-1:42',
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
-        occurredAt: '2026-12-02T09:00:00.000Z',
-        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model' }),
+        occurredAt: CREATED_AT,
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: 1, source: 'model' }),
       },
     ];
 
@@ -329,7 +408,7 @@ describe('the handler of the bug report', () => {
         prKey: 'repo-uuid-1:42',
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
-        occurredAt: '2026-12-02T09:00:00.000Z',
+        occurredAt: CREATED_AT,
         detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model' }),
       },
     ];
@@ -347,6 +426,8 @@ describe('the handler of the bug report', () => {
     expect(model.answers).toEqual([]);
     expect(writtenEvents()).toEqual([]);
     expect(writtenHistory()).toEqual([]);
-    expect(warnings().join('\n')).toContain('the cache of the attribution of PROJ-114 could not be read');
+    expect(warnings().join('\n')).toContain(
+      `the cache of the attribution of ${ISSUE_KEY} could not be read`,
+    );
   });
 });
