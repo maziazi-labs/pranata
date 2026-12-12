@@ -249,11 +249,11 @@ npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
 
 **The tool to call** is `get-pr-clearance`, with the repository UUID and the
 number of the pull request — `get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })`.
-It answers with the compact payload the panel shows — the outcome, the badge,
-the status, the reason, the findings, the gaps and what it could not tell —
-and the lists are capped at five, each with its total beside it. The full
-steps, the discovery address and the shape of the answer are in
-`JUDGE-GUIDE.md` § 6.
+It answers with the compact payload of the check — the outcome, the badge,
+the status, the reason, the findings, the gaps, their counts and the artifact
+of the answer — and the lists are capped at five, the findings and the gaps
+each with its total beside it. The full steps, the discovery address and the
+shape of the answer are in `JUDGE-GUIDE.md` § 6.
 
 ### Bonus 3 — Best apps with Teamwork Graph integration
 

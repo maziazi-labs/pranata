@@ -185,8 +185,9 @@ list: `read:me`, `read:account`, `offline_access`, `email`, `read:jira-work`,
 `read:component:compass`, `write:scorecard:compass`,
 `read:scorecard:compass`, `write:event:compass`, `read:metric:compass`,
 `read:all:twg` and `write:all:twg`. A client that asks for anything else is
-refused at the authorize step, so a judge who copies a scope from the manifest
-of an app fails to connect.
+refused at the authorize step, so a client that asks for a scope the endpoint
+does not list — the pull request scopes of the pull request app, or the
+`read:graph:*` scopes of the site app — fails to connect.
 
 The permissions the **app** holds are a different thing — they are in
 `permissions` of the manifest, and they are what the app may read on the
@@ -221,16 +222,16 @@ get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })
 Two more arguments are optional: `detailLevel` — `compact` or `full` — and
 `filePath`, the one file to narrow the answer to.
 
-It answers with the compact payload the panel shows — the outcome, the badge,
-the status, the reason, the things to fix, the gaps and what it could not
-tell:
+It answers with the compact payload of the check — the outcome, the badge,
+the status, the reason, the findings, the gaps, their counts and the artifact
+of the answer:
 
 ```json
 {
   "outcome": "fail",
   "badge": "Holding",
   "status": "NEEDS_FIX",
-  "reason": "One acceptance criterion is not addressed by the diff.",
+  "reason": "Holding — 1 thing to fix first",
   "findings": ["…"],
   "findingCount": 1,
   "gaps": [{ "message": "…", "files": ["src/check/pipeline.ts"] }],
@@ -245,10 +246,11 @@ word the panel shows — `Cleared`, `Holding`, `Sent back`, `Behind main`,
 `Merged`, `Checked with gaps`, `Not checked`, `Unknown`; the status is the
 state the app keeps for the pull request — one of `READY_FOR_LEAD`,
 `NEEDS_FIX`, `CHECKED_WITH_GAPS`, `RETURNED_FOR_FIX`, `OUTDATED_WITH_MAIN`,
-`MERGED`. The lists are capped at five in the compact answer and every list
-carries its total beside it, so a caller can tell that a list was cut. A
-caller who may not read the pull request gets one sentence — never the data,
-and never a hint whether the pull request exists.
+`MERGED` — and it is empty when the app keeps no state for the pull request
+yet. The lists are capped at five in the compact answer, and the two lists
+of findings and gaps carry their total beside them, so a caller can tell
+that a list was cut. A caller who may not read the pull request gets one
+sentence — never the data, and never a hint whether the pull request exists.
 
 ## 7. The five-minute walkthrough
 
