@@ -242,15 +242,19 @@ of the answer:
 ```
 
 `outcome` is one of `pass`, `fail`, `unknown`, `skipped`; the badge is the
-word the panel shows — `Cleared`, `Holding`, `Sent back`, `Behind main`,
-`Merged`, `Checked with gaps`, `Not checked`, `Unknown`; the status is the
-state the app keeps for the pull request — one of `READY_FOR_LEAD`,
+word the panel shows for the status below — `Cleared`, `Holding`,
+`Checked with gaps`, `Sent back`, `Behind main`, `Merged`; the status is
+the state the app keeps for the pull request — one of `READY_FOR_LEAD`,
 `NEEDS_FIX`, `CHECKED_WITH_GAPS`, `RETURNED_FOR_FIX`, `OUTDATED_WITH_MAIN`,
 `MERGED`. When the app keeps no state for the pull request yet, the tool
-answers with the failure `not_checked` instead of a payload. The two lists
-of findings and gaps are capped at five in the compact answer, and each
-carries its total beside it, so a caller can tell that a list was cut. A caller who may not read the pull request gets one
-sentence — never the data, and never a hint whether the pull request exists.
+answers with the failure `not_checked` instead of a payload — the panel
+itself then shows `Not checked` or `Unknown`, and neither of those badges
+reaches this answer.
+
+In this answer, the two lists of findings and gaps are capped at five, and
+each carries its total beside it, so a caller can tell that a list was cut.
+A caller who may not read the pull request gets one sentence — never the
+data, and never a hint whether the pull request exists.
 
 ## 7. The five-minute walkthrough
 
