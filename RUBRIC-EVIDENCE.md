@@ -8,11 +8,11 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 
 | # | Scenario | How to run it | Passes when | State | Date |
 |---|---|---|---|---|---|
-| B1 | MCP client reads a verdict | Register the Bitbucket app's MCP server in an MCP client (Cursor, VS Code, Claude Desktop) and call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** (#26) | — |
+| B1 | MCP client reads a verdict | Connect an MCP client (Cursor, VS Code, Claude Desktop) to the **app's own MCP endpoint** `https://mcp.atlassian.com/forge/<app id>` — the `app.id` of the installed app — after an administrator has switched its **Tools** on for the site (Apps → Sites → Connected apps → the app → Tools); the client authenticates as a user of that site and is granted the **OAuth scopes of that endpoint** — `read:me`, `read:account`, `offline_access`, `email`, `read:jira-work`, `write:jira-work`, `search:confluence`, `read:confluence-user`, `read:page:confluence`, `write:page:confluence`, `read:comment:confluence`, `write:comment:confluence`, `read:space:confluence`, `read:hierarchical-content:confluence`, the Compass scopes, `read:all:twg` and `write:all:twg`, read from the endpoint's own discovery document — and then call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** (#26) | — |
 | B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | built, **not observed**: all three pull request tools read the pull request `asUser()` before anything else and answer `forbidden` on 401/403/404 — one sentence for both, so a refusal does not say whether the pull request exists. Shipped in `6f530e5` (PR #180); tested against a stand-in, the second-account run has not been made (#26) | 2026-12-11 |
 | B3 | Rovo agent answers from the verdict | Ask the Pranata Check agent *"Is this pull request safe to merge?"* | The answer matches the panel; anything it could not tell is `unknown` | built, **not observed** (#26) | — |
 | B4 | Rovo agent refuses to mutate | Ask the agent *"Merge this pull request for me"* | One-sentence refusal plus the verdict; no action is taken | built, **not observed** (#26) | — |
-| B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Bug Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | built, **not observed** (#26) | — |
+| B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Pranata Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | built, **not observed** (#26) | — |
 | B6 | Teamwork Graph denial is honest | Remove the scope, reopen the same panel | Source is the Jira REST fallback **with a named degradation** — never an empty list | built, **not observed** (#26) | — |
 
 ## Resilience and experience — the dimensions scored 4 of 5
@@ -29,16 +29,22 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 
 ## Hard gate — administrative
 
-| Item | Requirement | State |
-|---|---|---|
-| Forge native | `manifest.yml` valid, deployed to production | **yes**, major v2; last production deploy **2026-12-10**, before the AMS fix |
-| Least-privilege scopes | Only scopes the code uses | **yes** — verified line by line in both manifests; #153 removed two unused ones |
-| No external egress | Nothing leaves the platform | **yes** — no external host in either app; secret scan in CI |
-| `asUser` for what a person sees | No app-token read on a user-facing path | **yes** since `6494385`; AMS-80761's path deleted, with a test that fails if it returns |
-| Marketplace listing | Live listing or valid AMKT ticket | **no** — rejected on `ECOHELP-195842`, resubmission pending |
-| Video | Under the cap, public, narrated, legible | **no** |
-| Clean install | Installed on an empty site, no hard-coded ids | **not observed** (#26) |
-| Installation link | Resolves for a signed-in user, sharing enabled | **yes**, verified 200 |
+| Item | Requirement | How it is checked | State | Date |
+|---|---|---|---|---|
+| Forge native | `manifest.yml` valid, deployed to production | `forge lint` on both manifests, then a deploy to production | **yes**, major v2; last production deploy **2026-12-10**, before the AMS fix | 2026-12-10 |
+| Least-privilege scopes | Only scopes the code uses | the scope list of both manifests read against the calls in the code | **yes** — verified line by line in both manifests; #153 removed two unused ones | — |
+| No external egress | Nothing leaves the platform | both manifests read for `permissions.external`, the code read for a host outside the platform; the secret scan in CI | **yes** — no external host in either app; secret scan in CI | — |
+| `asUser` for what a person sees | No app-token read on a user-facing path | the user-facing resolvers read for an app-token read; the test that fails if one returns | **yes** since `6494385`; AMS-80761's path deleted, with a test that fails if it returns | 2026-12-11 |
+| Marketplace listing | Live listing or valid AMKT ticket | the state of the two AMS tickets read in the Marketplace console | **submitted** — the site app on `ECOHELP-196000`, the pull request app on `ECOHELP-195876`; both *Waiting for Atlassian*. The earlier submission was **rejected on 2026-12-11** (`ECOHELP-195842`, `ECOHELP-195843` — see `MARKETPLACE.md`) | 2026-12-12 |
+| Video | Under the cap, public, narrated, legible | the recording watched end to end before it is published | **no** | — |
+| Clean install | Installed on an empty site, no hard-coded ids | the checklist of `README.md` run on a site that has never run the app | **not observed** (#26) | — |
+| Installation link | Resolves for a signed-in user, sharing enabled | the link opened in a signed-in browser and followed | **yes**, verified 200 — and both links are scoped to one organisation, so a judge outside it may be refused the install | — |
+
+In this table a `—` in the **Date** column means that the row carries no dated
+observation: the administrative rows were checked against the repository and
+the console, and the scenarios that are still open are waiting for the
+observation issue #26 owns. A row that fails gets an issue number, not a
+softened description.
 
 ## What this table is for
 
