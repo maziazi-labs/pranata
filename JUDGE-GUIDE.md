@@ -132,7 +132,132 @@ that open and close it:
 A pull request whose description carries no criteria holds no contract, and
 the app says so instead of pretending.
 
-## 6. The five-minute walkthrough
+## 6. The MCP tools — how a client connects
+
+The product ships **four read-only MCP tools**. They are served by the
+**app's own endpoint**, and the product is two apps, so there are two
+endpoints:
+
+```
+https://mcp.atlassian.com/forge/<app id>
+```
+
+`<app id>` is the **UUID part** of the app's `app.id`: the manifest writes
+the id as `ari:cloud:ecosystem::app/<uuid>`, and the endpoint takes the
+`<uuid>` after the last `/`.
+
+| App | `app.id` in the manifest | the endpoint |
+|---|---|---|
+| *Pranata (Bitbucket)* — the pull request app | `ari:cloud:ecosystem::app/11d23f12-7b9b-4676-8b64-932039de18c7` | `https://mcp.atlassian.com/forge/11d23f12-7b9b-4676-8b64-932039de18c7` |
+| *Pranata* — the site app | `ari:cloud:ecosystem::app/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f` | `https://mcp.atlassian.com/forge/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f` |
+
+An app installed from source gets **other** ids — they are generated when the
+app is created — so the endpoint is read from the manifest of the app that was
+installed (`app.id` in `apps/bitbucket/manifest.yml` and
+`apps/site/manifest.yml`). There is **no shared address**: a client pointed
+at another app's id gets that app's tools, and only those.
+
+**Step 1 — an administrator opens the tools for the installation.** They are
+off by default. In the Atlassian admin console: *Apps → Sites → Connected
+apps → the app → Tools*, and switch the tools of the app on.
+
+**Step 2 — the client connects, and the person signs in.** The endpoint
+speaks OAuth 2.1 with PKCE; the client runs the flow against Atlassian and
+the person signs in as a user of the site. The discovery document of the
+endpoint is
+
+```
+https://mcp.atlassian.com/.well-known/oauth-protected-resource/forge/<app id>
+```
+
+Until the client holds a token, the endpoint answers `401` with a
+`WWW-Authenticate` header that names the resource metadata — that is the
+answer of an unauthenticated call, and it is what a client shows before the
+sign-in.
+
+The OAuth scopes are the ones the endpoint itself lists, in `scopes_supported`
+of that discovery document. The two endpoints of Pranata answer with the same
+list: `read:me`, `read:account`, `offline_access`, `email`, `read:jira-work`,
+`write:jira-work`, `search:confluence`, `read:confluence-user`,
+`read:page:confluence`, `write:page:confluence`, `read:comment:confluence`,
+`write:comment:confluence`, `read:space:confluence`,
+`read:hierarchical-content:confluence`, `write:component:compass`,
+`read:component:compass`, `read:scorecard:compass`,
+`write:scorecard:compass`, `read:event:compass`, `read:metric:compass`,
+`read:all:twg` and `write:all:twg`. A client that asks for anything else is
+refused at the authorize step, so a client that asks for a scope the endpoint
+does not list — the pull request scopes of the pull request app, or the
+`read:graph:*` scopes of the site app — fails to connect.
+
+The permissions the **app** holds are a different thing — they are in
+`permissions` of the manifest, and they are what the app may read on the
+site. The **tools** are read-only whatever the app holds: none of them
+writes, runs a model or spends a credit.
+
+```jsonc
+// Cursor — MCP settings panel
+{ "mcpServers": { "pranata": { "url": "https://mcp.atlassian.com/forge/<app id>" } } }
+
+// VS Code — mcp.json
+{ "servers": { "pranata": { "url": "https://mcp.atlassian.com/forge/<app id>", "type": "http" } } }
+```
+
+```bash
+# Claude Code
+claude mcp add --transport http pranata https://mcp.atlassian.com/forge/<app id>
+# any other client
+npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
+```
+
+**Step 3 — call a tool.** The four are `get-pr-clearance`, `get-reading-guide`,
+`find-probable-cause` and `compile-pr-brief`; the first three live in the
+pull request app and the last in the site app. The one to call first is
+`get-pr-clearance`, which names the pull request with the repository UUID and
+the number of the pull request:
+
+```
+get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })
+```
+
+Two more arguments are optional: `detailLevel` — `compact` or `full` — and
+`filePath`, the one file to narrow the answer to.
+
+It answers with the compact payload of the check — the outcome, the badge,
+the status, the reason, the findings, the gaps, their counts, the artifact of
+the answer and the degradation list:
+
+```json
+{
+  "outcome": "fail",
+  "badge": "Holding",
+  "status": "NEEDS_FIX",
+  "reason": "Holding — 1 thing to fix first",
+  "findings": ["…"],
+  "findingCount": 1,
+  "gaps": [{ "message": "…", "files": ["src/check/pipeline.ts"] }],
+  "gapCount": 1,
+  "artifact": { "ref": "pr:<uuid>:45:state", "commitSha": "…", "decidedAt": "…" },
+  "degraded": []
+}
+```
+
+`outcome` is one of `pass`, `fail`, `unknown`, `skipped`; the badge is the
+word the panel shows for the status below — `Cleared`, `Holding`,
+`Checked with gaps`, `Sent back`, `Behind main`, `Merged`; the status is
+the state the app keeps for the pull request — one of `READY_FOR_LEAD`,
+`NEEDS_FIX`, `CHECKED_WITH_GAPS`, `RETURNED_FOR_FIX`, `OUTDATED_WITH_MAIN`,
+`MERGED`. When the app keeps no state for the pull request yet, the tool
+answers with the failure `not_checked` instead of a payload, and the panel
+shows `Not checked`. When the state could not be read, the tool answers with
+the failure `store_unreadable` and the panel shows `Unknown`. Neither of
+those badges reaches this answer.
+
+In this answer, the two lists of findings and gaps are capped at five, and
+each carries its total beside it, so a caller can tell that a list was cut.
+A caller who may not read the pull request gets one sentence — never the
+data, and never a hint whether the pull request exists.
+
+## 7. The five-minute walkthrough
 
 Open these, in this order. No number is claimed anywhere in it — what the app
 says on the screen is the evidence.
@@ -146,7 +271,7 @@ says on the screen is the evidence.
 | 5 | a pull request that touches the files the merged one changed | the overlap radar comments on it **which files the two share**, and moves it to "behind `main`" |
 | 6 | the pull request panel again | what the app **cannot** see, said out loud, with the reason, while the deterministic part still runs |
 
-## 7. The four degradations, one at a time
+## 8. The four degradations, one at a time
 
 Turn each dependency off deliberately, open a pull request, and read the
 state of the check from the panel. A check that cannot read a dependency must
@@ -164,7 +289,7 @@ than a review can hold. The check must still finish, and the text it sent to
 the model must say **what it left out** — a compacted diff is never presented
 as the whole change.
 
-## 8. What you will *not* find, and why
+## 9. What you will *not* find, and why
 
 | It is not there | Why |
 |---|---|
@@ -172,7 +297,7 @@ as the whole change.
 | A delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read it — so there is none rather than an empty chart. |
 | A number about latency or time saved | none has been measured. The procedure is in `README.md` § "Measuring Credits and Handler Timings"; the log it fills in is `MEASUREMENT-LOG.md`. |
 
-## 9. Where to read more
+## 10. Where to read more
 
 | Document | What it holds |
 |---|---|
