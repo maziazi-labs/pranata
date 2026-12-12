@@ -182,8 +182,8 @@ list: `read:me`, `read:account`, `offline_access`, `email`, `read:jira-work`,
 `read:page:confluence`, `write:page:confluence`, `read:comment:confluence`,
 `write:comment:confluence`, `read:space:confluence`,
 `read:hierarchical-content:confluence`, `write:component:compass`,
-`read:component:compass`, `write:scorecard:compass`,
-`read:scorecard:compass`, `write:event:compass`, `read:metric:compass`,
+`read:component:compass`, `read:scorecard:compass`,
+`write:scorecard:compass`, `read:event:compass`, `read:metric:compass`,
 `read:all:twg` and `write:all:twg`. A client that asks for anything else is
 refused at the authorize step, so a client that asks for a scope the endpoint
 does not list — the pull request scopes of the pull request app, or the
@@ -246,10 +246,10 @@ word the panel shows — `Cleared`, `Holding`, `Sent back`, `Behind main`,
 `Merged`, `Checked with gaps`, `Not checked`, `Unknown`; the status is the
 state the app keeps for the pull request — one of `READY_FOR_LEAD`,
 `NEEDS_FIX`, `CHECKED_WITH_GAPS`, `RETURNED_FOR_FIX`, `OUTDATED_WITH_MAIN`,
-`MERGED` — and it is empty when the app keeps no state for the pull request
-yet. The lists are capped at five in the compact answer, and the two lists
-of findings and gaps carry their total beside them, so a caller can tell
-that a list was cut. A caller who may not read the pull request gets one
+`MERGED`. When the app keeps no state for the pull request yet, the tool
+answers with the failure `not_checked` instead of a payload. The two lists
+of findings and gaps are capped at five in the compact answer, and each
+carries its total beside it, so a caller can tell that a list was cut. A caller who may not read the pull request gets one
 sentence — never the data, and never a hint whether the pull request exists.
 
 ## 7. The five-minute walkthrough
