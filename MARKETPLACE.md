@@ -27,7 +27,7 @@ Handler Timings".
 | | Listing 1 | Listing 2 |
 |---|---|---|
 | App name | **Pranata** | **Pranata Bitbucket** |
-| Forge app | "Pranata" — the site app (Jira, Confluence) | "Pranata (Bitbucket)" — the pull request app |
+| Forge app | "Pranata" — the site app (Jira, Confluence) | "Pranata Bitbucket" — the pull request app |
 | App ID | `2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f` | `11d23f12-7b9b-4676-8b64-932039de18c7` |
 | Products | Jira, Confluence | Bitbucket |
 | Listing kind | a normal installable listing | an **informational** listing |
@@ -475,6 +475,21 @@ The same three notes as in listing 1, because the same code answers them:
 ---
 
 ## The Privacy & Security tab, and the steps to resubmit
+
+**The state of the two listings, as observed on 2026-12-12.**
+
+| Listing | Ticket | State |
+|---|---|---|
+| *Pranata* — the site app (Jira, Confluence) | `ECOHELP-196000` | *Waiting for Atlassian* |
+| *Pranata Bitbucket* — the pull request app | `ECOHELP-195876` | *Waiting for Atlassian* |
+
+Both tickets were opened after the Marketplace **rejected** *Pranata* on
+2026-12-11 — the rejection and its required actions are written down below.
+The two older AMS tickets, `ECOHELP-195842` (the Forge security questionnaire)
+and `ECOHELP-195843` (partner verification), belong to **that rejected
+submission** and are the tickets the steps below name. They are not the
+tickets of the current listings: those are `ECOHELP-196000` and
+`ECOHELP-195876`.
 
 The Marketplace rejected **Pranata** on 2026-12-11. The ticket names three
 required actions that were still open — partner verification, the Privacy &
