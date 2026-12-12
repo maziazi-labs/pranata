@@ -249,7 +249,7 @@ npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
 ```
 
 **The tool to call** is `get-pr-clearance`, with the repository UUID and the
-number of the pull request — the call is
+number of the pull request —
 `get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })`.
 It answers with the compact payload of the check — the outcome, the badge,
 the status, the reason, the findings, the gaps, their counts, the artifact of
