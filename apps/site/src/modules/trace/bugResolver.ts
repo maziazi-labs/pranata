@@ -63,7 +63,9 @@ resolver.define<BugPanelPayload, BugTraceAnswer>('getBugTrace', async ({ payload
 });
 
 /**
- * Assigns a bug to the author of the pull request it was traced to.
+ * Assigns a bug to the person the panel names — the likely owner of the bug,
+ * which this app reads out of the issues that mention the modules the report
+ * names. This app may not read a pull request, so it names none.
  *
  * @returns what the assignment did
  */
