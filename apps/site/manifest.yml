@@ -43,11 +43,11 @@ modules:
     # The resolver of the Bug Trace panel — the panel of the Trace module a
     # Jira issue carries. It defines two things: one that reads the bug, the
     # issues that mention the modules the report names — each module being
-    # the two directories around a file the report names — and the workload
-    # of the likely owner, and one that assigns the bug to the person the
-    # panel names. The reading one writes nothing; the writing one writes
-    # only when a person pressed the button, and it writes with the
-    # permissions of the person who pressed it.
+    # the first two directories of the path of a file the report names — and
+    # the workload of the likely owner, and one that assigns the bug to the
+    # person the panel names. The reading one writes nothing; the writing
+    # one writes only when a person pressed the button, and it writes with
+    # the permissions of the person who pressed it.
     - key: pranata-bug-resolver
       handler: modules/trace/bugResolver.handler
     # The resolver of the PR Criteria Brief panel — the panel that compiles
