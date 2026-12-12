@@ -600,49 +600,83 @@ those was measured, so none of them is claimed.
 
 ---
 
-## The deploy rule — the site app is a major version
+## The deploy rule — the site app is a major version in development
 
 ```
 $ cd apps/site && forge lint
-apps/site/manifest.yml
-0:0  approval  This deployment triggers a major version upgrade in the default
-      environment because: Change due to scope modification
-      MAJOR_VERSION_RULE
+/Users/maziazi/orca/workspaces/pranata/mojarra-209/apps/site/manifest.yml
+0:0     approval This deployment triggers a major version upgrade in the default environment because: Change due to scope modification
+For more information, see: https://go.atlassian.com/forge-major-app-version-upgrades  MAJOR_VERSION_RULE
+
 ⚠ 1 issue (0 errors, 0 warnings, 1 approval)
+  Issue found is not automatically fixable with forge lint.
 ```
 
-**Deploying the site app is a major version upgrade, and that is not a choice
-made at deploy time — it follows from the scope change of PR #160 (issue
-#153), which removed `read:graph:team:atlassian` and `storage:app`.** The
-deployed version still carries the scopes that were removed, so the next
-deploy of the site app bumps the major version. The pull request app lints
-clean: its deploy carries no such risk.
+```
+$ cd apps/site && forge settings list
+│ default-environment │ Change your default development environment │ development │
+```
 
-**Both listings are with Atlassian** — the site app on `ECOHELP-196000`, the
-pull request app on `ECOHELP-195876` — and a major version bump of an app
-whose listing is under review can reset that review or force a new
-submission. The decision to deploy, or to wait, belongs to the owner; the
-rule is written down here so that nobody deploys the site app by accident.
+```
+$ cd apps/site && forge lint -e production
+No issues found.
+```
+
+**The lint compares the manifest against the last deployed version of the
+environment, and the two environments differ.** The default environment is
+the development one, so the output above is the development one. The last
+development version is the major version 2 (deployed 2026-12-04T03:21:29.024Z)
+and it still carries the six scopes the manifest had before the two changes
+below, so the next **development** deploy of the site app is a major version
+upgrade and needs `forge deploy --approve MAJOR_VERSION_RULE`. The last
+production version is the major version 3 (deployed 2026-12-11T03:52:34.220Z)
+and it already carries exactly the five scopes the manifest declares, so **a
+production deploy of the site app today is a minor version** and needs no
+approval.
+
+**The bump is not a choice made at deploy time — it follows from two scope
+changes: PR #160 (issue #153) removed `read:graph:team:atlassian` and
+`storage:app`, and PR #161 (issue #158) added `read:graph:user:atlassian`.
+The platform counts the removal of a scope and the addition of one as the
+same trigger.** The pull request app lints clean in both environments — the
+`forge lint` in `apps/bitbucket` reports `No issues found.` — so its deploy
+is a minor version in either of them.
+
+**The listing is not live yet**: `RUBRIC-EVIDENCE.md` records the Marketplace
+listing as *rejected on `ECOHELP-195842`, resubmission pending*, and the six
+steps above are that resubmission. The decision to deploy, or to wait, belongs
+to the owner; the rule is written down here so that nobody deploys the site
+app by accident.
 
 ### The order to follow if the site app must be deployed before 22 December 2026
 
-1. **Deploy the pull request app first.** It lints clean, so it is a minor
-   version, and it does not touch either review.
-2. **Then deploy the site app**, and **comment on `ECOHELP-196000` right
-   after the deploy** with the new version and the reason — the scope change
-   of #153. The reviewer then reads the bump in the ticket instead of
-   discovering it in the console.
-3. **Check the listing for a version it names** (Marketplace → the listing),
-   so the listing and the console agree on what is deployed.
-4. **Check the two installation links again** (`README.md` § setup, step 7):
-   they are scoped to one organisation, and a deploy is the moment to confirm
-   that a signed-in user still resolves them.
-5. **Do not resubmit or touch the pull request app's listing** in the same
+Every step below is the human's: a deploy and a click in the developer
+console are not the worker's.
+
+1. **Deploy the pull request app first.** It lints clean in both
+   environments, so it is a minor version.
+2. **Then deploy the site app to production** (`forge deploy -e production`).
+   It is a minor version, because the production major version already
+   carries the scopes of the manifest. If a scope changes before that
+   deploy, the deploy becomes a major version and needs
+   `--approve MAJOR_VERSION_RULE`.
+3. **Comment on the ticket that carries the rejection, `ECOHELP-195842`**,
+   with the new version and the reason — the two scope changes of #160 and
+   #161 — so that whoever reads the resubmission reads the deploy in the
+   ticket instead of discovering it in the console.
+4. **Check the listing for a version it names** — in the developer console,
+   open the app's listing — so the listing and the console agree on what is
+   deployed.
+5. **Check the two installation links again** (`README.md` § setup, step 7):
+   they are scoped to one organization. A deploy does not change them — they
+   are share tokens, and the developer console can revoke and reissue them at
+   any time — so this is a check of the links, not of the deploy.
+6. **Do not resubmit or touch the pull request app's listing** in the same
    breath — one change per review, so a reset is traceable to one cause.
 
 If the site app does **not** have to be deployed before the deadline, the
-safer order is the opposite one: leave it alone until the review is closed,
-because the review is worth more than the deploy.
+safer order is the opposite one: leave it alone until the resubmission is
+done, because the resubmission is worth more than the deploy.
 
 ---
 
