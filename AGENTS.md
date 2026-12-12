@@ -26,7 +26,7 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 5. **[`docs/RUBRIC-EVIDENCE.md`](docs/RUBRIC-EVIDENCE.md)** — what has been observed, and what has not.
 6. **[`MARKETPLACE.md`](MARKETPLACE.md)** — the listing copy and the console steps of a resubmission.
 
-**Local working notes — these live in `docs/` but are gitignored, so they are not in the repository and may be absent in a fresh clone. They are the maintainer's notes, not the contract; where they differ from the tracked files above, the tracked file wins.**
+**Local working notes — the six notes below live in `docs/` but are gitignored, so they are not in the repository and may be absent in a fresh clone. The other documents in `docs/` are tracked and are part of the repository. The notes are the maintainer's, not the contract; where they differ from the tracked files above, the tracked file wins.**
 
 1. `docs/00-PLATFORM-CONSTRAINTS.md` — what the Forge platform actually does, and where the code holds the constraint.
 2. `docs/04-EXECUTION-RULES.md` — twelve rules, each with the specific failure it prevents. Treat as a review checklist.
@@ -66,7 +66,7 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 
 ## Scope discipline
 
-- One PR per row in [`docs/05-PLAN.md`](docs/05-PLAN.md). Do not merge two.
+- One PR per row in `docs/05-PLAN.md`. Do not merge two.
 - Do not add features that are not in the plan.
 - If you believe the plan is wrong, say so and stop. Do not improve it silently.
 

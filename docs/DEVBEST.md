@@ -289,6 +289,9 @@ Security tab and the console steps of the resubmission are written down in
 Three things are absent on purpose. A judge who reads this section knows the
 product was not hiding a hole behind a claim.
 
+The paths under `src/` and `apps/` in the last column are relative to the root
+of the repository; a path that names another document is relative to this one.
+
 | It is not there | Why | Where it is decided |
 |---|---|---|
 | a delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read that database — an empty chart dressed as a result is worse than no chart | `../CLEARED.md` § 7 |

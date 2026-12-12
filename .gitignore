@@ -46,6 +46,8 @@ GOAL.md
 
 # The judge-facing documents of the submission live in docs/ and are part of
 # the repository: a judge reads them after a clone, so they are not ignored.
+# Each one is named here on purpose: a new document in docs/ needs a line of
+# its own, or it is ignored and invisible in a clone.
 !docs/JUDGE-GUIDE.md
 !docs/DEVBEST.md
 !docs/RUBRIC-EVIDENCE.md

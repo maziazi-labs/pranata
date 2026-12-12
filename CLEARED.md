@@ -277,6 +277,7 @@ the reason, not the absence.
 | `MARKETPLACE.md` | the listing copy and the console steps | yes |
 | `docs/RUBRIC-EVIDENCE.md` | what has been observed, and what has not | yes |
 | `docs/MEASUREMENT-LOG.md` | the log the credits and the timings are written into | yes |
+| `docs/DEMO-BEATS.md` | the beat sheet of the five-minute demo | yes |
 | `AGENTS.md` | the rules for an agent that works in this repository | yes |
 | `docs/00-PLATFORM-CONSTRAINTS.md`, `docs/02-SPEC.md`, `docs/03-USE-CASES.md`, `docs/04-EXECUTION-RULES.md`, `docs/05-PLAN.md`, `docs/08-NAMING.md` | the working notes of the maintainer | **no — local only, by `.gitignore`** |
 
