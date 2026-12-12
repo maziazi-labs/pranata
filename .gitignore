@@ -43,3 +43,11 @@ docs/**/*.md
 
 # The local goal tracker of the maintainer (never committed)
 GOAL.md
+
+# The judge-facing documents of the submission live in docs/ and are part of
+# the repository: a judge reads them after a clone, so they are not ignored.
+!docs/JUDGE-GUIDE.md
+!docs/DEVBEST.md
+!docs/RUBRIC-EVIDENCE.md
+!docs/DEMO-BEATS.md
+!docs/MEASUREMENT-LOG.md

@@ -124,14 +124,14 @@ the thing we asked for?**
   two databases, because the platform does not let one app hold both a pull
   request scope and a site scope. The bridge that carries the copy is tracked
   as issue `#204`. The product says so out loud rather than pretending
-  (`README.md`, `CLEARED.md` § 1).
+  (`../README.md`, `../CLEARED.md` § 1).
 - Every number the product could show is an **aggregate over
   `delivery_event` computed at read time**, never stored pre-computed.
 
 **And it refuses to claim what it does not have.** There is no figure of a
 latency or a time saved anywhere in this repository, because none has been
 measured. The procedure that produces them is written down
-(`README.md` § "Measuring Credits and Handler Timings"), and the log they go
+(`../README.md` § "Measuring Credits and Handler Timings"), and the log they go
 into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `[…]`.
 
 ## 5. Innovation (20%)
@@ -175,7 +175,7 @@ out loud **what it cannot see**.
 
 The data is seeded and the app is pre-warmed before the recording, so the
 first frame is an answer rather than a spinner
-(`README.md` § "The Five-Minute Demo"). No performance figure appears in the
+(`../README.md` § "The Five-Minute Demo"). No performance figure appears in the
 video, because none has been measured.
 
 **Link to the video:** `[…]`
@@ -282,7 +282,7 @@ graph read is denied, the product falls back to the Jira REST API and
 A valid review ticket is what this prize asks for; the live listing follows
 when Atlassian approves it. The listing copy, the answers of the Privacy &
 Security tab and the console steps of the resubmission are written down in
-`MARKETPLACE.md`.
+`../MARKETPLACE.md`.
 
 ## 8. The honest gaps
 
@@ -291,11 +291,11 @@ product was not hiding a hole behind a claim.
 
 | It is not there | Why | Where it is decided |
 |---|---|---|
-| a delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read that database — an empty chart dressed as a result is worse than no chart | `CLEARED.md` § 7 |
+| a delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read that database — an empty chart dressed as a result is worse than no chart | `../CLEARED.md` § 7 |
 | a pull request named on the Jira issue panel | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment | `apps/site/src/modules/trace/README.md` |
 | any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
-| the arrow from a filed bug to the next pull request | the history of a bug is empty in **both** databases — the site app's attribution finds no candidates, because the candidates live in the other app's database, so it never writes the history, and the pull request app reads an empty table. The platform gives the two apps two databases, so the ranking weighs the history of no file today; the bridge that carries the copy is tracked as issue `#204` | `CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
-| the drift of a requirement in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the modal says *"Couldn't tell the drift — the ticket could not be read."* The criteria reach that app as the brief, carried by a person into the description of the pull request; the split is what the modal offers when the drift is known | `CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
+| the arrow from a filed bug to the next pull request | the history of a bug is empty in **both** databases — the site app's attribution finds no candidates, because the candidates live in the other app's database, so it never writes the history, and the pull request app reads an empty table. The platform gives the two apps two databases, so the ranking weighs the history of no file today; the bridge that carries the copy is tracked as issue `#204` | `../CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
+| the drift of a requirement in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the modal says *"Couldn't tell the drift — the ticket could not be read."* The criteria reach that app as the brief, carried by a person into the description of the pull request; the split is what the modal offers when the drift is known | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 
 ## 9. The form, field by field
 
@@ -303,7 +303,7 @@ product was not hiding a hole behind a claim.
 |---|---|
 | Title | *Pranata — PR context engineering for Atlassian* |
 | Category | Apps for Software Teams |
-| Installation link | the link of **Pranata Bitbucket** (`README.md` § setup, step 7) |
+| Installation link | the link of **Pranata Bitbucket** (`../README.md` § setup, step 7) |
 | Instructions | the second link (the site app) **and** `JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
 | Technologies | Forge, `@forge/llm`, `@forge/kvs`, `@forge/sql`, `rovo:agent`, `rovo:mcp`, Teamwork Graph, Jira REST fallback |
 | Repository | `https://github.com/maziazi-labs/pranata` |

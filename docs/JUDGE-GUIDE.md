@@ -11,7 +11,7 @@ workspace.
 let one Forge app hold a pull request scope and a site scope at the same
 time, so Pranata is published twice: *Pranata Bitbucket* reads pull
 requests, and *Pranata* reads Jira and Confluence. The installation links
-for both are in `README.md` § "Setup & Local Development", step 7 — the
+for both are in `../README.md` § "Setup & Local Development", step 7 — the
 submission carries one of them in the installation-link field and the other in
 the instructions field.
 
@@ -295,17 +295,17 @@ as the whole change.
 |---|---|
 | A pull request named on a Jira issue panel | the site app may not read Bitbucket — the platform forbids a site scope and a pull request scope in one app. The panel names the **likely owner** instead, measured, with their workload, and one click that assigns the bug. |
 | A delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read it — so there is none rather than an empty chart. |
-| A number about latency or time saved | none has been measured. The procedure is in `README.md` § "Measuring Credits and Handler Timings"; the log it fills in is `MEASUREMENT-LOG.md`. |
+| A number about latency or time saved | none has been measured. The procedure is in `../README.md` § "Measuring Credits and Handler Timings"; the log it fills in is `MEASUREMENT-LOG.md`. |
 
 ## 10. Where to read more
 
 | Document | What it holds |
 |---|---|
-| `CLEARED.md` | the specification: the loop, the surfaces, the verdict and the gate, the degradation contract, the data |
-| `README.md` | the product, the setup, the runbooks of the demo and the measurement |
-| `MARKETPLACE.md` | the listing copy and the console steps of a resubmission |
+| `../CLEARED.md` | the specification: the loop, the surfaces, the verdict and the gate, the degradation contract, the data |
+| `../README.md` | the product, the setup, the runbooks of the demo and the measurement |
+| `../MARKETPLACE.md` | the listing copy and the console steps of a resubmission |
 | `RUBRIC-EVIDENCE.md` | every scenario a reviewer can run, and which of them has been observed |
-| `AGENTS.md` | the rules an agent works under in this repository |
+| `../AGENTS.md` | the rules an agent works under in this repository |
 
 **On the MCP tools.** § 6 of this guide — "The MCP tools — how a client
 connects" — is the section that owns them. It tells a judge how to point a

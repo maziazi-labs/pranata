@@ -1,7 +1,7 @@
 # The measurement log
 
 Every figure this repository may publish is written here first, and only
-copied into `README.md`, `MARKETPLACE.md` or the submission once it has been
+copied into `../README.md`, `../MARKETPLACE.md` or the submission once it has been
 measured. **A blank cell is not a zero.** An empty table is the honest state
 of a measurement that has not been made, and it is the reason no latency or
 time-saved figure appears anywhere in this repository yet.
@@ -92,7 +92,7 @@ A row is filled in only when somebody ran it and recorded what happened.
 
 A site that has never run this app before, administered by a **different**
 Atlassian account than the one that built it. The runbook is
-`README.md` § "Verifying a Clean, Cross-Account Install (Checklist)".
+`../README.md` § "Verifying a Clean, Cross-Account Install (Checklist)".
 
 | Step | Done | What happened | Note |
 |---|---|---|---|
@@ -117,5 +117,5 @@ Atlassian account than the one that built it. The runbook is
 > produces the number; this log holds it; only then does it reach the
 > README, the listing and the submission.
 
-If a figure is still `—` here, it does not appear in `README.md`,
-`MARKETPLACE.md` or `DEVBEST.md` either.
+If a figure is still `—` here, it does not appear in `../README.md`,
+`../MARKETPLACE.md` or `DEVBEST.md` either.

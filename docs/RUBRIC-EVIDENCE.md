@@ -35,9 +35,9 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 | Least-privilege scopes | Only scopes the code uses | the scope list of both manifests read against the calls in the code | **yes** — verified line by line in both manifests; #153 removed two unused ones | — |
 | No external egress | Nothing leaves the platform | both manifests read for `permissions.external`, the code read for a host outside the platform; the secret scan in CI | **yes** — no external host in either app; secret scan in CI | — |
 | `asUser` for what a person sees | No app-token read on a user-facing path | the user-facing resolvers read for an app-token read; the test that fails if one returns | **yes** since `6494385`; AMS-80761's path deleted, with a test that fails if it returns | 2026-12-11 |
-| Marketplace listing | Live listing or valid AMKT ticket | the state of the two AMS tickets read in the Marketplace console | **submitted** — the site app on `ECOHELP-196000`, the pull request app on `ECOHELP-195876`; both *Waiting for Atlassian*. The earlier submission was **rejected on 2026-12-11** (`ECOHELP-195842`, `ECOHELP-195843` — see `MARKETPLACE.md`) | 2026-12-12 |
+| Marketplace listing | Live listing or valid AMKT ticket | the state of the two AMS tickets read in the Marketplace console | **submitted** — the site app on `ECOHELP-196000`, the pull request app on `ECOHELP-195876`; both *Waiting for Atlassian*. The earlier submission was **rejected on 2026-12-11** (`ECOHELP-195842`, `ECOHELP-195843` — see `../MARKETPLACE.md`) | 2026-12-12 |
 | Video | Under the cap, public, narrated, legible | the recording watched end to end before it is published | **no** | — |
-| Clean install | Installed on an empty site, no hard-coded ids | the checklist of `README.md` run on a site that has never run the app | **not observed** (#26) | — |
+| Clean install | Installed on an empty site, no hard-coded ids | the checklist of `../README.md` run on a site that has never run the app | **not observed** (#26) | — |
 | Installation link | Resolves for a signed-in user, sharing enabled | the link opened in a signed-in browser and followed | **yes**, verified 200 — and both links are scoped to one organisation, so a judge outside it may be refused the install | — |
 
 In this table a `—` in the **Date** column means that the row carries no dated
