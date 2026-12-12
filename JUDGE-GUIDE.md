@@ -247,9 +247,10 @@ word the panel shows for the status below — `Cleared`, `Holding`,
 the state the app keeps for the pull request — one of `READY_FOR_LEAD`,
 `NEEDS_FIX`, `CHECKED_WITH_GAPS`, `RETURNED_FOR_FIX`, `OUTDATED_WITH_MAIN`,
 `MERGED`. When the app keeps no state for the pull request yet, the tool
-answers with the failure `not_checked` instead of a payload — the panel
-itself then shows `Not checked` or `Unknown`, and neither of those badges
-reaches this answer.
+answers with the failure `not_checked` instead of a payload, and the panel
+shows `Not checked`. When the state could not be read, the tool answers with
+the failure `store_unreadable` and the panel shows `Unknown`. Neither of
+those badges reaches this answer.
 
 In this answer, the two lists of findings and gaps are capped at five, and
 each carries its total beside it, so a caller can tell that a list was cut.

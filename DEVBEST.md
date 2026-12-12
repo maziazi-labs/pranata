@@ -252,8 +252,8 @@ number of the pull request — `get-pr-clearance({ repoUuid: "<uuid>", prId: 45 
 It answers with the compact payload of the check — the outcome, the badge,
 the status, the reason, the findings, the gaps, their counts and the artifact
 of the answer — and in that answer the two lists of findings and gaps are
-capped at five, each with its total beside it. The full steps, the discovery address and the
-shape of the answer are in `JUDGE-GUIDE.md` § 6.
+capped at five, each with its total beside it. The full steps, the discovery
+address and the shape of the answer are in `JUDGE-GUIDE.md` § 6.
 
 ### Bonus 3 — Best apps with Teamwork Graph integration
 
