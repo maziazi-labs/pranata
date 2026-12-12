@@ -1,8 +1,8 @@
 # The reasoning layer
 
 The only place in `src/` that asks a model a question, and the only place that
-spends credits. `docs/` is gitignored, so this file is the contract a
-reviewer needs.
+spends credits. The maintainer's notes in `docs/` are gitignored, so this
+file is the contract a reviewer needs.
 
 | File | What it holds |
 |---|---|
