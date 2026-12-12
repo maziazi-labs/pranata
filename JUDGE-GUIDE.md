@@ -223,8 +223,8 @@ Two more arguments are optional: `detailLevel` — `compact` or `full` — and
 `filePath`, the one file to narrow the answer to.
 
 It answers with the compact payload of the check — the outcome, the badge,
-the status, the reason, the findings, the gaps, their counts and the artifact
-of the answer:
+the status, the reason, the findings, the gaps, their counts, the artifact of
+the answer and the degradation list:
 
 ```json
 {

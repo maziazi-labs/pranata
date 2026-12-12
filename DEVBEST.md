@@ -219,13 +219,14 @@ the `rovo:mcp` modules of both manifests.
 
 **How a client connects — the three steps, in order.**
 
-1. **The endpoint is the app's own:** `https://mcp.atlassian.com/forge/<app id>`,
-   where `<app id>` is the **UUID part** of the app's `app.id` — the manifest
-   writes `ari:cloud:ecosystem::app/<uuid>` and the endpoint takes the
-   `<uuid>` after the last `/`. There is no shared address; the two apps are
-   two endpoints.
-2. **An administrator opens the tools for the installation** — *Apps → Sites →
-   Connected apps → the app → Tools*. They are off by default.
+1. **The endpoint is the app's own:**
+   `https://mcp.atlassian.com/forge/<app id>`, where `<app id>` is the **UUID
+   part** of the app's `app.id` — the manifest writes
+   `ari:cloud:ecosystem::app/<uuid>` and the endpoint takes the `<uuid>`
+   after the last `/`. There is no shared address; the two apps are two
+   endpoints.
+2. **An administrator opens the tools for the installation** — *Apps →
+   Sites → Connected apps → the app → Tools*. They are off by default.
 3. **The client connects, and the person signs in.** The endpoint speaks
    OAuth 2.1 with PKCE; the client runs the flow against Atlassian and the
    person signs in as a user of the site. Until the client holds a token, the
@@ -248,12 +249,14 @@ npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
 ```
 
 **The tool to call** is `get-pr-clearance`, with the repository UUID and the
-number of the pull request — `get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })`.
+number of the pull request — the call is
+`get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })`.
 It answers with the compact payload of the check — the outcome, the badge,
-the status, the reason, the findings, the gaps, their counts and the artifact
-of the answer — and in that answer the two lists of findings and gaps are
-capped at five, each with its total beside it. The full steps, the discovery
-address and the shape of the answer are in `JUDGE-GUIDE.md` § 6.
+the status, the reason, the findings, the gaps, their counts, the artifact of
+the answer and the degradation list — and in that answer the two lists of
+findings and gaps are capped at five, each with its total beside it. The full
+steps, the discovery address and the shape of the answer are in
+`JUDGE-GUIDE.md` § 6.
 
 ### Bonus 3 — Best apps with Teamwork Graph integration
 
