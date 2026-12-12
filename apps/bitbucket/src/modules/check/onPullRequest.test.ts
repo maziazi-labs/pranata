@@ -1,8 +1,35 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onPullRequest } from './onPullRequest';
 import type { PullRequestEvent } from './onPullRequest';
 import { prClaimKey, prLastLlmRunAtKey } from '../../../../../src/data/kvsStore';
+import { unwrapUuid } from '../../../../../src/core/uuid';
+
+/**
+ * The payload of the trigger.
+ *
+ * The payload is **held in a file**, not built here: the file is what a
+ * payload copied from the platform's own event log would replace, and the
+ * test reads it rather than writes it out.
+ *
+ * The file holds a hand-written payload in the shape the platform sends. It
+ * is not a recording of a live trigger — see the README of the directory.
+ */
+const PAYLOAD_FILE = fileURLToPath(
+  new URL('./__fixtures__/pullrequest-created.json', import.meta.url),
+);
+
+/** The payload of the trigger, as the file holds it. */
+const PAYLOAD = JSON.parse(readFileSync(PAYLOAD_FILE, 'utf8')) as PullRequestEvent;
+
+/** The uuid of the repository of the payload, as the handler reads it. */
+const REPO_UUID = unwrapUuid(PAYLOAD.repository?.uuid ?? '');
+
+/** The number of the pull request of the payload. */
+const PR_ID = PAYLOAD.pullrequest?.id ?? 0;
 
 /**
  * The stand-ins of the boundary.
@@ -210,14 +237,14 @@ const CATALOGUE = [
   },
 ];
 
-/** The event the platform delivers when a pull request is opened. */
+/**
+ * The event the platform delivers when a pull request is opened.
+ *
+ * The base of the event is the payload of the file; the overrides are the
+ * few shapes a test needs to ask about.
+ */
 function event(overrides: Partial<PullRequestEvent> = {}): PullRequestEvent {
-  return {
-    eventType: 'avi:bitbucket:created:pullrequest',
-    repository: { uuid: '{repo-uuid}' },
-    pullrequest: { id: 2 },
-    ...overrides,
-  };
+  return { ...PAYLOAD, ...overrides };
 }
 
 /** The state the check wrote, when it wrote one. */
@@ -241,9 +268,12 @@ beforeEach(() => {
   });
 
   clients.calls.length = 0;
+  // The uuid the platform answers with is the uuid of the payload, read out
+  // of the file: the store is keyed by it, so a payload that carries another
+  // uuid has to be answered with that uuid.
   clients.repository = {
     ok: true,
-    value: { uuid: 'repo-uuid', root: '/2.0/repositories/repo-uuid' },
+    value: { uuid: REPO_UUID, root: `/2.0/repositories/${REPO_UUID}` },
     status: 200,
   };
   clients.pullRequest = {
@@ -318,6 +348,47 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('the payload of the trigger', () => {
+  it('carries the event the trigger is subscribed to', () => {
+    expect(PAYLOAD.eventType).toBe('avi:bitbucket:created:pullrequest');
+  });
+
+  it('carries nothing the handler does not read', () => {
+    expect(Object.keys(PAYLOAD).sort()).toEqual([
+      'context',
+      'eventType',
+      'pullrequest',
+      'repository',
+      'selfGenerated',
+      'workspace',
+    ]);
+  });
+
+  it('carries the repository the handler reads', () => {
+    // The uuid of the platform is spelled with braces, and the handler
+    // unwraps it once, at the boundary.
+    expect(PAYLOAD.repository?.uuid).toMatch(/^\{.+\}$/);
+    expect(typeof PAYLOAD.repository?.slug).toBe('string');
+    expect(typeof PAYLOAD.workspace?.uuid).toBe('string');
+    expect(typeof PAYLOAD.context?.cloudId).toBe('string');
+  });
+
+  it('carries the number of the pull request the handler reads', () => {
+    expect(Number.isSafeInteger(PAYLOAD.pullrequest?.id)).toBe(true);
+    expect(PAYLOAD.pullrequest?.id).toBeGreaterThan(0);
+  });
+
+  it('is not an event the app caused itself', () => {
+    expect(PAYLOAD.selfGenerated).not.toBe(true);
+  });
+
+  it('is a payload the handler acts on', async () => {
+    await onPullRequest(PAYLOAD);
+
+    expect(clients.calls).toContain('readPullRequest');
+  });
 });
 
 describe('the trigger of the check', () => {
@@ -430,14 +501,14 @@ describe('the trigger of the check', () => {
     // never learns that it holds a claim, so the store that took it releases
     // it again — or the pull request would stay locked out of the model
     // until the claim goes cold.
-    store.refuse = prLastLlmRunAtKey('repo-uuid', 2);
+    store.refuse = prLastLlmRunAtKey(REPO_UUID, PR_ID);
 
     await expect(onPullRequest(event())).resolves.toBeUndefined();
 
     expect(said.some((line) => line.includes('the app could not read what it remembers'))).toBe(
       true,
     );
-    expect(store.entries.has(prClaimKey('repo-uuid', 2))).toBe(false);
+    expect(store.entries.has(prClaimKey(REPO_UUID, PR_ID))).toBe(false);
     // The run does not know what the store remembers, and it does not spend
     // a credit as if it did.
     expect(model.chatCalls).toHaveLength(0);
