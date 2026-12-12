@@ -655,12 +655,13 @@ same trigger.** The pull request app lints clean in both environments — the
 `forge lint` in `apps/bitbucket` reports `No issues found.` — so its deploy
 is a minor version in either of them.
 
-**The listing is not live yet**: `RUBRIC-EVIDENCE.md` records the Marketplace
-listing as *rejected on `ECOHELP-195842`, resubmission pending*, and the
-section *"The six steps, in the order that leaves the submission consistent"*
-is that resubmission. The decision to deploy, or to wait, belongs
-to the owner; the rule is written down here so that nobody deploys the site
-app by accident.
+**The listing is not live yet**: `RUBRIC-EVIDENCE.md` records the two
+listings as *submitted* — the site app on `ECOHELP-196000`, the pull request
+app on `ECOHELP-195876`, both *Waiting for Atlassian* — and the earlier
+submission as *rejected on 2026-12-11*. The section *"The six steps, in the
+order that leaves the submission consistent"* is the work that rejection
+asks for. The decision to deploy, or to wait, belongs to the owner; the
+rule is written down here so that nobody deploys the site app by accident.
 
 ### The order to follow if the site app must be deployed before 22 December 2026
 
@@ -674,8 +675,9 @@ console are not the worker's.
    carries the scopes of the manifest. If a scope changes before that
    deploy, the deploy becomes a major version and needs
    `--approve MAJOR_VERSION_RULE`.
-3. **Comment on the ticket that carries the resubmission** — `RUBRIC-EVIDENCE.md`
-   names it — with the new version and the reason: that the deployed version
+3. **Comment on the ticket of the site app's listing** — `ECOHELP-196000`, the
+   one `RUBRIC-EVIDENCE.md` names for it — with the new version and the
+   reason: that the deployed version
    now carries the scopes of the manifest, because the two scope changes of
    #160 and #161 are already in the production major version 3. Whoever reads
    the resubmission then reads the deploy in the ticket instead of discovering
