@@ -600,6 +600,113 @@ those was measured, so none of them is claimed.
 
 ---
 
+## The deploy rule — the site app is a major version in development
+
+```
+$ cd apps/site && forge lint
+The linter checks the app code for known errors. Warnings are issues you should fix, but they won't stop the app code from building.
+Press Ctrl+C to cancel.
+
+apps/site/manifest.yml
+0:0     approval This deployment triggers a major version upgrade in the default environment because: Change due to scope modification
+For more information, see: https://go.atlassian.com/forge-major-app-version-upgrades  MAJOR_VERSION_RULE
+
+⚠ 1 issue (0 errors, 0 warnings, 1 approval)
+  Issue found is not automatically fixable with forge lint.
+```
+
+The linter prints the absolute path of the manifest it reads; here that path is
+written relative to the root of the repository.
+
+```
+$ cd apps/site && forge settings list
+┌─────────────────────┬──────────────────────────────────────────────────────────────────┬─────────────┐
+│ Setting             │ Description                                                      │ Value       │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ usage-analytics     │ Allow Forge to collect CLI usage and error reporting information │ false       │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ default-environment │ Change your default development environment                      │ development │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ seasonal-effects    │ Enable custom spinner effects                                    │ true        │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ proxy               │ Configure proxy for all Forge CLI network requests               │ Not set     │
+└─────────────────────┴──────────────────────────────────────────────────────────────────┴─────────────┘
+```
+
+```
+$ cd apps/site && forge lint -e production
+The linter checks the app code for known errors. Warnings are issues you should fix, but they won't stop the app code from building.
+Press Ctrl+C to cancel.
+
+No issues found.
+
+```
+
+**The lint compares the manifest against the last deployed version of the
+environment, and the two environments differ.** The default environment is
+the development one, so the output above is the development one. The last
+development version is the major version 2 (deployed 2026-12-04T03:21:29.024Z)
+and it still carries the six scopes the manifest had before the two changes
+below, so the next **development** deploy of the site app is a major version
+upgrade and needs `forge deploy --approve MAJOR_VERSION_RULE`. The last
+production version is the major version 3 (deployed 2026-12-11T03:52:34.220Z)
+and it already carries exactly the five scopes the manifest declares, so **a
+production deploy of the site app today is a minor version** and needs no
+approval.
+
+**The bump is not a choice made at deploy time — it follows from two scope
+changes: PR #160 (issue #153) removed `read:graph:team:atlassian` and
+`storage:app`, and PR #161 (issue #158) added `read:graph:user:atlassian`.
+The platform counts the removal of a scope and the addition of one as the
+same trigger.** The pull request app lints clean in both environments — the
+`forge lint` in `apps/bitbucket` reports `No issues found.` — so its deploy
+is a minor version in either of them.
+
+**The listing is not live yet**: `RUBRIC-EVIDENCE.md` records the two
+listings as *submitted* — the site app on `ECOHELP-196000`, the pull request
+app on `ECOHELP-195876`, both *Waiting for Atlassian* — and the earlier
+submission as *rejected on 2026-12-11*. The section *"The six steps, in the
+order that leaves the submission consistent"* is the work that rejection
+asked for — the AMS answers, the Forge security questionnaire, the Privacy &
+Security tab and partner verification — and the resubmission that followed
+it. The decision to deploy, or to wait, belongs to the owner; the rule is
+written down here so that nobody deploys the site app by accident.
+
+### The order to follow if the site app must be deployed before 22 December 2026
+
+Every step below is the human's: a deploy and a click in the developer
+console are not the worker's.
+
+1. **Deploy the pull request app first.** It lints clean in both
+   environments, so it is a minor version.
+2. **Then deploy the site app to production** (`forge deploy -e production`).
+   It is a minor version, because the production major version already
+   carries the scopes of the manifest. If a scope changes before that
+   deploy, the deploy becomes a major version and needs
+   `--approve MAJOR_VERSION_RULE`.
+3. **Comment on the ticket of the site app's listing** — `ECOHELP-196000`, the
+   one `RUBRIC-EVIDENCE.md` names for it — with the new version and the
+   reason: that the deployed version
+   now carries the scopes of the manifest, because the two scope changes of
+   #160 and #161 are already in the production major version 3. Whoever reads
+   the resubmission then reads the deploy in the ticket instead of discovering
+   it in the console.
+4. **Check the listing for a version it names** — in the developer console,
+   open the app's listing — so the listing and the console agree on what is
+   deployed.
+5. **Check the two installation links again** (`README.md` § setup, step 7):
+   they are scoped to one organization, and they are share tokens that the
+   developer console can revoke and reissue at any time — so this is a check
+   of the links, not of the deploy.
+6. **Do not resubmit or touch the pull request app's listing** in the same
+   breath — one change per review, so a reset is traceable to one cause.
+
+If the site app does **not** have to be deployed before the deadline, the
+safer order is the opposite one: leave it alone until Atlassian has answered
+the resubmission, because that answer is worth more than the deploy.
+
+---
+
 ## The Codegeist 2026 submission
 
 Codegeist 2026 (*Apps for Software Teams*), with the bonus categories *Best
