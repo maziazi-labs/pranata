@@ -17,12 +17,23 @@ Deadline: **22 December 2026, 12:00 pm PT**.
 
 ## Read these first, in this order
 
-1. **[`docs/00-PLATFORM-CONSTRAINTS.md`](docs/00-PLATFORM-CONSTRAINTS.md)** — authoritative. Records what the Forge platform actually does, verified against documentation on 2026-11-20. **If any other document, comment, or prior knowledge contradicts it, it wins.**
-2. **[`docs/04-EXECUTION-RULES.md`](docs/04-EXECUTION-RULES.md)** — twelve rules, each with the specific failure it prevents. Treat as a review checklist.
-3. **[`docs/02-SPEC.md`](docs/02-SPEC.md)** — architecture, module map, data model, degradation contract.
-4. **[`docs/03-USE-CASES.md`](docs/03-USE-CASES.md)** — the four module pipelines.
-5. **[`docs/08-NAMING.md`](docs/08-NAMING.md)** — user-facing strings and naming conventions. Do not invent new strings.
-6. **[`docs/05-PLAN.md`](docs/05-PLAN.md)** — the PR you are working on, and what it depends on.
+**Tracked — these are in the repository, and a judge reads them too:**
+
+1. **[`CLEARED.md`](CLEARED.md)** — the specification: the loop, the surfaces, the verdict and the gate, the degradation contract, the data model, and what the product deliberately does not do. **If any other document, comment, or prior knowledge contradicts it, the code holds the truth and the document is what has to be fixed.**
+2. **[`README.md`](README.md)** — the product, the setup, the runbooks of the demo and of the measurement.
+3. **[`JUDGE-GUIDE.md`](JUDGE-GUIDE.md)** — how a judge installs, seeds and reads the app.
+4. **[`DEVBEST.md`](DEVBEST.md)** — the write-up of the submission and the evidence of every prize claim.
+5. **[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md)** — what has been observed, and what has not.
+6. **[`MARKETPLACE.md`](MARKETPLACE.md)** — the listing copy and the console steps of a resubmission.
+
+**Local working notes — `docs/` is gitignored, so these are not in the repository and may be absent in a fresh clone. They are the maintainer's notes, not the contract; where they differ from the tracked files above, the tracked file wins.**
+
+1. `docs/00-PLATFORM-CONSTRAINTS.md` — what the Forge platform actually does, and where the code holds the constraint.
+2. `docs/04-EXECUTION-RULES.md` — twelve rules, each with the specific failure it prevents. Treat as a review checklist.
+3. `docs/02-SPEC.md` — architecture, module map, data model, degradation contract.
+4. `docs/03-USE-CASES.md` — the four module pipelines.
+5. `docs/08-NAMING.md` — user-facing strings and naming conventions. Do not invent new strings.
+6. `docs/05-PLAN.md` — the PR you are working on, and what it depends on.
 
 ## Non-negotiable platform & engineering rules
 
