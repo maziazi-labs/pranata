@@ -175,13 +175,23 @@ Until the client holds a token, the endpoint answers `401` with a
 answer of an unauthenticated call, and it is what a client shows before the
 sign-in.
 
-The scopes are the ones the app declares, in `permissions` of the manifest:
-the pull request app declares `read:pullrequest:bitbucket`,
-`write:pullrequest:bitbucket`, `read:repository:bitbucket` and `storage:app`;
-the site app declares `read:jira-work`, `write:jira-work`,
-`read:page:confluence`, `read:graph:issue:jira` and
-`read:graph:user:atlassian`. The **tools** are read-only whatever the app
-holds: none of them writes, runs a model or spends a credit.
+The OAuth scopes are the ones the endpoint itself lists, in `scopes_supported`
+of that discovery document. The two endpoints of Pranata answer with the same
+list: `read:me`, `read:account`, `offline_access`, `email`, `read:jira-work`,
+`write:jira-work`, `search:confluence`, `read:confluence-user`,
+`read:page:confluence`, `write:page:confluence`, `read:comment:confluence`,
+`write:comment:confluence`, `read:space:confluence`,
+`read:hierarchical-content:confluence`, `write:component:compass`,
+`read:component:compass`, `write:scorecard:compass`,
+`read:scorecard:compass`, `write:event:compass`, `read:metric:compass`,
+`read:all:twg` and `write:all:twg`. A client that asks for anything else is
+refused at the authorize step, so a judge who copies a scope from the manifest
+of an app fails to connect.
+
+The permissions the **app** holds are a different thing — they are in
+`permissions` of the manifest, and they are what the app may read on the
+site. The **tools** are read-only whatever the app holds: none of them
+writes, runs a model or spends a credit.
 
 ```jsonc
 // Cursor — MCP settings panel
