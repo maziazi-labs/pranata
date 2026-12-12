@@ -61,8 +61,8 @@ export async function askBugTrace(payload: BugPayload | null): Promise<BugTraceA
 }
 
 /**
- * Asks the server to assign this bug to the author of the pull request it
- * was traced to, because a person pressed the button of the panel.
+ * Asks the server to assign this bug to the person the panel names, because
+ * a person pressed the button of the panel.
  *
  * @param payload what the page read from its own context, when it read it
  * @returns the answer of the server, or `null` when it is not one the page can show
