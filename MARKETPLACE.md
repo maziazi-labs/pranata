@@ -639,6 +639,7 @@ The linter checks the app code for known errors. Warnings are issues you should 
 Press Ctrl+C to cancel.
 
 No issues found.
+
 ```
 
 **The lint compares the manifest against the last deployed version of the
