@@ -23,7 +23,13 @@ const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
   const counters = { reads: 0, writes: 0 };
   /** When set, the store refuses every write — the record cannot be saved. */
-  const faults = { writeFails: false, readFails: false, readFailsOn: null as string | null };
+  const faults = {
+    writeFails: false,
+    readFails: false,
+    readFailsOn: null as string | null,
+    /** The key whose write is refused, or `null` for every key. */
+    writeFailsOn: null as string | null,
+  };
   /**
    * The key whose read fails, or `null` for every key.
    *
@@ -38,6 +44,31 @@ const fake = vi.hoisted(() => {
   }[] = [];
   const apiQueue: { status: number; body: string }[] = [];
   const chatCalls: { messages: { role: string; content: string }[] }[] = [];
+  /**
+   * What the store does after a read, one key at a time.
+   *
+   * A test that needs the store to change **between** two reads of the same
+   * run — another run taking the claim over while this one is writing the
+   * comment — hooks the read and rewrites the store from there.
+   */
+  const hooks = {
+    onRead: null as ((key: string) => void) | null,
+  };
+  /**
+   * The gate that holds two runs at the same point.
+   *
+   * A run that reads a key the gate watches waits there until `waitFor` runs
+   * have arrived, and every one of them sees the store as it was when it
+   * read. That is how a test walks two runs into the window the duplicate
+   * comment was reachable in.
+   */
+  const gate = {
+    key: null as string | null,
+    waitFor: 0,
+    arrived: 0,
+    open: false,
+    waiting: [] as (() => void)[],
+  };
 
   const kvs = {
     async get<T>(key: string): Promise<T | undefined> {
@@ -45,11 +76,43 @@ const fake = vi.hoisted(() => {
       if (faults.readFails && (faults.readFailsOn === null || key === faults.readFailsOn)) {
         throw new Error('the store could not be reached');
       }
-      return store.get(key) as T | undefined;
+      // The hook runs **before** the value is read, so that a test can change
+      // the store between two reads of the same run.
+      if (hooks.onRead !== null) {
+        hooks.onRead(key);
+      }
+      const value = store.get(key) as T | undefined;
+      // The gate holds a reader at the door until the number of readers the
+      // test asked for has arrived. The value is read **before** the wait, so
+      // that every reader that is held sees the store as it was: that is the
+      // window two overlapping runs walk in.
+      if (gate.key === key && !gate.open) {
+        gate.arrived += 1;
+        if (gate.arrived >= gate.waitFor) {
+          gate.open = true;
+          for (const release of gate.waiting) release();
+          gate.waiting = [];
+        } else {
+          await new Promise<void>((resolve) => {
+            gate.waiting.push(resolve);
+          });
+        }
+      }
+      return value;
     },
-    async set<T>(key: string, value: T): Promise<void> {
+    async set<T>(key: string, value: T, options?: { keyPolicy?: string }): Promise<void> {
       counters.writes += 1;
       if (faults.writeFails) throw new Error('the store refused the write');
+      // One key may be refused on its own: a store that refuses the write of
+      // the arbitration of a takeover is a store that cannot arbitrate.
+      if (faults.writeFailsOn !== null && key === faults.writeFailsOn) {
+        throw new Error('the store refused the write');
+      }
+      // The platform refuses a write to a key that is there when the write
+      // asks it to: that refusal is what the claim on a comment is made of.
+      if (options?.keyPolicy === 'FAIL_IF_EXISTS' && store.has(key)) {
+        throw new Error('the key is already there');
+      }
       store.set(key, value);
     },
     async delete(key: string): Promise<void> {
@@ -86,6 +149,8 @@ const fake = vi.hoisted(() => {
     apiCalls,
     apiQueue,
     chatCalls,
+    gate,
+    hooks,
     kvs,
     /** The arguments the model fills the overlap tool with. */
     answer: null as unknown,
@@ -331,6 +396,17 @@ beforeEach(() => {
   fake.faults.writeFails = false;
   fake.faults.readFails = false;
   fake.faults.readFailsOn = null;
+  fake.faults.writeFailsOn = null;
+  // The gate is per-test as well: a gate left open from an earlier test
+  // would let the next one walk past the window it is about.
+  fake.gate.key = null;
+  fake.gate.waitFor = 0;
+  fake.gate.arrived = 0;
+  fake.gate.open = false;
+  fake.gate.waiting = [];
+  // The hook is per-test as well: a hook left on from an earlier test would
+  // rewrite the store of the next one.
+  fake.hooks.onRead = null;
 });
 
 describe('the overlap rebase radar', () => {
@@ -525,6 +601,186 @@ describe('the overlap rebase radar', () => {
     expect(fake.counters.writes).toBe(0);
     expect(second.notified).toBe(0);
     expect(second.reason).toBeNull();
+  });
+
+  it('posts one comment when two runs for the same pull request overlap', async () => {
+    // The platform may deliver the same merge event twice, and the two runs
+    // walk into the same window: both read the comment as missing, and only
+    // one of them may post. The gate holds both runs at the read, so the
+    // second one really does see a pull request without a comment.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.gate.key = `pr:${REPO}:9:overlapComment`;
+    fake.gate.waitFor = 2;
+
+    const runs = await Promise.all([
+      runOverlapRadar(merged, scope(), NOW),
+      runOverlapRadar(merged, scope(), NOW),
+    ]);
+
+    const posts = fake.apiCalls.filter(
+      (call) => call.init?.method === 'POST' && call.url.endsWith(`/pullrequests/9/comments`),
+    );
+    expect(posts, `the radar posted ${posts.length} comments`).toHaveLength(1);
+    // One comment, and one run that told the author about it.
+    expect(runs.reduce((total, run) => total + run.notified, 0)).toBe(1);
+    // The run that could not take the claim says so, rather than going quiet.
+    const reasons = runs.map((run) => run.reason ?? '').join(' ');
+    expect(reasons).toContain('claim');
+  });
+
+  it('says that the comment was left to the run that holds the claim', async () => {
+    // A run that cannot take the claim does not write the comment and does
+    // not go quiet about it: the run that holds the claim is writing it, and
+    // the log has to say which of the two happened.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    // Another run holds the claim, and it is not cold: it is writing now.
+    // The claim is held against the **wall clock**, so its moment is the
+    // clock of this machine and not the moment of the merge event.
+    fake.store.set(`pr:${REPO}:9:overlapClaim`, {
+      id: 'the-other-run',
+      at: new Date().toISOString(),
+    });
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    // Nothing was written on the pull request: the comment is the other
+    // run's.
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(0);
+    expect(result.notified).toBe(0);
+    expect(result.reason).toContain('the comment on pull request #9');
+    expect(result.reason).toContain('claim');
+  });
+
+  it('takes a claim that has gone cold against the wall clock over', async () => {
+    // The claim was taken at the moment of the merge event, so it is warm
+    // against the moment of the event and cold against the clock of the
+    // machine: the run that held it fell over. A pull request must not stay
+    // without its comment for ever because of a run that is not coming back,
+    // and the clock that says so is the clock of this machine.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.store.set(`pr:${REPO}:9:overlapClaim`, {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW).toISOString(),
+    });
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.init?.method).toBe('POST');
+    expect(result.notified).toBe(1);
+  });
+
+  it('writes nothing when its claim was taken over while it was writing', async () => {
+    // The claim is read again under the claim, right before the comment goes
+    // out. A run whose claim was taken over in between must not write a
+    // second comment — the run that took the claim over is writing it.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    // The claim is read three times: before it is taken, after it is taken,
+    // and once more before the comment goes out. The third read is the one
+    // that finds the claim in the hands of another run.
+    let claimReads = 0;
+    fake.hooks.onRead = (key) => {
+      if (key !== `pr:${REPO}:9:overlapClaim`) return;
+      claimReads += 1;
+      if (claimReads === 3) {
+        fake.store.set(key, { id: 'the-run-that-took-it-over', at: new Date().toISOString() });
+      }
+    };
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    expect(claimReads).toBeGreaterThanOrEqual(3);
+    // Nothing was written on the pull request: the comment is the other
+    // run's.
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(0);
+    expect(result.notified).toBe(0);
+    expect(result.reason).toContain('claim');
+  });
+
+  it('lets one run take a cold claim over, and tells the other one so', async () => {
+    // Two runs read the same cold claim. The takeover is arbitrated under a
+    // key of its own, so only one of them takes the claim over and writes
+    // the comment; the other one leaves the comment to it and says so.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.store.set(`pr:${REPO}:9:overlapClaim`, {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - 60_000).toISOString(),
+    });
+    // Both runs read the claim before either of them acts on it.
+    fake.gate.key = `pr:${REPO}:9:overlapClaim`;
+    fake.gate.waitFor = 2;
+
+    const runs = await Promise.all([
+      runOverlapRadar(merged, scope(), NOW),
+      runOverlapRadar(merged, scope(), NOW),
+    ]);
+
+    const posts = fake.apiCalls.filter(
+      (call) => call.init?.method === 'POST' && call.url.endsWith(`/pullrequests/9/comments`),
+    );
+    expect(posts, `the radar posted ${posts.length} comments`).toHaveLength(1);
+    expect(runs.reduce((total, run) => total + run.notified, 0)).toBe(1);
+    // The run that lost the arbitration says which run it left the comment
+    // to: the one that is taking the claim over.
+    const reasons = runs.map((run) => run.reason ?? '').join(' ');
+    expect(reasons).toContain('taking the claim over');
+  });
+
+  it('says that the claim could not be taken when the store refuses the arbitration', async () => {
+    // The store refused the write of the arbitration of the takeover. No run
+    // arbitrated anything, so the run must not say that the comment was left
+    // to the run that is taking the claim over: it cannot tell, so it writes
+    // the comment and says that another run may write to the pull request as
+    // well.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.store.set(`pr:${REPO}:9:overlapClaim`, {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - 60_000).toISOString(),
+    });
+    fake.faults.writeFailsOn = `pr:${REPO}:9:overlapClaimTakeover:the-run-that-fell-over`;
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    // The comment is written: the run could not take the claim, and it says
+    // so rather than leaving the pull request without its comment.
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('the claim on it could not be taken');
+    // It does not name a run that is taking the claim over: none is.
+    expect(result.reason).not.toContain('taking the claim over');
   });
 
   it('updates that same comment in place when the words change', async () => {
