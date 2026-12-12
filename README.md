@@ -12,8 +12,8 @@ Pranata is therefore **two normal apps on GA features**, each published as its o
 
 | App | Directory | What it owns | Scopes |
 |---|---|---|---|
-| **Pranata (Bitbucket)** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
-| **Pranata** | `apps/site` | The **Bug Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:user:atlassian` |
+| **Pranata Bitbucket** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
+| **Pranata** | `apps/site` | The **Pranata Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names **no pull request**: the pull request lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:user:atlassian` |
 
 The two apps **share no data**: each has its own database and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
 
@@ -36,7 +36,7 @@ Context for a pull request lives in **Jira** (tickets and acceptance criteria) a
                                            at a module
 ```
 
-Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **That loop does not close across the two apps today** — each app has its own database, and the history the site app writes is not the history the Check module reads. It is written down rather than hidden.
+Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **That loop does not close today** — the history of a bug is empty in *both* databases: the site app's attribution finds no candidates, because the candidates live in the other app's database, so it never writes the history, and the pull request app reads an empty table. The bridge that carries the copy is issue `#204`. It is written down rather than hidden.
 
 ### Native Atlassian Forge Architecture
 
@@ -69,15 +69,15 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 flowchart LR
   subgraph Jira["Jira site"]
     TI[Ticket<br/>acceptance criteria]
-    IP1["Pranata panel<br/>Brief · resolver"]
-    IP2["Pranata panel<br/>Bug Trace · resolver"]
+    IP1["Pranata Brief panel<br/>resolver"]
+    IP2["Pranata Trace panel<br/>resolver"]
     AGENT["Rovo agent<br/>Pranata Check"]
     MCP2["MCP server<br/>compile-pr-brief"]
   end
 
   subgraph BB["Bitbucket site"]
     PR[Pull request<br/>diff · title key]
-    PNL["Pranata panel<br/>Check verdict"]
+    PNL["Pranata Check panel<br/>Check verdict"]
     GATE["bitbucket:mergeCheck<br/>deterministic gate"]
     MCP1["MCP server<br/>clearance · guide · cause"]
   end
@@ -151,7 +151,7 @@ the boundary lives inside the app that owns it.
 
 ```
 apps/
-├── bitbucket/             # The app "Pranata (Bitbucket)"
+├── bitbucket/             # The app "Pranata Bitbucket"
 │   ├── manifest.yml       # Pull request scopes only — no site scope
 │   └── src/
 │       ├── api/           # The Bitbucket client; the Jira and Confluence clients
@@ -166,7 +166,7 @@ apps/
         ├── api/           # The Jira and Confluence clients; the Bitbucket client
         │                  # that refuses, because this app may not read a pull request
         ├── data/          # The Teamwork Graph client and its Jira REST fallback
-        ├── frontend/      # The Bug Trace panel of a Jira issue
+        ├── frontend/      # The Pranata Trace panel of a Jira issue
         └── modules/trace/ # The attribution of a bug
 src/                       # The code both apps share
 ├── core/                  # Pure deterministic TypeScript (zero @forge/* imports)
@@ -180,7 +180,7 @@ src/                       # The code both apps share
 
 ## What is proven, and what is not
 
-[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md) lists every scenario a reviewer can run, states what each one proves, and marks with a date only the rows someone actually observed. Two rows fail today and carry their issue numbers; the rest say *not observed* until they are.
+[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md) lists every scenario a reviewer can run, states what each one proves, and marks with a date only the rows someone actually observed. No scenario row fails today; the rows that are built but not yet seen say *not observed* until they are, and the ones that need a person say whose job they are.
 
 ## The documents of this repository
 
@@ -217,7 +217,7 @@ src/                       # The code both apps share
    ```
 5. Deploy and install **both** apps. Each app is deployed from its own directory, and each is installed into the product it lives in:
    ```bash
-   # The pull request app — "Pranata (Bitbucket)"
+   # The pull request app — "Pranata Bitbucket"
    cd apps/bitbucket
    npm install
    forge deploy
@@ -314,10 +314,10 @@ Five surfaces, in the order the product works. Each step says **what to open** a
 
 | # | Open | What must be visible |
 |---|---|---|
-| 1 | The pull request, and the **Pranata** panel | The deterministic check names what it could prove from the diff and the repository — a changed source file with no changed test beside it — the status card carries the same verdict in one line, and the merge check on the pull request **holds** the merge. |
+| 1 | The pull request, and the **Pranata Check** panel | The deterministic check names what it could prove from the diff and the repository — a changed source file with no changed test beside it — the status card carries the same verdict in one line, and the merge check on the pull request **holds** the merge. |
 | 2 | The same pull request after the fixing commit | The hold is lifted. The check then reports what it could not tell rather than a `pass` — the ticket is unreadable in this app — and the merge is no longer held. |
 | 3 | The **Lead modal** on the pull request | The status and the findings of the check, and the drift of the ticket, marked unreadable. Pressing **Approve & split the rest** *proposes*; a second click *decides* and posts the follow-up as a pull request comment. Nothing is decided on the first click. |
-| 4 | A Jira **Bug** that names a module of the change | The **Bug Trace panel** names the **likely owner** — the person who carries the Jira issues about that module — shows their workload, and offers **Assign to the owner**. It names **no pull request**, because this app may not read one. |
+| 4 | A Jira **Bug** that names a module of the change | The **Pranata Trace** panel names the **likely owner** — the person who carries the Jira issues about that module — shows their workload, and offers **Assign to the owner**. It names **no pull request**, because this app may not read one. |
 | 5 | A pull request that touches the files the merged one changed | The overlap radar comments on it **which files the two share**, and moves it to "behind `main`". The hourly sweep reminds a pull request that has been quiet for six hours — once — and reports one that has been quiet for a day. |
 | 6 | The pull request panel again | What the app **cannot** see, said out loud: the ticket and the architecture page are unreadable, with the reason, while the deterministic part still runs. |
 
@@ -349,7 +349,7 @@ Only the hourly sweep may carry a timeout of its own: the platform allows a cust
 
 Both apps declare minimum scopes with **no `permissions.external`** block (`Runs on Atlassian`). The scopes are split the way the platform splits them: the app that lives in a Bitbucket workspace holds pull request scopes, the app that lives on a site holds site scopes, and neither holds a scope of the other.
 
-**`apps/bitbucket/manifest.yml` — "Pranata (Bitbucket)"**
+**`apps/bitbucket/manifest.yml` — "Pranata Bitbucket"**
 
 - **Bitbucket (`read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`):** Read PR diffs/metadata, register `bitbucket:mergeCheck`, post Check/Watch comments, and execute two-click Lead approvals.
 - **Forge Storage (`storage:app`):** Persist ephemeral state and caches in `@forge/kvs` and the ownership/event history in `@forge/sql`.

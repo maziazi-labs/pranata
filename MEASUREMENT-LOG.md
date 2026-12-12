@@ -10,7 +10,7 @@ time-saved figure appears anywhere in this repository yet.
 - **On which site:** `—`
 - **On which date:** `—`
 - **Against which deployment:** `—` *(the environment id and the date of the deploy, e.g. the production deploy of 2026-12-11)*
-- **Which app:** `—` *(Pranata (Bitbucket) / Pranata — both have their own model calls)*
+- **Which app:** `—` *(Pranata Bitbucket / Pranata — both have their own model calls)*
 
 ---
 
@@ -77,8 +77,8 @@ A row is filled in only when somebody ran it and recorded what happened.
 | B2 | the MCP client is refused a pull request the caller may not read | — | — | — |
 | B3 | the Rovo agent answers *"Is this pull request safe to merge?"* | — | — | — |
 | B4 | the Rovo agent is asked to merge a pull request | — | — | — |
-| B5 | the Bug Trace panel reports the graph as its source | — | — | — |
-| B6 | the Bug Trace panel falls back to the Jira REST and names the degradation | — | — | — |
+| B5 | the Pranata Trace panel reports the graph as its source | — | — | — |
+| B6 | the Pranata Trace panel falls back to the Jira REST and names the degradation | — | — | — |
 | R1 | three pushes of one pull request, one comment only | — | — | — |
 | R2 | a clean site: every panel answers, nothing crashes | — | — | — |
 | R4 | the first run on a repository the app has never checked | — | — | — |

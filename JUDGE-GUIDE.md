@@ -9,7 +9,7 @@ workspace.
 
 **The whole product is two apps, and both are needed.** The platform does not
 let one Forge app hold a pull request scope and a site scope at the same
-time, so Pranata is published twice: *Pranata (Bitbucket)* reads pull
+time, so Pranata is published twice: *Pranata Bitbucket* reads pull
 requests, and *Pranata* reads Jira and Confluence. The installation links
 for both are in `README.md` § "Setup & Local Development", step 7 — the
 submission carries one of them in the installation-link field and the other in
@@ -56,7 +56,7 @@ Each app is deployed from its own directory, and each is installed into the
 product it lives in.
 
 ```bash
-# the pull request app — "Pranata (Bitbucket)"
+# the pull request app — "Pranata Bitbucket"
 cd apps/bitbucket
 npm install
 forge deploy
@@ -139,10 +139,10 @@ says on the screen is the evidence.
 
 | # | Open | What must be visible |
 |---|---|---|
-| 1 | the pull request, and the **Pranata** panel | the deterministic check names what it could prove from the diff and the repository, the status card carries the same verdict in one line, and the merge check **holds** the merge |
+| 1 | the pull request, and the **Pranata Check** panel | the deterministic check names what it could prove from the diff and the repository, the status card carries the same verdict in one line, and the merge check **holds** the merge |
 | 2 | the same pull request after the fixing commit | the hold is lifted; the check reports what it could not tell rather than a `pass` — the ticket is unreadable in that app — and the merge is no longer held |
-| 3 | the **Lead modal** on the pull request | the status, the findings, the drift of the ticket; **Approve & split the rest** *proposes*, and a second click *decides* and posts the follow-up as a pull request comment |
-| 4 | a Jira **Bug** that names a module | the **Bug Trace panel** names the **likely owner**, shows their workload, and offers **Assign to the owner** |
+| 3 | the **Lead modal** on the pull request | the status, the findings, and the drift **marked unreadable** — the pull request app cannot read the ticket, so it says *"Couldn't tell the drift — the ticket could not be read."* **Approve & split the rest** *proposes*, and a second click *decides* and posts the follow-up as a pull request comment |
+| 4 | a Jira **Bug** that names a module | the **Pranata Trace** panel names the **likely owner**, shows their workload, and offers **Assign to the owner** |
 | 5 | a pull request that touches the files the merged one changed | the overlap radar comments on it **which files the two share**, and moves it to "behind `main`" |
 | 6 | the pull request panel again | what the app **cannot** see, said out loud, with the reason, while the deterministic part still runs |
 
@@ -181,3 +181,10 @@ as the whole change.
 | `MARKETPLACE.md` | the listing copy and the console steps of a resubmission |
 | `RUBRIC-EVIDENCE.md` | every scenario a reviewer can run, and which of them has been observed |
 | `AGENTS.md` | the rules an agent works under in this repository |
+
+**On the MCP tools.** This guide does not carry a section on them: the
+section that owns that is § 6 of this guide — "The MCP tools — how a client
+connects" — added by pull request #208 for issue #201. Read it there: it is
+the section that tells a judge how to point a client at the app's own
+endpoint, what an administrator has to switch on first, and what the client
+is authorised to ask for.

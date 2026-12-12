@@ -2,7 +2,8 @@
 
 **Pranata** is a Forge app that puts the context of a pull request *next to*
 the pull request: the Jira ticket that names it, the Confluence page that
-records the decisions behind it, and the bug history of the files it touches.
+records the decisions behind it, and the bug history of the files it touches
+— where one exists (§ 1).
 It is one product in two apps, it runs entirely on Atlassian's own runtime
 (*Runs on Atlassian*), and it degrades honestly — a check that could not
 answer says so and never passes for a silence.
@@ -36,6 +37,8 @@ One pull request, four surfaces, one loop that is meant to close on itself.
                     the drift  ◄──  a requirement that changed  ──►  the split
                  (requirement vs. code)                          (new requirement,
                                                                   separate pull request)
+                          ↑ the drift is unknown in the pull
+                            request app today — see below
                                                                         │
                             ┌───────────────────────────────────────────┘
                             ▼
@@ -44,30 +47,45 @@ One pull request, four surfaces, one loop that is meant to close on itself.
                      ↑ the last arrow is not in production today — see below
 ```
 
+The drift arrow is drawn with the same honesty as the last one: **the pull
+request app cannot read the ticket, so the drift is `unknown` there** — the
+criteria reach that app as the brief, carried by a person into the pull
+request description, and not by reading Jira (§ 3).
+
 The last arrow is the part that is not a code review tool: a bug that is
 reported against a file raises the weight of that file in the **next** pull
 request that touches it, so the history of what went wrong is an input to
 the next decision rather than a report that is read once.
 
 **That arrow is not in production today, and this specification says so
-rather than drawing it as if it were.** The site app writes the bug history
-into its own database and the pull request app reads it out of its own; the
-two apps have two databases, because the platform does not let one app hold a
-pull request scope and a site scope at the same time (§ 2). The bridge that
-carries the history from one to the other — by a person, exactly like the
-brief — is tracked as issue `#204`, and the arrow is drawn as closed only once
-it has been observed.
+rather than drawing it as if it were.** The history of a bug is empty in
+**both** databases. The site app's attribution reads its candidates from
+`pr_ownership`, and that table is written only by the pull request app
+(`apps/bitbucket/src/modules/trace/onMergedFanout.ts`), so the read finds
+nothing; an attribution with no candidates names no cause, and the handler
+returns before it writes any history (`apps/site/src/modules/trace/`). The
+pull request app then reads a `file_bug_history` table that **nothing in that
+app ever writes** (`apps/bitbucket/src/modules/check/pipeline.ts` →
+`rankByRisk`). The two apps have two databases, because the platform does not
+let one app hold a pull request scope and a site scope at the same time (§ 2).
+The bridge that carries the copy from one to the other — by a person, exactly
+like the brief — is tracked as issue `#204`, and the arrow is drawn as closed
+only once it has been observed.
 
 | The names the review vocabulary uses | The names this product uses | Where it lives |
 |---|---|---|
 | Preflight | **Check** | `apps/bitbucket/src/modules/check/` |
-| Tower | **Decide** (the Lead's modal) | `apps/bitbucket/src/modules/decide/` |
-| Drift | **Drift** (requirement vs. code) | `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
+| Tower | **Decide** (the Lead's modal; the requirement drift is read inside it, in `requirementDrift.ts`) | `apps/bitbucket/src/modules/decide/` |
+| Drift | **Watch** (the overlap radar and the stale watchdog) | `apps/bitbucket/src/modules/watch/` |
 | Blackbox | **Trace** (bug attribution and the trail) | `apps/bitbucket/src/modules/trace/`, `apps/site/src/modules/trace/` |
 | — | **Brief** (the site app: the compiled context) | `apps/site/src/modules/brief/` |
 
-Both vocabularies name the same five surfaces. The product's own names are
-the ones in the code and in the interface.
+The review vocabulary names **four** of the five surfaces; the fifth, the
+Brief, is this product's own. The product's own names are the ones in the
+code and in the interface, and the **Drift** of the review vocabulary is the
+**Watch** module — the overlap radar and the stale watchdog, renamed in
+`26f943f` — not the drift of a requirement against the code, which is read
+inside **Decide**.
 
 ## 2. Two apps, one product
 
@@ -75,11 +93,11 @@ The platform does not let one Forge app hold a pull request scope and a site
 scope at the same time. So Pranata is published as **two** apps, and each
 holds only what it reads.
 
-| | **Pranata (Bitbucket)** | **Pranata** |
+| | **Pranata Bitbucket** | **Pranata** |
 |---|---|---|
 | Lives in | a Bitbucket workspace | a Jira/Confluence site |
 | Reads | pull requests, diffs, repositories | Jira tickets, Confluence pages, the Teamwork Graph |
-| Surfaces | pull request panel, pull request card, Decide modal, merge check | Jira issue panel (bug trace), Jira issue page (brief), the MCP tool `compile-pr-brief` |
+| Surfaces | pull request panel, pull request card, Decide modal, merge check | Jira issue panel (bug trace), Jira issue panel (brief), the MCP tool `compile-pr-brief` |
 | Holds | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:user:atlassian` |
 | Database | its own | its own |
 
@@ -94,12 +112,24 @@ in §7.
 |---|---|---|---|
 | The panel of a pull request | `bitbucket:repoPullRequestOverviewPanel` | Bitbucket | the verdict, the things to fix, and what it could not tell |
 | The card of a pull request | `bitbucket:repoPullRequestCard` | Bitbucket | the same verdict in a badge and one sentence |
-| The Lead's modal | `bitbucket:repoPullRequestAction` | Bitbucket | the reading guide, the drift, and the two clicks |
+| The Lead's modal | `bitbucket:repoPullRequestAction` | Bitbucket | the reading guide, the drift **marked unreadable**, and the two clicks |
 | The merge gate | `bitbucket:mergeCheck` | Bitbucket | the only surface that may stop a merge |
 | The bug panel of a Jira issue | `jira:issuePanel` | Site | the likely owner of a bug, their workload, and the one click that assigns it |
 | The brief panel of a Jira issue | `jira:issuePanel` (`pranata-pr-brief`) | Site | the compiled brief, to be pasted into the pull request |
 | The Rovo agent | `rovo:agent` | Bitbucket | one question answered from the same verdict the panel shows |
 | The MCP server | `rovo:mcp` | both | four read-only tools (`get-pr-clearance`, `get-reading-guide`, `find-probable-cause`, `compile-pr-brief`) |
+
+**The drift is `unknown` in the pull request app, and the surface says so.**
+The pull request app declares **no Jira scope** — `read:pullrequest:bitbucket`,
+`write:pullrequest:bitbucket`, `read:repository:bitbucket` and
+`storage:app` — so the read of a ticket always fails
+(`apps/bitbucket/src/api/jira.ts`), and the Lead's modal answers *"Couldn't
+tell the drift — the ticket could not be read."*
+(`src/core/decideModal.ts`). The criteria reach that app as the **brief**,
+carried by a person into the description of the pull request, and not by
+reading Jira. **Approve & split the rest** is what the modal offers when the
+drift is known; today the drift is never known there, so the split carries
+what the Lead writes rather than a drift the app computed.
 
 ## 4. The verdict, and the gate
 
@@ -158,13 +188,18 @@ trail. The manifests are the contract.
 |---|---|---|
 | `pr:{repoUuid}:{prId}:state` | the status, the commit, the failures | deleted when the pull request is fulfilled or rejected |
 | `pr:{repoUuid}:{prId}:files` | the changed paths of the platform | same |
+| `pr:{repoUuid}:{prId}:lastLlmRunAt` | the moment of the last model run, and the hashes it ran against | same |
 | `pr:{repoUuid}:{prId}:claim` | the claim on the next run | released when the run ends |
+| `pr:{repoUuid}:{prId}:takeover:{coldClaimId}` | the arbitration of the takeover of one cold claim | released only when the run that took it could not write the claim; otherwise it is not deleted and goes cold by itself — the value carries the moment it was written |
 | `pr:{repoUuid}:{prId}:overlapClaim` | the claim on the overlap comment | given back when the comment is written |
+| `pr:{repoUuid}:{prId}:staleReminder` | the moment a quiet pull request was reminded about, once | deleted when the pull request is fulfilled or rejected |
+| `pr:{repoUuid}:{prId}:overlapComment` | the comment the overlap radar posted, and its text | same |
 | `openpr:{repoUuid}:{prId}` | one entry per open pull request | 30 days |
 | `watch:open-pr-manifest` | the list of the keys of the index | 30 days |
 | `watch:open-pr-state` | what the Watch module knows about the index | 30 days |
 | `audit:{diffHash}:{contextDigest}` | the validated verdict | 7 days |
 | `guide:{diffHash}` | the validated reading guide | 7 days |
+| `cutoff:{diffHash}:{contextDigest}` | the marker that says the answer to this diff was cut off | trusted for an hour; the platform expires it after 7 days |
 | `forget:proposal:{id}` | the record of a proposal to forget | 1 day |
 | `forget:audit:{…}` | the audit of a forgetting | 365 days |
 
@@ -211,7 +246,7 @@ the reason, not the absence.
 | TypeScript is strict, and no boundary takes an `any` | `tsconfig.json` |
 | Every read that does not depend on another is in a single `Promise.all` | the pipeline in `apps/bitbucket/src/modules/check/pipeline.ts` |
 | A repository UUID arrives wrapped in `{}` and is unwrapped once, at the boundary | `src/core/uuid.ts` |
-| Every sentence a person reads is written down once, with a reason code | `src/llm/reasons.ts`, `apps/bitbucket/src/modules/check/reasons.ts`, `apps/site/src/modules/brief/reasons.ts`, `apps/site/src/modules/trace/reasons.ts` |
+| Every sentence a person reads is written down once, with a reason code | `src/llm/reasons.ts`, `src/core/decideModal.ts`, `apps/bitbucket/src/modules/check/reasons.ts`, `apps/site/src/modules/brief/reasons.ts`, `apps/site/src/modules/trace/reasons.ts` |
 | Every destructive or state-mutating action takes two clicks, and the second one is enforced by the server | `src/core/decideModal.ts`, `src/core/forgetSurface.ts` |
 | A trigger handler stops the events the app itself caused | the first line of `onPullRequest.ts`, `onMergedFanout.ts`, `onRejected.ts`, `onBugCreated.ts` |
 

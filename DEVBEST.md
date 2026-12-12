@@ -17,17 +17,17 @@ has been made, and delete the line that says the number is missing.
 > **Pranata** is a Forge app that puts the context of a pull request next to
 > the pull request. It reads the Jira ticket that names the change, the
 > Confluence page that records the decisions behind it, and the bug history
-> of the files the change touches — and it answers one question: *is this
-> pull request ready to be looked at, and what is missing?* The answer lands
-> on the pull request itself as a panel and a card, and it can **hold the
-> merge** when a deterministic check failed. When the Lead decides that the
-> requirement changed rather than the code being wrong, the app offers to
-> **split** the new requirement into its own pull request — in two clicks,
-> never in one. When a bug is filed, the app names the **likely owner** of
-> the module the bug names, measured from the issues that mention it, and
-> offers to assign it. Everything runs on Atlassian's own runtime, inside
-> Atlassian, with no call to any host outside it, and every dependency that
-> is missing is reported rather than absorbed.
+> of the files the change touches — where one exists — and it answers one
+> question: *is this pull request ready to be looked at, and what is missing?*
+> The answer lands on the pull request itself as a panel and a card, and it
+> can **hold the merge** when a deterministic check failed. When the Lead
+> decides that the requirement changed rather than the code being wrong, the
+> app offers to **split** the new requirement into its own pull request — in
+> two clicks, never in one. When a bug is filed, the app names the **likely
+> owner** of the module the bug names, measured from the issues that mention
+> it, and offers to assign it. Everything runs on Atlassian's own runtime,
+> inside Atlassian, with no call to any host outside it, and every dependency
+> that is missing is reported rather than absorbed.
 
 ## 2. Technological implementation (20%)
 
@@ -77,9 +77,9 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 |---|---|
 | the pull request panel | reads the verdict, the things to fix, and what could not be told |
 | the pull request card | the same verdict in a badge and one sentence |
-| the **Lead modal** | reads the reading guide and the drift, **proposes** a decision, then **confirms** it in a second click |
+| the **Lead modal** | reads the reading guide, and shows the drift **marked unreadable**, **proposes** a decision, then **confirms** it in a second click |
 | the **merge gate** | the only surface that may stop a merge |
-| the **Bug Trace panel** on a Jira issue | names the likely owner, shows the workload, offers **Assign to the owner** |
+| the **Pranata Trace** panel on a Jira issue | names the likely owner, shows the workload, offers **Assign to the owner** |
 
 - **Every destructive or state-mutating action takes two clicks, and the
   second one is enforced by the server, not by the page.** The proposal is
@@ -105,20 +105,26 @@ the thing we asked for?**
   compiled into one envelope (`compile-pr-brief`), and the change is measured
   against it — a criterion that nothing in the diff addresses is named as
   uncovered.
-- **The drift is separated from the error.** When the requirement changed
-  after the pull request was opened, the Lead's modal says so, and the app
+- **The drift is separated from the error.** The rules of the drift live in
+  `apps/bitbucket/src/modules/decide/requirementDrift.ts`, and the modal
   offers to **split** the new requirement into its own pull request, so a
-  release is not held for a change that was never asked for
-  (`apps/bitbucket/src/modules/decide/requirementDrift.ts`).
+  release is not held for a change that was never asked for.
+  **In the pull request app the drift is `unknown` today:** that app declares
+  no Jira scope, so the ticket cannot be read, and the modal says *"Couldn't
+  tell the drift — the ticket could not be read."* The criteria reach that app
+  as the brief, carried by a person into the description of the pull request.
 - The bug history of a file is meant to raise the weight of that file in the
   **next** pull request that touches it, so the history of what went wrong is
   an input to the next decision, not a report that is read once
   (`src/core/riskRank.ts`, `src/data/sqlSchema.ts` → `file_bug_history`).
-  **Today that arrow is not in production:** the site app writes the history
-  into its own database, the pull request app reads it out of its own, and
-  the two apps have two databases — the platform does not let one app hold
-  both a pull request scope and a site scope. The product says so out loud
-  rather than pretending (`README.md`, `CLEARED.md` § 1).
+  **Today that arrow is not in production:** the history of a bug is empty in
+  **both** databases — the site app's attribution finds no candidates, because
+  the candidates live in the other app's database, so it never writes the
+  history, and the pull request app reads an empty table. The two apps have
+  two databases, because the platform does not let one app hold both a pull
+  request scope and a site scope. The bridge that carries the copy is tracked
+  as issue `#204`. The product says so out loud rather than pretending
+  (`README.md`, `CLEARED.md` § 1).
 - Every number the product could show is an **aggregate over
   `delivery_event` computed at read time**, never stored pre-computed.
 
@@ -136,10 +142,14 @@ and where a piece of it is not in production, this write-up says so.**
 - The bug history of a file feeds the risk ranking of the next pull request,
   and the risk ranking decides how much of the diff the model is asked
   about — a file that has carried a bug is read first. The ranking reads the
-  history from the pull request app's own database; the copy that reaches it
-  is carried by a person, exactly like the brief. That bridge is the piece
-  this repository was missing, and it is tracked as issue `#204` — the arrow
-  is claimed here only once it is observed, never before.
+  history from the pull request app's own database, and **that table is
+  empty today**: the history of a bug is empty in both databases, because the
+  site app's attribution finds no candidates — the candidates live in the
+  other app's database — so it never writes the history. **What issue `#204`
+  will carry is the copy**, by a person, in the same shape as the brief
+  (`src/core/pranataBrief.ts`, `BRIEF_TAG = 'pranata:brief:v1'`), and that
+  bridge is claimed here only once it is observed, never before. Nothing of
+  `#204` is implemented yet, so this write-up claims no copy today.
 - **Zero external egress.** Neither manifest declares an
   `permissions.external` block, no code reaches a host outside the platform,
   and the model calls go through Atlassian's own `@forge/llm` interface.
@@ -158,7 +168,7 @@ and where a piece of it is not in production, this write-up says so.**
 
 The video shows one continuous run on real data — no mock-ups, no cold
 start: the check **holds** the merge → the fixing commit **clears** it →
-the Lead modal proposes and a second click decides → the Bug Trace panel
+the Lead modal proposes and a second click decides → the Pranata Trace panel
 names the likely owner and offers the one click that assigns → the overlap
 radar names the files two pull requests share → and the panel ends by saying
 out loud **what it cannot see**.
@@ -243,7 +253,8 @@ product was not hiding a hole behind a claim.
 | a delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read that database — an empty chart dressed as a result is worse than no chart | `CLEARED.md` § 7 |
 | a pull request named on the Jira issue panel | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment | `apps/site/src/modules/trace/README.md` |
 | any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
-| the arrow from a filed bug to the next pull request | the site app writes the bug history into its own database and the pull request app reads it out of its own — the platform gives the two apps two databases — so the ranking weighs the history of no file today; the bridge that carries it is tracked as issue `#204` | `CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
+| the arrow from a filed bug to the next pull request | the history of a bug is empty in **both** databases — the site app's attribution finds no candidates, because the candidates live in the other app's database, so it never writes the history, and the pull request app reads an empty table. The platform gives the two apps two databases, so the ranking weighs the history of no file today; the bridge that carries the copy is tracked as issue `#204` | `CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
+| the drift of a requirement in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the modal says *"Couldn't tell the drift — the ticket could not be read."* The criteria reach that app as the brief, carried by a person into the description of the pull request; the split is what the modal offers when the drift is known | `CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 
 ## 9. The form, field by field
 
@@ -251,7 +262,7 @@ product was not hiding a hole behind a claim.
 |---|---|
 | Title | *Pranata — PR context engineering for Atlassian* |
 | Category | Apps for Software Teams |
-| Installation link | the link of **Pranata (Bitbucket)** (`README.md` § setup, step 7) |
+| Installation link | the link of **Pranata Bitbucket** (`README.md` § setup, step 7) |
 | Instructions | the second link (the site app) **and** `JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
 | Technologies | Forge, `@forge/llm`, `@forge/kvs`, `@forge/sql`, `rovo:agent`, `rovo:mcp`, Teamwork Graph, Jira REST fallback |
 | Repository | `https://github.com/maziazi-labs/pranata` |
