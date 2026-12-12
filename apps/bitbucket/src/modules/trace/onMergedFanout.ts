@@ -213,8 +213,9 @@ async function recordOwnership(
  *
  * **One pull request holds one comment of this module.** The comment that
  * was written before is found by what it says — it carries the tag of the
- * envelope — and it is updated in its place, so a merge event that is
- * delivered twice does not leave two comments behind.
+ * envelope — and **the last comment that carries the tag is the one that is
+ * updated in its place**, so a merge event that is delivered twice does not
+ * leave two comments behind.
  *
  * @param prKey the pull request, as `{repoUuid}:{prId}`
  * @param repoUuid the repository the pull request landed in
@@ -265,6 +266,13 @@ async function writeTrailComment(
  * and it says that **a person** carries it — the app does not copy it
  * anywhere by itself, and it may not.
  *
+ * **The envelope travels in a fenced block.** The identity of the envelope
+ * is two HTML comments, and a rendered comment hides HTML comments: without
+ * the fence, the person who copies the trail out of the rendered comment
+ * copies a block with no identity in it, and the app that reads Jira does
+ * not know which pull request to look at. Inside the fence the envelope is
+ * shown whole, HTML comments included.
+ *
  * @param record the ownership of the pull request
  * @returns the text of the comment
  */
@@ -284,7 +292,9 @@ export function trailCommentBody(record: OwnershipRecord): string {
     'Copy the block below into the ticket of the bug, and the app that reads Jira will know which pull request to look at.',
     'Nothing is copied on its own: a person carries it, the way they carry the brief into a pull request.',
     '',
+    '```',
     envelope,
+    '```',
   ].join('\n');
 }
 
@@ -301,9 +311,9 @@ interface ExistingTrailComment {
 /**
  * The comment of this module that is already on the pull request.
  *
- * The comment is found by the tag of the envelope it carries: it is the
- * comment of this module and of no other, and it is found whatever else was
- * written on the pull request.
+ * The comment is found by the tag of the envelope it carries: every comment
+ * whose body carries the tag is a candidate, and **the last one of them is
+ * the one that is updated** — whatever else was written on the pull request.
  *
  * @param commentsRead the comments the pull request holds
  * @param body the text the comment would have

@@ -26,21 +26,23 @@
  *    the bug is about;
  * 8. the **decision**: the attribution is written in the delivery log,
  *    with the state of the history at that moment;
- * 9. the **closed loop**: the files the bug names carry the bug from now
- *    on, in this app's own database.
+ * 9. the **history of the files**: the files the bug names carry the bug
+ *    from now on, in this app's own database.
  *
- * **The closed loop closes in this app.** The history of the files is
- * written here, and it is read here: the reader of the history is in the
- * app that writes it, and both read and write the same database. The
- * ranking of the other app — the Check module — reads the history out of
- * *its* own database, where this app's blame does not reach it, and its own
- * module README says so.
+ * **The history of the files is written by this app and read back by this
+ * app, in this app's own database.** The reader of the history is in the
+ * app that writes it, and both read and write the same database. The count
+ * is carried in the decision. **No ranking consumes it yet**: the ranking
+ * that would weigh it — the risk ranking of the Check module — still lives
+ * in the pull request app, which reads the history out of *its* own
+ * database, where this app's blame does not reach it, and says so in its
+ * own module README.
  *
- * The decision is written **before** the closed loop, on purpose: the
+ * The decision is written **before** the history is written, on purpose: the
  * decision is what says that the bug has been attributed, and a bug that is
  * attributed twice carries a count of two for one bug. A failure of the
- * closed loop therefore costs a missing risk weight, and it is said out
- * loud; the other order would cost a count that is wrong.
+ * history therefore costs a missing count in the history of the files, and
+ * it is said out loud; the other order would cost a count that is wrong.
  *
  * **The handler never throws.** A handler that throws is a handler the
  * platform runs again, and a run that is run again counts the same bug
@@ -273,7 +275,7 @@ export async function onBugCreated(event: BugCreatedEvent): Promise<void> {
     occurredAt,
   );
   if (!decided) {
-    // The decision could not be written, so the closed loop is left alone:
+    // The decision could not be written, so the history of the files is left alone:
     // a bug that is counted without a decision behind it is a bug that a
     // run of the trigger that is run again counts twice.
     return;
@@ -288,17 +290,20 @@ export async function onBugCreated(event: BugCreatedEvent): Promise<void> {
  * bug that touched two files is written in two rows, and a sum would count
  * it twice.
  *
- * A history that cannot be read is `null` and not a zero: a zero says the
- * files carried nothing, and a count of nothing the app does not know is
- * not the same thing.
+ * **A history that was not read is `null` and not a zero.** A zero says the
+ * files carried nothing, and a count of nothing the app does not know is not
+ * the same thing: a history that could not be read, a list of files to read
+ * that is empty, and a history that holds no row for the files are all
+ * `null`, because the app read no count at all.
  *
  * @param paths the files that carry the bug
- * @returns the number of bugs the files had carried, or `null` when it could not be read
+ * @returns the number of bugs the files had carried, or `null` when no count was read
  */
 async function readPriorBugs(paths: readonly string[]): Promise<number | null> {
-  if (paths.length === 0) return 0;
+  if (paths.length === 0) return null;
   try {
     const entries = await readBugHistory(paths);
+    if (entries.length === 0) return null;
     let highest = 0;
     for (const entry of entries) {
       if (entry.bugCount > highest) highest = entry.bugCount;
@@ -408,8 +413,9 @@ function fitSummary(title: string): string {
  *
  * The decision carries the number of bugs the files of the bug had already
  * carried, which this app read out of its own history. It is the state of
- * the loop at the moment of the decision, and it is read from the same
- * database the blame is written to.
+ * the history at the moment of the decision, and it is read from the same
+ * database the blame is written to. **No ranking consumes that count yet**:
+ * the ranking that would weigh it lives in the pull request app.
  *
  * @param issueKey the key of the bug
  * @param prKey the pull request the bug is attributed to
@@ -447,10 +453,11 @@ async function recordAttribution(
 /**
  * Writes the bug down in the history of the files it is about.
  *
- * This is the closed loop of this app: the files the bug is about carry it
- * from now on, and this app reads that history back out of its own
+ * This is the history of the files in this app: the files the bug is about
+ * carry it from now on, and this app reads that history back out of its own
  * database — the number of bugs a file carried is read before the next
- * decision that names it.
+ * decision that names it. **No ranking consumes that count yet**: the
+ * ranking that would weigh it lives in the pull request app.
  *
  * The count is a **delta**: a file that carried three bugs and is blamed
  * again is written with `1`.

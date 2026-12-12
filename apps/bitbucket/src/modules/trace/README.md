@@ -76,7 +76,7 @@ own event for ever.
 |---|---|---|
 | The ownership of a merged pull request | `pr_ownership` | The row is under **1 KB** — the writer shortens the summary of the pull request until it fits, and the data layer refuses a row that does not. |
 | The files it changed | `pr_ownership_file` | **500** files; the files that do not fit are left out and the count of them is said out loud. |
-| The trail of the work | One comment on the pull request | One comment per pull request; the comment of this module is found by the tag of the envelope and updated in its place. |
+| The trail of the work | One comment on the pull request | One comment per pull request; the comment of this module is found by the tag of the envelope, and **the last comment that carries the tag is the one that is updated**. |
 | The decision | `delivery_event` | The detail is a small JSON object, under **1 KB**. |
 | The overlap | `delivery_event` | The files that are named are the ones that fit; the count of the ones that did not is said in their place. |
 | The attribution of a bug | `delivery_event` | The detail is a small JSON object, under **1 KB**. |
@@ -118,10 +118,17 @@ comment says so, in the comment itself.
 
 **One pull request holds one comment of this module.** The comment that was
 written before is found by what it says — it carries the tag of the envelope
-— and it is updated in its place, so a merge event that is delivered twice
-does not leave two comments behind. When the comments cannot be read, the
-comment is written anyway and the app says that it might be written twice:
-a comment that may be a duplicate is better than no trail at all.
+— and **the last comment that carries the tag is the one that is updated in
+its place**, so a merge event that is delivered twice does not leave two
+comments behind. When the comments cannot be read, the comment is written
+anyway and the app says that it might be written twice: a comment that may
+be a duplicate is better than no trail at all.
+
+**The envelope travels in a fenced block.** The identity of the envelope is
+two HTML comments, and a rendered comment hides HTML comments: without the
+fence, the person who copies the trail out of the rendered comment copies a
+block with no identity in it. Inside the fence the envelope is shown whole,
+HTML comments included.
 
 The block is written by `../../../../src/core/traceEnvelope.ts`, which is
 pure: the same contract on both sides of the split, tested without a
@@ -264,7 +271,8 @@ scope of the confirmation cannot open.
 
 | The event the app itself caused is stopped | A handler that answers its own event. |
 | The ownership, the decision and the warning are written | A step that was skipped. |
-| The trail of the work is left in one comment of the pull request, and the comment of this module is updated in its place | A trail nobody can carry, or two comments of the same pull request |
+| The trail of the work is left in one comment of the pull request, and the last comment that carries the tag of the envelope is the one that is updated in its place | A trail nobody can carry, or two comments of the same pull request |
+| The envelope travels in a fenced block, and the trail is read back out of the comment that carries it | A trail a rendered comment hides, and a copy of it that names no pull request |
 | The store is cleaned even when the database refused the ownership, and even when the radar fell over | A cleanup that depends on something else succeeding. |
 | The store is cleaned when the repository could not be addressed | A pull request that lands and leaves its keys behind. |
 | The ownership row stays under a kilobyte when the title is enormous | A title that is written whole into a row that is bound. |

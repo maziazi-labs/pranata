@@ -265,7 +265,7 @@ describe('the handler of the bug report', () => {
     expect(warnings().join('\n')).toContain('names no file');
   });
 
-  it('writes the attribution down and closes the loop with the files', async () => {
+  it('writes the attribution down and the history of the files with it', async () => {
     await onBugCreated(event());
 
     expect(writtenEvents()).toEqual([
@@ -274,7 +274,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: new Date('2026-12-02T09:00:00.000Z'),
-        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: 0 }),
+        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: null }),
       },
     ]);
     expect(writtenHistory()).toEqual([
@@ -426,7 +426,7 @@ describe('the handler of the bug report', () => {
     expect(warnings().join('\n')).toContain('the candidates of PROJ-114 could not be read');
   });
 
-  it('does not close the loop when the decision could not be written', async () => {
+  it('does not write the history of the files when the decision could not be written', async () => {
     database.eventsError = new Error('the database is away');
 
     await onBugCreated(event());

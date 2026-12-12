@@ -50,7 +50,7 @@ than in a plan document.
 
 | File | What it holds |
 |---|---|
-| `onBugCreated.ts` | The handler of the bug report: the filter, the cache, the trail, the candidates, the decision and the closed loop. |
+| `onBugCreated.ts` | The handler of the bug report: the filter, the cache, the trail, the candidates, the decision and the history of the files. |
 | `attribution.ts` | The attribution itself: the scope of the report, the ranking of the candidates, the grounding of the answer and the prompt. |
 | `bugPanel.ts` | The panel of a bug: the modules, the candidates, the owner, the workload and the assignment. It holds the failures of those reads, and it holds no catch of its own callers' making. |
 | `bugResolver.ts` | The resolver of the panel: one definition that reads and one that assigns. It holds no catch of its own — the module holds the failures. |
@@ -77,7 +77,7 @@ about the files it is about.
 | 6. The ranking | The model says which of them probably caused the bug, on the cheaper class, and the answer is **grounded**: a pull request that is not a candidate is dropped. | — |
 | 7. The history | What this app's own database knows about the files the bug is about — the number of bugs they had already carried. | `file_bug_history`, read |
 | 8. The decision | The attribution itself, as a `BUG_ATTRIBUTED` decision, with the state of the history at that moment. | `delivery_event` in `@forge/sql` |
-| 9. The closed loop | The files the report names carry the bug from now on. | `file_bug_history` in `@forge/sql` |
+| 9. The history of the files | The files the report names carry the bug from now on. | `file_bug_history` in `@forge/sql` |
 
 ### The two states of the attribution
 
@@ -107,34 +107,35 @@ cannot be used here.
 The log is read in three pages of a hundred decisions, and a bug that was
 attributed longer ago than that is asked about again.
 
-### The closed loop — and where it closes
+### The history of the files, and what reads it
 
-The risk ranking of the **Check** module reads `file_bug_history`, so a
-file that has been blamed before is ranked above a file that has not. The
-count is a **delta**: a file that has carried three bugs and is blamed again
-is written with `1`.
+The risk ranking of the **Check** module is the ranking that would weigh
+`file_bug_history`: a file that has been blamed before is ranked above a
+file that has not. The count is a **delta**: a file that has carried three
+bugs and is blamed again is written with `1`.
 
-**The closed loop closes in this app.** The history of the files is written
-here, and it is read here: the reader of the history is in the app that
-writes it, and the write and the read are of the same database. The
+**The history of the files is written by this app and read back by this
+app, in this app's own database.** The reader of the history is in the app
+that writes it, and the write and the read are of the same database. The
 attribution reads the history of the files the bug is about before it
 writes its decision, and the decision carries the number of bugs those
-files had already carried — the state of the loop at that moment.
+files had already carried.
 
-**It does not reach the Check module of the other app.** That module lives
-in the app that reads Bitbucket, and it reads `file_bug_history` out of
-*that* app's own database, where this app's blame does not reach it: the two
-databases are not shared. The risk weight of a file is therefore never
+**No ranking consumes that count yet.** The ranking that would weigh it —
+the risk ranking of the **Check** module — still lives in the pull request
+app, which says so in its own words: it reads `file_bug_history` out of
+*its* own database, where this app's blame does not reach it, because the
+two databases are not shared. The risk weight of a file is therefore never
 raised by a bug this app attributed, and the module README of that app says
 so in its own words. The bridge that would carry the history the other way
 is out of scope: a non-analytics egress would forfeit *Runs on Atlassian*,
 and a third bridge would contradict the two bridges of the product.
 
-The decision is written **before** the closed loop, on purpose: the decision
-is what says that the bug has been attributed, and a bug that is attributed
-twice carries a count of two for one bug. A failure of the closed loop
-therefore costs a missing risk weight, and it is said out loud; the other
-order would cost a count that is wrong.
+The decision is written **before** the history is written, on purpose: the
+decision is what says that the bug has been attributed, and a bug that is
+attributed twice carries a count of two for one bug. A failure of the
+history therefore costs a missing count in the history of the files, and it
+is said out loud; the other order would cost a count that is wrong.
 
 ### The two bridges
 
@@ -246,7 +247,7 @@ while the platform names one.
 
 | Event | Handler | What it does |
 |---|---|---|
-| `avi:jira:created:issue` | `onBugCreated` | The attribution: the filter, the cache, the trail, the candidates, the ranking, the history, the decision and the closed loop. |
+| `avi:jira:created:issue` | `onBugCreated` | The attribution: the filter, the cache, the trail, the candidates, the ranking, the history, the decision and the history of the files. |
 
 ## What the tests hold
 
@@ -254,6 +255,7 @@ while the platform names one.
 |---|---|
 | The trail a person carried is written into the rows of this app, and the lookup of this app finds them | An attribution that finds nothing because the tables of the other app are not read |
 | The history of the files is read out of this app's own database, and the decision carries the count it read | A history that is written and never read by the app that owns it |
+| A history that was not read is `null` in the decision, and not a zero | A count of nothing the app does not know, reported as a count of nothing |
 | The owner is the candidate with the most mentions, and a tie is broken by the most recent mention and then by the account id | A panel that names a different person every time it is opened |
 | There is no owner when there is no candidate | A button that cannot work |
 | The panel says `none` when the reads worked and no issue that names the module is assigned | A bug that is blamed on nobody, or on a guess |

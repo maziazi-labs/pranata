@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { onMergedFanout } from './onMergedFanout';
 import type { MergedEvent } from './onMergedFanout';
+import { parseTrailEnvelope } from '../../../../../src/core/traceEnvelope';
 import { MAX_OWNERSHIP_BYTES, toSqlDateTime } from '../../../../../src/data/ownershipRepo';
 import type { DeliveryEventRecord, OwnershipRecord } from '../../../../../src/data/ownershipRepo';
 
@@ -204,6 +205,21 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
+/**
+ * The block of code the comment carries.
+ *
+ * The trail is a block of text a person copies, and a rendered comment
+ * hides the HTML comments the envelope is made of: the envelope is carried
+ * in a fenced block, so the rendered comment shows it whole.
+ *
+ * @param body the text of the comment
+ * @returns the text inside the fence, or `null` when there is none
+ */
+function fencedBlockOf(body: string): string | null {
+  const fence = /```[^\n]*\n([\s\S]*?)\n```/.exec(body);
+  return fence === null ? null : (fence[1] ?? null);
+}
+
 /** What was said out loud. */
 function warnings(): string[] {
   return vi.mocked(console.warn).mock.calls.map((call) => String(call[0]));
@@ -249,6 +265,37 @@ describe('the fan-out of the merge event', () => {
     expect(written?.body).toContain('approver=account-reviewer');
     expect(written?.body).toContain('jira=PROJ-114');
     expect(written?.body).toContain('src/export/report.ts');
+  });
+
+  it('carries the envelope in a fenced block, so a rendered comment shows it whole', async () => {
+    await onMergedFanout(event());
+
+    const body = clients.written[0]?.body ?? '';
+    const fenced = fencedBlockOf(body);
+    expect(fenced).not.toBeNull();
+    expect(fenced).toContain('<!-- pranata:trail:v1');
+    expect(fenced).toContain('<!-- /pranata:trail -->');
+    expect(fenced).toContain('pr=repo-uuid-1:42');
+    expect(fenced).toContain('author=account-author');
+    expect(fenced).toContain('approver=account-reviewer');
+    expect(fenced).toContain('jira=PROJ-114');
+    expect(fenced).toContain('src/export/report.ts');
+  });
+
+  it('parses the trail back out of the comment it wrote', async () => {
+    await onMergedFanout(event());
+
+    const body = clients.written[0]?.body ?? '';
+    const fenced = fencedBlockOf(body) ?? '';
+    expect(parseTrailEnvelope(fenced)).toEqual({
+      prKey: 'repo-uuid-1:42',
+      authorId: 'account-author',
+      approverId: 'account-reviewer',
+      jiraKeys: ['PROJ-114'],
+      mergedAt: '2026-12-01T10:00:00.000Z',
+      title: 'PROJ-114: the export writes one file per invoice',
+      files: ['src/export/report.ts', 'src/export/report.test.ts'],
+    });
   });
 
   it('updates the comment it wrote before, rather than writing a second one', async () => {
