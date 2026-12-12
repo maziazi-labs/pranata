@@ -604,6 +604,9 @@ those was measured, so none of them is claimed.
 
 ```
 $ cd apps/site && forge lint
+The linter checks the app code for known errors. Warnings are issues you should fix, but they won't stop the app code from building.
+Press Ctrl+C to cancel.
+
 /Users/maziazi/orca/workspaces/pranata/mojarra-209/apps/site/manifest.yml
 0:0     approval This deployment triggers a major version upgrade in the default environment because: Change due to scope modification
 For more information, see: https://go.atlassian.com/forge-major-app-version-upgrades  MAJOR_VERSION_RULE
@@ -614,7 +617,17 @@ For more information, see: https://go.atlassian.com/forge-major-app-version-upgr
 
 ```
 $ cd apps/site && forge settings list
-│ default-environment │ Change your default development environment │ development │
+┌─────────────────────┬──────────────────────────────────────────────────────────────────┬─────────────┐
+│ Setting             │ Description                                                      │ Value       │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ usage-analytics     │ Allow Forge to collect CLI usage and error reporting information │ false       │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ default-environment │ Change your default development environment                      │ development │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ seasonal-effects    │ Enable custom spinner effects                                    │ true        │
+├─────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────┤
+│ proxy               │ Configure proxy for all Forge CLI network requests               │ Not set     │
+└─────────────────────┴──────────────────────────────────────────────────────────────────┴─────────────┘
 ```
 
 ```
@@ -643,8 +656,9 @@ same trigger.** The pull request app lints clean in both environments — the
 is a minor version in either of them.
 
 **The listing is not live yet**: `RUBRIC-EVIDENCE.md` records the Marketplace
-listing as *rejected on `ECOHELP-195842`, resubmission pending*, and the six
-steps above are that resubmission. The decision to deploy, or to wait, belongs
+listing as *rejected on `ECOHELP-195842`, resubmission pending*, and the
+section *"The six steps, in the order that leaves the submission consistent"*
+is that resubmission. The decision to deploy, or to wait, belongs
 to the owner; the rule is written down here so that nobody deploys the site
 app by accident.
 
@@ -660,17 +674,19 @@ console are not the worker's.
    carries the scopes of the manifest. If a scope changes before that
    deploy, the deploy becomes a major version and needs
    `--approve MAJOR_VERSION_RULE`.
-3. **Comment on the ticket that carries the rejection, `ECOHELP-195842`**,
-   with the new version and the reason — the two scope changes of #160 and
-   #161 — so that whoever reads the resubmission reads the deploy in the
-   ticket instead of discovering it in the console.
+3. **Comment on the ticket that carries the resubmission** — `RUBRIC-EVIDENCE.md`
+   names it — with the new version and the reason: that the deployed version
+   now carries the scopes of the manifest, because the two scope changes of
+   #160 and #161 are already in the production major version 3. Whoever reads
+   the resubmission then reads the deploy in the ticket instead of discovering
+   it in the console.
 4. **Check the listing for a version it names** — in the developer console,
    open the app's listing — so the listing and the console agree on what is
    deployed.
 5. **Check the two installation links again** (`README.md` § setup, step 7):
-   they are scoped to one organization. A deploy does not change them — they
-   are share tokens, and the developer console can revoke and reissue them at
-   any time — so this is a check of the links, not of the deploy.
+   they are scoped to one organization, and they are share tokens that the
+   developer console can revoke and reissue at any time — so this is a check
+   of the links, not of the deploy.
 6. **Do not resubmit or touch the pull request app's listing** in the same
    breath — one change per review, so a reset is traceable to one cause.
 
