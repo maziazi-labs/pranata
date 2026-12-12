@@ -562,6 +562,105 @@ export async function upsertPullRequestComment(
 }
 
 /**
+ * One comment on a pull request.
+ */
+export interface PullRequestComment {
+  /** The id of the comment. */
+  id: number;
+  /** The text of the comment. */
+  body: string;
+}
+
+/**
+ * Reads the comments of one pull request.
+ *
+ * The comments are read so that a module that keeps **one** comment on a
+ * pull request can find the one it kept: the comment of this module is
+ * found by what it says, and it is updated in its place rather than a second
+ * one being written beside it.
+ *
+ * Every page is read: a pull request may hold more comments than one page
+ * holds, and the comment of this module is the one that was written last.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns the comments of the pull request, or the reason there are none
+ */
+export async function readPullRequestComments(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<PullRequestComment[]>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const comments: PullRequestComment[] = [];
+  let status = 200;
+  let settled: RepositorySpelling | undefined;
+
+  for (let number = 1; number <= MAX_PAGES; number += 1) {
+    const read = (candidate: Route): Promise<ApiResult<unknown>> =>
+      readJson(
+        () =>
+          api.asApp().requestBitbucket(
+            route`${candidate}/pullrequests/${target}/comments?${pageOf(number)}`,
+          ),
+        isPagedList,
+      );
+
+    let answer: ApiResult<unknown>;
+    if (settled === undefined) {
+      const first = await firstAnswering(spellings, read);
+      settled = first.spelling;
+      answer = first.answer;
+    } else {
+      answer = await read(settled.route);
+    }
+    if (!answer.ok) {
+      // A page that could not be read fails the whole list: the comments of
+      // a pull request are read to find one of them, and a list that is a
+      // part of one may not answer for the one that is looked for.
+      return { ok: false, failure: answer.failure };
+    }
+    status = answer.status;
+
+    const envelope = readRecord(answer.value);
+    const entries = readArray(envelope?.['values']) ?? [];
+    for (const entry of entries) {
+      const comment = readCommentEntry(entry);
+      if (comment !== null) comments.push(comment);
+    }
+
+    const page = readPage(envelope, entries.length);
+    if (!page.next) return { ok: true, value: comments, status };
+  }
+
+  return { ok: true, value: comments, status };
+}
+
+/**
+ * Reads one comment of a pull request.
+ *
+ * A comment whose id cannot be read is a comment that cannot be updated,
+ * and a comment whose text cannot be read is a comment that cannot be
+ * recognised: both are left out of the list.
+ *
+ * @param entry the entry of the answer
+ * @returns the comment, or `null` when the entry cannot be read
+ */
+function readCommentEntry(entry: unknown): PullRequestComment | null {
+  const record = readRecord(entry);
+  if (record === null) return null;
+  const id = readNumber(record['id']);
+  if (id === null || !Number.isSafeInteger(id) || id <= 0) return null;
+  const body = readString(readRecord(record['content'])?.['raw']);
+  if (body === null) return null;
+  return { id, body };
+}
+
+/**
  * Makes a write and reads nothing but its status.
  *
  * A write that failed is a value with a code, like every other call of this

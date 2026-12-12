@@ -4,6 +4,8 @@ import { onBugCreated } from './onBugCreated';
 import type { BugCreatedEvent } from './onBugCreated';
 import type { DeliveryEventRecord } from '../../../../../src/data/ownershipRepo';
 import type { BugHistoryEntryToSave } from '../../../../../src/data/ownershipRepo';
+import type { OwnershipRecord } from '../../../../../src/data/ownershipRepo';
+import { formatTrailEnvelope } from '../../../../../src/core/traceEnvelope';
 
 /**
  * The stand-ins of the boundary.
@@ -28,11 +30,16 @@ const database = vi.hoisted(() => ({
   logRows: [] as unknown[],
   events: [] as unknown[],
   history: [] as unknown[],
+  ownership: [] as unknown[],
+  historyReads: [] as unknown[],
+  historyRows: [] as unknown[],
   noCandidates: false,
   candidatesError: null as unknown,
   eventsError: null as unknown,
   historyError: null as unknown,
+  historyReadError: null as unknown,
   pagesError: null as unknown,
+  ownershipError: null as unknown,
 }));
 
 vi.mock('../../../../../src/data/ownershipRepo', async () => {
@@ -63,9 +70,18 @@ vi.mock('../../../../../src/data/ownershipRepo', async () => {
       if (database.eventsError !== null) throw database.eventsError;
       database.events.push(event);
     },
+    saveOwnership: async (record: OwnershipRecord) => {
+      if (database.ownershipError !== null) throw database.ownershipError;
+      database.ownership.push(record);
+    },
     upsertFileBugHistory: async (entries: BugHistoryEntryToSave[]) => {
       if (database.historyError !== null) throw database.historyError;
       database.history.push(entries);
+    },
+    readBugHistory: async (paths: readonly string[]) => {
+      if (database.historyReadError !== null) throw database.historyReadError;
+      database.historyReads.push(paths);
+      return database.historyRows;
     },
   };
 });
@@ -144,6 +160,24 @@ function writtenHistory(): BugHistoryEntryToSave[][] {
   return database.history as BugHistoryEntryToSave[][];
 }
 
+/** The candidate rows that were written into the database of this app. */
+function writtenOwnership(): OwnershipRecord[] {
+  return database.ownership as OwnershipRecord[];
+}
+
+/**
+ * The trail of a merged pull request, as a person carries it into a ticket.
+ */
+const trail = {
+  prKey: 'repo-uuid-1:42',
+  authorId: 'account-author',
+  approverId: 'account-approver',
+  jiraKeys: ['PROJ-114'],
+  mergedAt: '2026-12-01T10:00:00.000Z',
+  title: 'The export writes one file per invoice',
+  files: ['src/export/report.ts'],
+};
+
 /** What was said out loud. */
 function warnings(): string[] {
   return vi.mocked(console.warn).mock.calls.map((call) => String(call[0]));
@@ -154,11 +188,16 @@ beforeEach(() => {
   database.logRows = [];
   database.events = [];
   database.history = [];
+  database.ownership = [];
+  database.historyReads = [];
+  database.historyRows = [];
   database.noCandidates = false;
   database.candidatesError = null;
   database.eventsError = null;
   database.historyError = null;
+  database.historyReadError = null;
   database.pagesError = null;
+  database.ownershipError = null;
   model.answers = [];
   model.answer = answered();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -235,7 +274,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: new Date('2026-12-02T09:00:00.000Z'),
-        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model' }),
+        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: 0 }),
       },
     ]);
     expect(writtenHistory()).toEqual([
@@ -256,6 +295,105 @@ describe('the handler of the bug report', () => {
     expect(database.candidates).toEqual([
       { paths: ['src/export/report.ts'], modulePrefixes: ['src/export'] },
     ]);
+  });
+
+  it('reads the history of the files it blames, in its own database', async () => {
+    database.historyRows = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-11-01T10:00:00.000Z' },
+    ];
+
+    await onBugCreated(event());
+
+    expect(database.historyReads).toEqual([['src/export/report.ts']]);
+    expect(writtenEvents()[0]?.detail).toBe(
+      JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: 3 }),
+    );
+  });
+
+  it('says that the history could not be read, rather than that it was empty', async () => {
+    database.historyReadError = new Error('the database is away');
+
+    await onBugCreated(event());
+
+    expect(writtenEvents()[0]?.detail).toBe(
+      JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: null }),
+    );
+    expect(warnings().join('\n')).toContain('the bug history could not be read');
+  });
+
+  it('writes the trail a person carried into the rows of this app', async () => {
+    await onBugCreated(
+      event({
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            issuetype: { name: 'Bug' },
+            summary: 'The export writes one file per invoice',
+            description: `It happens in src/export/report.ts.\n\n${formatTrailEnvelope(trail)}`,
+            created: '2026-12-02T09:00:00.000Z',
+          },
+        },
+      }),
+    );
+
+    expect(writtenOwnership()).toEqual([
+      {
+        prKey: 'repo-uuid-1:42',
+        authorId: 'account-author',
+        reviewerId: 'account-approver',
+        jiraKeys: ['PROJ-114'],
+        mergedAt: new Date('2026-12-01T10:00:00.000Z'),
+        summary: 'The export writes one file per invoice',
+        files: ['src/export/report.ts'],
+      },
+    ]);
+  });
+
+  it('writes no row when nobody carried a trail', async () => {
+    await onBugCreated(event());
+
+    expect(writtenOwnership()).toEqual([]);
+  });
+
+  it('looks for the files of the trail when the report names none', async () => {
+    await onBugCreated(
+      event({
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            issuetype: { name: 'Bug' },
+            summary: 'The export writes one file per invoice',
+            description: formatTrailEnvelope(trail),
+            created: '2026-12-02T09:00:00.000Z',
+          },
+        },
+      }),
+    );
+
+    expect(database.candidates).toEqual([
+      { paths: ['src/export/report.ts'], modulePrefixes: ['src/export'] },
+    ]);
+  });
+
+  it('carries on when the trail could not be written', async () => {
+    database.ownershipError = new Error('the database is away');
+
+    await onBugCreated(
+      event({
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            issuetype: { name: 'Bug' },
+            summary: 'The export writes one file per invoice',
+            description: formatTrailEnvelope(trail),
+            created: '2026-12-02T09:00:00.000Z',
+          },
+        },
+      }),
+    );
+
+    expect(writtenOwnership()).toEqual([]);
+    expect(warnings().join('\n')).toContain('the trail of PROJ-114 was not written');
   });
 
   it('writes nothing down when the model cannot be reached', async () => {
@@ -311,7 +449,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: '2026-12-02T09:00:00.000Z',
-        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model' }),
+        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: 0 }),
       },
     ];
 
@@ -330,7 +468,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: '2026-12-02T09:00:00.000Z',
-        detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model' }),
+        detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model', priorBugs: 0 }),
       },
     ];
 

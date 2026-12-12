@@ -19,6 +19,8 @@ const clients = vi.hoisted(() => ({
   resolved: null as unknown,
   ownership: null as unknown,
   diffstat: null as unknown,
+  comments: null as unknown,
+  written: [] as { prId: number; body: string; existingId: number | null }[],
   calls: [] as string[],
 }));
 
@@ -57,6 +59,20 @@ vi.mock('../../api/bitbucket', () => ({
   readPullRequestDiffstat: async () => {
     clients.calls.push('readPullRequestDiffstat');
     return clients.diffstat;
+  },
+  readPullRequestComments: async () => {
+    clients.calls.push('readPullRequestComments');
+    return clients.comments;
+  },
+  upsertPullRequestComment: async (
+    _repository: unknown,
+    prId: number,
+    body: string,
+    existingId: number | null,
+  ) => {
+    clients.calls.push('upsertPullRequestComment');
+    clients.written.push({ prId, body, existingId });
+    return { ok: true, value: existingId ?? 1, status: 200 };
   },
 }));
 
@@ -159,6 +175,8 @@ beforeEach(() => {
   clients.resolved = { ok: true, value: { uuid: 'repo-uuid-1', root: 'ws/repo' }, status: 200 };
   clients.ownership = ownership();
   clients.diffstat = diffstat(['src/export/report.ts', 'src/export/report.test.ts']);
+  clients.comments = { ok: true, value: [], status: 200 };
+  clients.written = [];
 
   database.ownership = [];
   database.events = [];
@@ -215,6 +233,59 @@ describe('the fan-out of the merge event', () => {
         files: ['src/export/report.ts', 'src/export/report.test.ts'],
       },
     ]);
+  });
+
+  it('leaves the trail of the work in a comment, for a person to carry', async () => {
+    await onMergedFanout(event());
+
+    expect(clients.written).toHaveLength(1);
+    const written = clients.written[0];
+    expect(written?.prId).toBe(42);
+    expect(written?.existingId).toBeNull();
+    expect(written?.body).toContain('The trail of this pull request.');
+    expect(written?.body).toContain('pranata:trail:v1');
+    expect(written?.body).toContain('pr=repo-uuid-1:42');
+    expect(written?.body).toContain('author=account-author');
+    expect(written?.body).toContain('approver=account-reviewer');
+    expect(written?.body).toContain('jira=PROJ-114');
+    expect(written?.body).toContain('src/export/report.ts');
+  });
+
+  it('updates the comment it wrote before, rather than writing a second one', async () => {
+    clients.comments = {
+      ok: true,
+      value: [
+        { id: 7, body: 'A comment of a person.' },
+        { id: 8, body: '**The trail of this pull request.**\n\n<!-- pranata:trail:v1 pr=old -->' },
+      ],
+      status: 200,
+    };
+
+    await onMergedFanout(event());
+
+    expect(clients.written).toHaveLength(1);
+    expect(clients.written[0]?.existingId).toBe(8);
+  });
+
+  it('writes nothing when the comment already says it', async () => {
+    const first = await onMergedFanout(event());
+    expect(first).toBeUndefined();
+
+    const body = clients.written[0]?.body ?? '';
+    clients.comments = { ok: true, value: [{ id: 8, body }], status: 200 };
+
+    await onMergedFanout(event());
+
+    expect(clients.written).toHaveLength(1);
+  });
+
+  it('says that the trail of the work could not be written', async () => {
+    clients.comments = { ok: false, failure: { code: 'unreadable', status: null } };
+
+    await onMergedFanout(event());
+
+    expect(clients.written).toHaveLength(1);
+    expect(clients.written[0]?.existingId).toBeNull();
   });
 
   it('writes the merge down in the delivery log', async () => {
