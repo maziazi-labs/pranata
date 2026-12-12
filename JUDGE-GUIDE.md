@@ -142,16 +142,24 @@ endpoints:
 https://mcp.atlassian.com/forge/<app id>
 ```
 
-`<app id>` is the `app.id` of the installed app — read it from the manifest
-(`app.id` in `apps/bitbucket/manifest.yml`, `apps/site/manifest.yml`) or copy
-it from the developer console. There is **no shared address**: a client
-pointed at another app's id gets that app's tools, and only those.
+`<app id>` is the **UUID part** of the app's `app.id`: the manifest writes
+the id as `ari:cloud:ecosystem::app/<uuid>`, and the endpoint takes the
+`<uuid>` after the last `/`.
+
+| App | `app.id` in the manifest | the endpoint |
+|---|---|---|
+| *Pranata (Bitbucket)* — the pull request app | `ari:cloud:ecosystem::app/11d23f12-7b9b-4676-8b64-932039de18c7` | `https://mcp.atlassian.com/forge/11d23f12-7b9b-4676-8b64-932039de18c7` |
+| *Pranata* — the site app | `ari:cloud:ecosystem::app/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f` | `https://mcp.atlassian.com/forge/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f` |
+
+An app installed from source gets **other** ids — they are generated when the
+app is created — so the endpoint is read from the manifest of the app that was
+installed (`app.id` in `apps/bitbucket/manifest.yml` and
+`apps/site/manifest.yml`). There is **no shared address**: a client pointed
+at another app's id gets that app's tools, and only those.
 
 **Step 1 — an administrator opens the tools for the installation.** They are
 off by default. In the Atlassian admin console: *Apps → Sites → Connected
-apps → the app → Tools*, and switch the tools of the app on. Until that
-happens the endpoint answers `401` with a `WWW-Authenticate` header that
-names the resource metadata — that is the platform's answer, not the app's.
+apps → the app → Tools*, and switch the tools of the app on.
 
 **Step 2 — the client connects, and the person signs in.** The endpoint
 speaks OAuth 2.1 with PKCE; the client runs the flow against Atlassian and
@@ -162,9 +170,18 @@ endpoint is
 https://mcp.atlassian.com/.well-known/oauth-protected-resource/forge/<app id>
 ```
 
-and the scopes the tools need are `read:me`, `read:account`, `offline_access`,
-plus `read:bitbucket` for the pull request tools and `read:jira-work` /
-`read:confluence` for the brief — the app asks for what it uses and no more.
+Until the client holds a token, the endpoint answers `401` with a
+`WWW-Authenticate` header that names the resource metadata — that is the
+answer of an unauthenticated call, and it is what a client shows before the
+sign-in.
+
+The scopes are the ones the app declares, in `permissions` of the manifest:
+the pull request app declares `read:pullrequest:bitbucket`,
+`write:pullrequest:bitbucket`, `read:repository:bitbucket` and `storage:app`;
+the site app declares `read:jira-work`, `write:jira-work`,
+`read:page:confluence`, `read:graph:issue:jira` and
+`read:graph:user:atlassian`. The **tools** are read-only whatever the app
+holds: none of them writes, runs a model or spends a credit.
 
 ```jsonc
 // Cursor — MCP settings panel
@@ -184,33 +201,44 @@ npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
 **Step 3 — call a tool.** The four are `get-pr-clearance`, `get-reading-guide`,
 `find-probable-cause` and `compile-pr-brief`; the first three live in the
 pull request app and the last in the site app. The one to call first is
-`get-pr-clearance`, with the repository UUID and the pull request id:
+`get-pr-clearance`, which names the pull request with the repository UUID and
+the number of the pull request:
 
 ```
-get-pr-clearance({ repositoryUuid: "<uuid>", pullRequestId: "<id>" })
+get-pr-clearance({ repoUuid: "<uuid>", prId: 45 })
 ```
+
+Two more arguments are optional: `detailLevel` — `compact` or `full` — and
+`filePath`, the one file to narrow the answer to.
 
 It answers with the compact payload the panel shows — the outcome, the badge,
-the reason, the things to fix, the gaps and what it could not tell:
+the status, the reason, the things to fix, the gaps and what it could not
+tell:
 
 ```json
 {
-  "outcome": "held",
-  "badge": "Held",
+  "outcome": "fail",
+  "badge": "Holding",
+  "status": "NEEDS_FIX",
   "reason": "One acceptance criterion is not addressed by the diff.",
   "findings": ["…"],
   "findingCount": 1,
   "gaps": [{ "message": "…", "files": ["src/check/pipeline.ts"] }],
   "gapCount": 1,
-  "artifact": { "ref": "audit:…", "commitSha": "…", "decidedAt": "…" },
+  "artifact": { "ref": "pr:<uuid>:45:state", "commitSha": "…", "decidedAt": "…" },
   "degraded": []
 }
 ```
 
-The lists are capped at five in the compact answer and every list carries its
-total beside it, so a caller can tell that a list was cut. A caller who may
-not read the pull request gets one sentence — never the data, and never a hint
-whether the pull request exists.
+`outcome` is one of `pass`, `fail`, `unknown`, `skipped`; the badge is the
+word the panel shows — `Cleared`, `Holding`, `Sent back`, `Behind main`,
+`Merged`, `Checked with gaps`, `Not checked`, `Unknown`; the status is the
+state the app keeps for the pull request — one of `READY_FOR_LEAD`,
+`NEEDS_FIX`, `CHECKED_WITH_GAPS`, `RETURNED_FOR_FIX`, `OUTDATED_WITH_MAIN`,
+`MERGED`. The lists are capped at five in the compact answer and every list
+carries its total beside it, so a caller can tell that a list was cut. A
+caller who may not read the pull request gets one sentence — never the data,
+and never a hint whether the pull request exists.
 
 ## 7. The five-minute walkthrough
 
