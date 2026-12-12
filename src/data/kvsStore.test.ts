@@ -25,9 +25,12 @@ import {
   OPEN_PR_STATE_KEY,
   OPEN_PR_TTL_DAYS,
   openPrKey,
+  OVERLAP_CLAIM_HOLD_MS,
   prClaimKey,
   prFilesKey,
   prLastLlmRunAtKey,
+  prOverlapClaimKey,
+  prOverlapClaimTakeoverKey,
   prStateKey,
   prStaleReminderKey,
   prTakeoverKey,
@@ -38,13 +41,16 @@ import {
   readLastLlmRun,
   readOpenPrIndex,
   readOpenPrIndexState,
+  readOverlapClaim,
   readPrFiles,
   readPrState,
   readStaleReminder,
+  releaseOverlapClaim,
   removeOpenPr,
   savePrFiles,
   savePrState,
   scheduledScope,
+  takeOverlapClaim,
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
@@ -2395,5 +2401,249 @@ describe('kvsStore — moving a pull request behind main', () => {
     await expect(markOutdatedWithMain({ kind: 'event' } as never, REPO, 7)).rejects.toThrow(
       KvsStoreError,
     );
+  });
+});
+
+describe('kvsStore — the claim on the overlap comment', () => {
+  const NOW = Date.parse('2026-12-03T10:00:00.000Z');
+
+  it('gives the claim to one run and keeps it from the other', async () => {
+    const scope = eventScope(EVENT);
+
+    const first = await takeOverlapClaim(scope, REPO, 7, NOW);
+    const second = await takeOverlapClaim(scope, REPO, 7, NOW);
+
+    expect(first.kind).toBe('taken');
+    expect(second.kind).toBe('held');
+  });
+
+  it('takes the claim with the policy that refuses a key that is there', async () => {
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(fake.setOptions.get(prOverlapClaimKey(REPO, 7))?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('takes a claim that has gone cold over', async () => {
+    // The run that held the claim is not coming back, so the pull request
+    // must not be left without a comment forever.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('taken');
+  });
+
+  it('lets one run take a cold claim over, and not the other', async () => {
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    const first = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    const second = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(first.kind).toBe('taken');
+    // The second run reads the claim the first one took, and that claim is
+    // warm: the comment is being written.
+    expect(second.kind).toBe('held');
+  });
+
+  it('arbitrates the takeover of a cold claim under a key of its own', async () => {
+    // Two runs that read the same cold claim must not both take it over. The
+    // arbitration is a write of its own, made with the policy that refuses a
+    // key that is there.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    const arbitration = fake.setOptions.get(
+      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    );
+    expect(arbitration?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('asks the platform to expire the arbitration as a backstop only', async () => {
+    // The platform deletes an expired key asynchronously, which may take
+    // hours, so the expiry is asked for as a backstop only: the value
+    // carries the moment it was written, and the envelope decides how old the
+    // arbitration is.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    const arbitration = fake.setOptions.get(
+      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    );
+    expect(arbitration?.ttl).toEqual({
+      value: Math.ceil(OVERLAP_CLAIM_HOLD_MS / 1000),
+      unit: 'SECONDS',
+    });
+  });
+
+  it('writes the moment of the arbitration into the value', async () => {
+    // The arbitration carries the moment it was made: without it, no run can
+    // tell a stale arbitration from a live one, and the platform's expiry
+    // cannot be waited for.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    const stored = fake.store.get(
+      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    ) as { id?: unknown; at?: unknown };
+    expect(typeof stored.id).toBe('string');
+    expect(new Date(stored.at as string).getTime()).toBe(NOW);
+  });
+
+  it('takes a cold claim over when the arbitration has gone cold', async () => {
+    // A run that arbitrated the takeover and fell over before it wrote the
+    // claim holds nothing, and the platform may keep its key for hours. The
+    // arbitration carries the moment it was made, so an arbitration that has
+    // gone cold must not keep the pull request from ever being told again.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+    fake.store.set(prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'), {
+      id: 'the-arbitration-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('taken');
+  });
+
+  it('says that another run is taking the cold claim over', async () => {
+    // Another run arbitrated the takeover and is writing the comment: this
+    // run leaves the comment to it, and says which run it left it to.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+    fake.store.set(prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'), {
+      id: 'the-run-that-is-taking-it-over',
+      at: new Date(NOW).toISOString(),
+    });
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome).toEqual({ kind: 'held', by: 'takeover' });
+  });
+
+  it('says the claim could not be taken when the store refuses the arbitration', async () => {
+    // The store refused the write of the arbitration. Nothing arbitrated the
+    // takeover, so this run must not say that another run is taking the claim
+    // over — it cannot tell, and it says so.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+    fake.refusedWrites.add(
+      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    );
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('unavailable');
+  });
+
+  it('takes the cold claim over when the install refuses the expiry option', async () => {
+    // An install that refuses the expiry option must not turn every takeover
+    // into a claim that is held by another run: the arbitration is written
+    // again without the expiry option, and the value carries the moment it
+    // was written.
+    fake.switches.failTtl = true;
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('taken');
+  });
+
+  it('backs off when another run holds the claim under the arbitration', async () => {
+    // The arbitration says that this run may take the cold claim over, and
+    // another run holds the claim: that run is writing the comment, and this
+    // run writes nothing.
+    fake.store.set(prOverlapClaimKey(REPO, 7), {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+    });
+    fake.switches.onSet = (key) => {
+      if (key !== prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over')) return;
+      fake.store.set(prOverlapClaimKey(REPO, 7), {
+        id: 'the-run-that-took-it-over',
+        at: new Date(NOW).toISOString(),
+      });
+    };
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome).toEqual({ kind: 'held', by: 'holder' });
+  });
+
+  it('measures the age of a claim against the clock it is given', async () => {
+    // The claim is held against a clock, not against the moment of the claim
+    // itself: on the clock of the machine the claim is warm, and an hour
+    // later on that same clock it has gone cold.
+    const taken = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    expect(taken.kind).toBe('taken');
+
+    const warm = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    expect(warm.kind).toBe('held');
+
+    const cold = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW + 60 * 60 * 1000);
+    expect(cold.kind).toBe('taken');
+  });
+
+  it('gives the claim back, so the next run can take it', async () => {
+    const scope = eventScope(EVENT);
+    const taken = await takeOverlapClaim(scope, REPO, 7, NOW);
+    expect(taken.kind).toBe('taken');
+
+    await releaseOverlapClaim(scope, REPO, 7, taken.kind === 'taken' ? taken.id : '', NOW);
+
+    expect((await readOverlapClaim(REPO, 7)).kind).toBe('missing');
+    expect((await takeOverlapClaim(scope, REPO, 7, NOW)).kind).toBe('taken');
+  });
+
+  it('does not give back a claim that is not the one it holds', async () => {
+    const scope = eventScope(EVENT);
+    await takeOverlapClaim(scope, REPO, 7, NOW);
+
+    await releaseOverlapClaim(scope, REPO, 7, 'another-run', NOW);
+
+    // The claim is still there: the run that holds it is writing the comment.
+    expect((await takeOverlapClaim(scope, REPO, 7, NOW)).kind).toBe('held');
+  });
+
+  it('says the claim could not be taken when the store cannot be reached', async () => {
+    fake.switches.failGet = true;
+
+    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+
+    expect(outcome.kind).toBe('unavailable');
+  });
+
+  it('refuses a claim that is made without a scope', async () => {
+    await expect(takeOverlapClaim({ kind: 'event' } as never, REPO, 7, NOW)).rejects.toThrow(
+      KvsStoreError,
+    );
+    expect(fake.counters.writes).toBe(0);
   });
 });
