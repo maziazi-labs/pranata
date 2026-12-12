@@ -97,15 +97,15 @@ modules:
   # The trigger of the attribution. The platform calls it when a Jira issue
   # is created, and the handler it reaches is the entry of the attribution:
   # it reads the trail of the merged pull request that a person carried into
-  # the description of the ticket, writes down the pull requests that touched
-  # the files the report names, and writes down the one that probably caused
-  # it.
+  # the description of the ticket, writes that trail into its own database,
+  # finds the pull requests that touched the files or the modules the report
+  # names, and writes down the one that probably caused it.
   #
   # The pull requests do not arrive from a lookup of the repository: this app
   # has no access to Bitbucket and holds its own database, so the trail is
   # copied by a person into the description of the ticket. A bug whose pull
   # request nobody traced is not attributed to a guess: the answer is
-  # `unknown`, and the panel says so.
+  # `unknown`, and the app writes that in its log.
   trigger:
     - key: pranata-trace-bug-created
       function: pranata-trace-bug
