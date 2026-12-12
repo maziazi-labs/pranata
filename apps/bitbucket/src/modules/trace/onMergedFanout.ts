@@ -238,6 +238,14 @@ async function writeTrailComment(
     // is notified a second time about a trail it already holds.
     return;
   }
+  if (!commentsRead.ok) {
+    // The comments could not be read, so the comment of this module may
+    // already be there: it is written, and it may be written twice. The app
+    // says so, rather than leaving the duplicate to be found by a person.
+    console.warn(
+      `pranata: the comments of ${prKey} could not be read: the trail of ${prKey} may be written twice`,
+    );
+  }
 
   try {
     const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existing.id);

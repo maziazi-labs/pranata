@@ -279,13 +279,21 @@ describe('the fan-out of the merge event', () => {
     expect(clients.written).toHaveLength(1);
   });
 
-  it('says that the trail of the work could not be written', async () => {
+  it('writes the trail even when the comments could not be read', async () => {
     clients.comments = { ok: false, failure: { code: 'unreadable', status: null } };
 
     await onMergedFanout(event());
 
     expect(clients.written).toHaveLength(1);
     expect(clients.written[0]?.existingId).toBeNull();
+  });
+
+  it('says that the trail of the work may be written twice, when the comments could not be read', async () => {
+    clients.comments = { ok: false, failure: { code: 'unreadable', status: null } };
+
+    await onMergedFanout(event());
+
+    expect(warnings().some((line) => line.includes('may be written twice'))).toBe(true);
   });
 
   it('writes the merge down in the delivery log', async () => {
