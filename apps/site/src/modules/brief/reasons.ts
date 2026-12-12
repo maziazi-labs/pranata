@@ -57,6 +57,16 @@ export const REASON_PANEL_BRIEF_EMPTY =
 export const REASON_PANEL_STATE_UNREADABLE =
   "Couldn't compile the brief — this ticket could not be read.";
 
+/**
+ * The headline the panel shows when this account may not read the ticket.
+ *
+ * The reads of this panel run as the person who is looking at it, so a ticket
+ * this account may not read is a ticket the app does not know — and the panel
+ * says **that**, rather than that the ticket could not be read at all.
+ */
+export const REASON_TICKET_NOT_READABLE =
+  "Couldn't compile the brief — this account may not read this ticket.";
+
 /** The acceptance criteria of the ticket could not be read. */
 export const REASON_CRITERIA_UNREADABLE =
   "Couldn't read the acceptance criteria of this ticket.";
@@ -74,13 +84,42 @@ export const REASON_COMMENTS_UNREADABLE = "Couldn't read the comments of this ti
 export const REASON_COMMENTS_PARTIAL =
   'Only part of the comments of this ticket could be read.';
 
+/**
+ * This account may not read the comments of the ticket.
+ *
+ * The comments are read as the person who is looking, so a refusal is about
+ * that account — and the panel says so, rather than that the comments could
+ * not be read at all.
+ */
+export const REASON_COMMENTS_NOT_READABLE =
+  "Couldn't read the comments of this ticket — this account may not read them.";
+
 /** The links of the ticket could not be read, so the page is not known. */
 export const REASON_LINKS_UNREADABLE =
   "Couldn't read the links of this ticket — the architecture page is not known.";
 
+/**
+ * This account may not read the links of the ticket.
+ *
+ * The links are read as the person who is looking, so a refusal is about that
+ * account — and the page is not known because of it.
+ */
+export const REASON_LINKS_NOT_READABLE =
+  "Couldn't read the links of this ticket — this account may not read them, and the architecture page is not known.";
+
 /** The Confluence page the ticket links to could not be read. */
 export const REASON_PAGE_UNREADABLE =
   "Couldn't read the Confluence page this ticket links to.";
+
+/**
+ * This account may not read the Confluence page the ticket links to.
+ *
+ * The page is read as the person who is looking, so a refusal is about that
+ * account — and the panel says so, rather than that the page could not be
+ * read at all.
+ */
+export const REASON_PAGE_NOT_READABLE =
+  "Couldn't read the Confluence page this ticket links to — this account may not read it.";
 
 /**
  * The page of the ticket could not be named.

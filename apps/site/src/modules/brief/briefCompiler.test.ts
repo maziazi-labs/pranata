@@ -1,35 +1,63 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { compileBrief } from './briefCompiler';
+import { compileBrief, readBrief } from './briefCompiler';
 import type { BriefInput } from './briefCompiler';
 import {
   PANEL_BADGE_COMPILED,
   PANEL_BADGE_EMPTY,
   PANEL_BADGE_UNKNOWN,
+  REASON_COMMENTS_NOT_READABLE,
   REASON_COMMENTS_PARTIAL,
   REASON_COMMENTS_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
+  REASON_PAGE_NOT_READABLE,
   REASON_PAGE_UNREADABLE,
+  REASON_LINKS_NOT_READABLE,
   REASON_LINKS_UNREADABLE,
   REASON_PAGE_UNKNOWN,
   REASON_PANEL_BRIEF_EMPTY,
   REASON_PANEL_BRIEF_READY,
   REASON_PANEL_STATE_UNREADABLE,
+  REASON_TICKET_NOT_READABLE,
 } from './reasons';
 import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src/core/contextSlice';
+import type { JiraIssueRead } from '../../api/jira';
+
+/**
+ * The answer of a read, as the stand-ins of the clients give it.
+ */
+interface StandIn<T> {
+  /** Whether the read answered. */
+  ok: boolean;
+  /** What it answered, when it answered. */
+  value?: T;
+  /** Why it did not answer, when it did not. */
+  failure?: { code: string; status: number | null };
+}
 
 // The compiler reads the ticket through the clients of the app, and the
 // clients talk to the platform. They are stood in for, so that the rules of
 // the brief are read without a Forge runtime.
+const fake = vi.hoisted(() => ({
+  ticket: null as StandIn<JiraIssueRead> | null,
+  comments: null as StandIn<{ comments: readonly unknown[]; complete: boolean }> | null,
+  links: null as StandIn<{ links: readonly { url: string }[]; complete: boolean }> | null,
+  page: null as StandIn<ConfluencePagePayload> | null,
+}));
+
 vi.mock('../../api/jira', () => ({
-  readJiraIssue: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
-  readJiraComments: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
-  readJiraRemoteLinks: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+  readJiraIssue: async () =>
+    fake.ticket ?? { ok: false, failure: { code: 'unreachable', status: null } },
+  readJiraComments: async () =>
+    fake.comments ?? { ok: false, failure: { code: 'unreachable', status: null } },
+  readJiraRemoteLinks: async () =>
+    fake.links ?? { ok: false, failure: { code: 'unreachable', status: null } },
 }));
 
 vi.mock('../../api/confluence', () => ({
-  readConfluencePage: async () => ({ ok: false, failure: { code: 'unreachable', status: null } }),
+  readConfluencePage: async () =>
+    fake.page ?? { ok: false, failure: { code: 'unreachable', status: null } },
 }));
 
 /**
@@ -71,6 +99,21 @@ function inputsOf(over: Partial<BriefInput> = {}): BriefInput {
 }
 
 /**
+ * A ticket that was read, with the criteria in the field the app reads.
+ *
+ * @returns the read of a ticket that carries its criteria
+ */
+function readableTicket(): JiraIssueRead {
+  return {
+    issue: TICKET,
+    refusedCriteriaFields: [],
+    unreadableCriteriaFields: [],
+    unreadableFields: [],
+    siteHost: 'example.atlassian.net',
+  };
+}
+
+/**
  * A page that carries an architecture section and a section about something
  * else.
  */
@@ -90,6 +133,15 @@ const PAGE: ConfluencePagePayload = {
 };
 
 describe('compiling the brief of a ticket', () => {
+  beforeEach(() => {
+    // Every read starts unanswered: a test that sets one of them says so
+    // for that test alone.
+    fake.ticket = null;
+    fake.comments = null;
+    fake.links = null;
+    fake.page = null;
+  });
+
   it('compiles the acceptance criteria of the ticket into the envelope', () => {
     const answer = compileBrief(inputsOf());
 
@@ -130,6 +182,84 @@ describe('compiling the brief of a ticket', () => {
     expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
     expect(answer.view.headline).toBe(REASON_PANEL_STATE_UNREADABLE);
     expect(answer.view.brief).toBeNull();
+  });
+
+  it('says that this account may not read the ticket when the platform forbids the read', async () => {
+    // The read runs as the person who is looking, so a refusal is a ticket
+    // this account may not read — and the panel says that, rather than that
+    // the ticket could not be read at all.
+    fake.ticket = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_TICKET_NOT_READABLE);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_TICKET_NOT_READABLE,
+    );
+  });
+
+  it('says that this account may not read the ticket when the ticket is not there either', async () => {
+    // Jira answers 404 for an issue the account may not read as well as for
+    // one that is not there, so the two look the same from the outside. The
+    // panel says the same thing for both: this account may not read it.
+    fake.ticket = { ok: false, failure: { code: 'not_found', status: 404 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.state).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_TICKET_NOT_READABLE);
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_TICKET_NOT_READABLE,
+    );
+  });
+
+  it('says that this account may not read the comments when the platform forbids the read', async () => {
+    // The comments are read as the person who is looking, so a refusal is
+    // about that account — and the panel says that, rather than that the
+    // comments could not be read at all.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.comments = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_COMMENTS_NOT_READABLE,
+    );
+  });
+
+  it('says that this account may not read the links when the platform forbids the read', async () => {
+    // The links are read as the person who is looking, so a refusal is about
+    // that account — and the page is not known because of it.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.links = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_LINKS_NOT_READABLE,
+    );
+  });
+
+  it('says that this account may not read the page when the platform forbids the read', async () => {
+    // The page is read as the person who is looking, so a refusal is about
+    // that account — and the panel says that, rather than that the page
+    // could not be read at all.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.links = {
+      ok: true,
+      value: {
+        links: [{ url: 'https://example.atlassian.net/wiki/pages/42' }],
+        complete: true,
+      },
+    };
+    fake.page = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_PAGE_NOT_READABLE,
+    );
   });
 
   it('reads the criteria of a section of the description that names them', () => {

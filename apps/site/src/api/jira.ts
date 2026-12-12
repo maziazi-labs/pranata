@@ -1,16 +1,18 @@
 /**
  * The Jira side of the boundary.
  *
- * Most reads here run **as the app** (`api.asApp()`): the issue, its comments
- * and its remote links — the checks run on the pull request event, and a
- * trigger has no user to run as. Teamwork Graph cannot be used here for the
- * same reason — it only ever runs as the user.
+ * Every read and the one write here run **as the user** (`api.asUser()`): the
+ * issue, its comments, its remote links, the search of the issues that
+ * mention a module, the access check of a ticket (`canReadJiraIssue`) and the
+ * assignment of an issue to its author. Each of them is made from a panel a
+ * developer is looking at, and each is made with their own permissions.
  *
- * The other reads run **as the user** (`api.asUser()`): the search of the
- * issues that mention a module, and the access check of a ticket
- * (`canReadJiraIssue`) — both are made from a panel a developer is looking
- * at, and both are made with their own permissions. The one **write** here —
- * the assignment of an issue to its author — runs as the user too.
+ * The app's own grant is used by **nothing** here, and that is deliberate.
+ * The checks run in the pull request app, not in this one, so there is no
+ * trigger behind these reads — this app has no read that needs a person who
+ * is not there. A read made with the app's own grant answers for everybody
+ * and guards nothing: AMS-80761 was raised against exactly that, and the
+ * reads that were named there are the reads of the workload, not these.
  *
  * The acceptance criteria are read from whichever field the ticket keeps them
  * in. Jira Cloud's own field is `customfield_10111`; a team that keeps them
@@ -390,7 +392,7 @@ async function readIssue(
 ): Promise<ApiResult<unknown>> {
   const query = new URLSearchParams({ fields: fields.join(',') });
   return readJson(
-    () => api.asApp().requestJira(route`/rest/api/3/issue/${key}?${query}`),
+    () => api.asUser().requestJira(route`/rest/api/3/issue/${key}?${query}`),
     isRecord,
   );
 }
@@ -643,7 +645,7 @@ export async function readJiraComments(
 
   for (let round = 0; round < MAX_COMMENT_PAGES; round += 1) {
     const body = await readJson(
-      () => api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment?${query}`),
+      () => api.asUser().requestJira(route`/rest/api/3/issue/${key}/comment?${query}`),
       isCommentPage,
     );
     if (!body.ok) return body;
@@ -920,7 +922,7 @@ export async function readJiraRemoteLinks(
   if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
   const body = await readJson(
-    () => api.asApp().requestJira(route`/rest/api/3/issue/${key}/remotelink`),
+    () => api.asUser().requestJira(route`/rest/api/3/issue/${key}/remotelink`),
     isList,
   );
   if (!body.ok) return body;

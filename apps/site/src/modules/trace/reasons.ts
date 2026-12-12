@@ -56,9 +56,29 @@ export const REASON_PANEL_STATE_UNREADABLE =
 export const REASON_ISSUE_UNREADABLE =
   "Couldn't find the likely owner — this bug could not be read.";
 
+/**
+ * This account may not read the bug.
+ *
+ * The reads of this panel run as the person who is looking at it, so a bug
+ * this account may not read is a bug the app does not know — and the panel
+ * says **that**, rather than that the bug could not be read at all.
+ */
+export const REASON_ISSUE_NOT_READABLE =
+  "Couldn't find the likely owner — this account may not read this bug.";
+
 /** The issues that mention the modules of the bug could not be read. */
 export const REASON_MODULE_SEARCH_UNREADABLE =
   "Couldn't find the likely owner — the issues that mention the modules could not be read.";
+
+/**
+ * This account may not read the issues that mention the modules of the bug.
+ *
+ * The search is made as the person who is looking, so a refusal is about that
+ * account — and the panel says so, rather than that the issues could not be
+ * read at all.
+ */
+export const REASON_MODULE_SEARCH_NOT_READABLE =
+  "Couldn't find the likely owner — this account may not read the issues that mention the modules.";
 
 /** The workload of the likely owner could not be read. */
 export const REASON_WORKLOAD_UNREADABLE = "Couldn't read the workload of the likely owner.";

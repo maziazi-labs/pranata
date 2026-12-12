@@ -46,7 +46,7 @@ Atlassian Forge is not a webhook bridge—it is the complete serverless foundati
 2. **Enforcement Gate** — `bitbucket:mergeCheck` directly blocks Bitbucket merges while deterministic checks hold, reading `@forge/kvs` only (0 LLM, 0 REST, 0 SQL).
 3. **Storage & Memory** — `@forge/kvs` (ephemeral PR state, open-PR index, and composite-keyed audit cache) + `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, and `file_bug_history`).
 4. **UI & AI Host** — Bitbucket PR overview panel, status card, and Lead decision modal; the Jira bug-trace issue panel; `@forge/llm`, `rovo:agent`, and `rovo:mcp`.
-5. **Cross-Product Context** — Bitbucket/Jira/Confluence REST APIs (`asApp()`) plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
+5. **Cross-Product Context** — Bitbucket REST APIs (`asApp()` in the pull request app, `asUser()` where a person is looking), Jira and Confluence reads in the site app (`asUser()`, so a read answers for the person who is looking), plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
 
 ### Hybrid AI Architecture (`@forge/llm` + Rovo) & Context Engineering
 
@@ -345,8 +345,8 @@ Both apps declare minimum scopes with **no `permissions.external`** block (`Runs
 
 **`apps/site/manifest.yml` — "Pranata"**
 
-- **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner the panel names. The assignment is made **as the person who pressed it**, and it is offered only when the panel knows a person.
-- **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope.
+- **Jira (`read:jira-work`, `write:jira-work`):** Read the acceptance criteria and the comments of a ticket, and assign a bug to the owner the panel names. Every one of those reads and the one write are made **as the person looking at the panel**, and the assignment is offered only when the panel knows a person. The app's own grant is used by nothing in this app.
+- **Confluence (`read:page:confluence`):** Read relevant architecture decision snippets via section-aware slicing. The app calls the version 2 endpoint of a page, and that endpoint is covered by this scope. The read is made **as the person looking at the panel**.
 - **Teamwork Graph (`read:graph:issue:jira`, `read:graph:user:atlassian`):** Run `asUser()` curated queries in UI resolvers and Rovo actions (requires Org Admin consent at install time; falls back to Jira REST if unavailable).
 - **Forge SQL (`@forge/sql`):** Its own database. The app declares no `storage:app` scope and keeps nothing in a key-value store. The two apps share no data, and neither may read the store of the other.
 - **No pull request scope at all.** This app may not read Bitbucket, so it asks for none.
