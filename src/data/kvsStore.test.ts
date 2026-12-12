@@ -11,7 +11,16 @@ import {
   cutOffMarkerKey,
   DEFAULT_LLM_COOLDOWN_MS,
   eventScope,
+  FORGET_AUDIT_KEY_PREFIX,
+  FORGET_AUDIT_TTL_DAYS,
+  FORGET_PROPOSAL_KEY_PREFIX,
+  FORGET_PROPOSAL_TTL_DAYS,
+  forgetAuditKey,
+  forgetPressScope,
+  forgetProposalKey,
+  forgetProposalScope,
   guideCacheKey,
+  isExpiryRefused,
   KvsStoreError,
   MAX_ASSIGNEE_BYTES,
   MAX_FAILURE_BYTES,
@@ -25,43 +34,43 @@ import {
   OPEN_PR_STATE_KEY,
   OPEN_PR_TTL_DAYS,
   openPrKey,
-  OVERLAP_CLAIM_HOLD_MS,
   prClaimKey,
   prFilesKey,
   prLastLlmRunAtKey,
-  prOverlapClaimKey,
-  prOverlapClaimTakeoverKey,
   prStateKey,
   prStaleReminderKey,
   prTakeoverKey,
   pressScope,
   readAuditCache,
   readCutOffMarker,
+  readForgetProposal,
   readGuideCache,
   readLastLlmRun,
   readOpenPrIndex,
   readOpenPrIndexState,
-  readOverlapClaim,
   readPrFiles,
   readPrState,
   readStaleReminder,
-  releaseOverlapClaim,
   removeOpenPr,
   savePrFiles,
   savePrState,
   scheduledScope,
-  takeOverlapClaim,
+  spendForgetProposal,
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
+  writeForgetAudit,
+  writeForgetProposal,
   writeGuideCache,
   writeOpenPrIndexState,
   writeStaleReminder,
   type ActionScope,
   type CacheParser,
   type EventScope,
+  type ForgetProposalRecord,
   type PrState,
 } from './kvsStore';
+import { FORGET_ACTION_CONFIRM, FORGET_ACTION_PROPOSE } from '../core/forgetSurface';
 
 /**
  * A stand-in for `@forge/kvs`.
@@ -2404,246 +2413,227 @@ describe('kvsStore — moving a pull request behind main', () => {
   });
 });
 
-describe('kvsStore — the claim on the overlap comment', () => {
-  const NOW = Date.parse('2026-12-03T10:00:00.000Z');
+describe('kvsStore — the audit of a forgetting', () => {
+  /** The press of the confirmation of the forget surface: the one that removes. */
+  const CONFIRM = { payload: { forgetAction: FORGET_ACTION_CONFIRM } };
 
-  it('gives the claim to one run and keeps it from the other', async () => {
-    const scope = eventScope(EVENT);
+  /** One line of the audit, as the resolver writes it for a repository. */
+  const LINE = {
+    scope: 'repository' as const,
+    repositoryUuid: BARE_REPO,
+    requestedBy: 'acct-1',
+    askedAt: '2026-12-12T00:00:00.000Z',
+  };
 
-    const first = await takeOverlapClaim(scope, REPO, 7, NOW);
-    const second = await takeOverlapClaim(scope, REPO, 7, NOW);
-
-    expect(first.kind).toBe('taken');
-    expect(second.kind).toBe('held');
+  it('hands out a press scope for the confirmation alone, and for no other request', () => {
+    // A proposal writes nothing and a render asks for nothing, so neither is
+    // given the permission to write: the line of the audit is written by the
+    // person who confirmed, and by no other path.
+    expect(forgetPressScope(CONFIRM).kind).toBe('press');
+    expect(() => forgetPressScope(null)).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({})).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({ payload: 'the payload' })).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({ payload: [] })).toThrow(KvsStoreError);
+    expect(() => forgetPressScope({ payload: {} })).toThrow(KvsStoreError);
+    expect(() =>
+      forgetPressScope({ payload: { forgetAction: FORGET_ACTION_PROPOSE } }),
+    ).toThrow(KvsStoreError);
+    expect(() =>
+      forgetPressScope({ payload: { forgetAction: 'somethingElse' } }),
+    ).toThrow(KvsStoreError);
   });
 
-  it('takes the claim with the policy that refuses a key that is there', async () => {
-    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(fake.setOptions.get(prOverlapClaimKey(REPO, 7))?.keyPolicy).toBe('FAIL_IF_EXISTS');
-  });
-
-  it('takes a claim that has gone cold over', async () => {
-    // The run that held the claim is not coming back, so the pull request
-    // must not be left without a comment forever.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(outcome.kind).toBe('taken');
-  });
-
-  it('lets one run take a cold claim over, and not the other', async () => {
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-
-    const first = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-    const second = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(first.kind).toBe('taken');
-    // The second run reads the claim the first one took, and that claim is
-    // warm: the comment is being written.
-    expect(second.kind).toBe('held');
-  });
-
-  it('arbitrates the takeover of a cold claim under a key of its own', async () => {
-    // Two runs that read the same cold claim must not both take it over. The
-    // arbitration is a write of its own, made with the policy that refuses a
-    // key that is there.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-
-    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    const arbitration = fake.setOptions.get(
-      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+  it('refuses to write the line for a scope that was not handed out', async () => {
+    // The gate the audit stands on: a render path holds no scope, and one it
+    // makes up on its own — even one that says `press` — is refused by the
+    // store, and nothing is written.
+    await expect(writeForgetAudit({ kind: 'press' } as never, LINE)).rejects.toThrow(
+      KvsStoreError,
     );
-    expect(arbitration?.keyPolicy).toBe('FAIL_IF_EXISTS');
+    await expect(writeForgetAudit(undefined as never, LINE)).rejects.toThrow(KvsStoreError);
+    expect(fake.counters.writes).toBe(0);
   });
 
-  it('asks the platform to expire the arbitration as a backstop only', async () => {
-    // The platform deletes an expired key asynchronously, which may take
-    // hours, so the expiry is asked for as a backstop only: the value
-    // carries the moment it was written, and the envelope decides how old the
-    // arbitration is.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
+  it('writes the line under its own prefix, kept for a year', async () => {
+    // The rows a forgetting removes are the trail, so the line lives in the
+    // key store instead, and it outlives the trail by as long as it is kept.
+    await writeForgetAudit(forgetPressScope(CONFIRM), LINE);
+
+    expect(fake.counters.writes).toBe(1);
+    const keys = [...fake.store.keys()];
+    expect(keys).toHaveLength(1);
+    const key = keys[0] ?? '';
+    expect(key.startsWith(`${FORGET_AUDIT_KEY_PREFIX}repository:`)).toBe(true);
+    // The colon and the dot of the moment are written as dashes, so the
+    // moment is one piece of the key and not three.
+    expect(key).toContain('2026-12-12T00-00-00-000Z');
+    expect(fake.store.get(key)).toEqual(LINE);
+    expect(fake.setOptions.get(key)?.ttl).toEqual({
+      value: FORGET_AUDIT_TTL_DAYS,
+      unit: 'DAYS',
     });
-
-    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    const arbitration = fake.setOptions.get(
-      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
+    expect(FORGET_AUDIT_TTL_DAYS).toBe(365);
+    expect(forgetAuditKey('installation', LINE.askedAt, 'token-1')).toBe(
+      'forget:audit:installation:2026-12-12T00-00-00-000Z:token-1',
     );
-    expect(arbitration?.ttl).toEqual({
-      value: Math.ceil(OVERLAP_CLAIM_HOLD_MS / 1000),
-      unit: 'SECONDS',
-    });
   });
 
-  it('writes the moment of the arbitration into the value', async () => {
-    // The arbitration carries the moment it was made: without it, no run can
-    // tell a stale arbitration from a live one, and the platform's expiry
-    // cannot be waited for.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-
-    await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    const stored = fake.store.get(
-      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
-    ) as { id?: unknown; at?: unknown };
-    expect(typeof stored.id).toBe('string');
-    expect(new Date(stored.at as string).getTime()).toBe(NOW);
-  });
-
-  it('takes a cold claim over when the arbitration has gone cold', async () => {
-    // A run that arbitrated the takeover and fell over before it wrote the
-    // claim holds nothing, and the platform may keep its key for hours. The
-    // arbitration carries the moment it was made, so an arbitration that has
-    // gone cold must not keep the pull request from ever being told again.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-    fake.store.set(prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'), {
-      id: 'the-arbitration-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(outcome.kind).toBe('taken');
-  });
-
-  it('says that another run is taking the cold claim over', async () => {
-    // Another run arbitrated the takeover and is writing the comment: this
-    // run leaves the comment to it, and says which run it left it to.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-    fake.store.set(prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'), {
-      id: 'the-run-that-is-taking-it-over',
-      at: new Date(NOW).toISOString(),
-    });
-
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(outcome).toEqual({ kind: 'held', by: 'takeover' });
-  });
-
-  it('says the claim could not be taken when the store refuses the arbitration', async () => {
-    // The store refused the write of the arbitration. Nothing arbitrated the
-    // takeover, so this run must not say that another run is taking the claim
-    // over — it cannot tell, and it says so.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-    fake.refusedWrites.add(
-      prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over'),
-    );
-
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(outcome.kind).toBe('unavailable');
-  });
-
-  it('takes the cold claim over when the install refuses the expiry option', async () => {
-    // An install that refuses the expiry option must not turn every takeover
-    // into a claim that is held by another run: the arbitration is written
-    // again without the expiry option, and the value carries the moment it
-    // was written.
+  it('refuses to write the line when the platform will not keep it for its year', async () => {
+    // A line that would never expire is not the line the app promises: it
+    // would outlive the year the docs and the person both expect. The line
+    // is not left behind, and the caller is told that the expiry was
+    // refused — so the forgetting can be stopped before anything is removed.
     fake.switches.failTtl = true;
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
 
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
+    await expect(writeForgetAudit(forgetPressScope(CONFIRM), LINE)).rejects.toThrow(KvsStoreError);
 
-    expect(outcome.kind).toBe('taken');
+    const error = await writeForgetAudit(forgetPressScope(CONFIRM), LINE).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(isExpiryRefused(error)).toBe(true);
+    // Nothing is left behind: the line that was written without its expiry
+    // is taken back out.
+    expect([...fake.store.keys()]).toHaveLength(0);
+  });
+});
+
+describe('kvsStore — the record of a proposal of a forgetting', () => {
+  /** The press of the proposal of the forget surface: the first click. */
+  const PROPOSE = { payload: { forgetAction: FORGET_ACTION_PROPOSE } };
+
+  /** The id of the proposal, the way the surface computes it. */
+  const PROPOSAL_ID = 'a1b2c3d4e5f6';
+
+  /** One record of a proposal, as the resolver writes it. */
+  const RECORD: ForgetProposalRecord = {
+    scope: 'pull-request',
+    repositoryUuid: BARE_REPO,
+    prId: 7,
+    requestedBy: 'acct-1',
+    proposedAt: '2026-12-12T00:00:00.000Z',
+    proposalId: PROPOSAL_ID,
+  };
+
+  it('hands out a proposal scope for the proposal alone, and for no other request', () => {
+    // The scope of a proposal is kept apart from the scope of a
+    // confirmation: a proposal may write the record of the proposal and
+    // nothing else, and a confirmation may write the line of the audit and
+    // not the record.
+    expect(forgetProposalScope(PROPOSE).kind).toBe('proposal');
+    expect(() => forgetProposalScope(null)).toThrow(KvsStoreError);
+    expect(() => forgetProposalScope({})).toThrow(KvsStoreError);
+    expect(() => forgetProposalScope({ payload: 'the payload' })).toThrow(KvsStoreError);
+    expect(() => forgetProposalScope({ payload: {} })).toThrow(KvsStoreError);
+    expect(() =>
+      forgetProposalScope({ payload: { forgetAction: FORGET_ACTION_CONFIRM } }),
+    ).toThrow(KvsStoreError);
   });
 
-  it('backs off when another run holds the claim under the arbitration', async () => {
-    // The arbitration says that this run may take the cold claim over, and
-    // another run holds the claim: that run is writing the comment, and this
-    // run writes nothing.
-    fake.store.set(prOverlapClaimKey(REPO, 7), {
-      id: 'the-run-that-fell-over',
-      at: new Date(NOW - OVERLAP_CLAIM_HOLD_MS - 1000).toISOString(),
-    });
-    fake.switches.onSet = (key) => {
-      if (key !== prOverlapClaimTakeoverKey(REPO, 7, 'the-run-that-fell-over')) return;
-      fake.store.set(prOverlapClaimKey(REPO, 7), {
-        id: 'the-run-that-took-it-over',
-        at: new Date(NOW).toISOString(),
-      });
-    };
-
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(outcome).toEqual({ kind: 'held', by: 'holder' });
-  });
-
-  it('measures the age of a claim against the clock it is given', async () => {
-    // The claim is held against a clock, not against the moment of the claim
-    // itself: on the clock of the machine the claim is warm, and an hour
-    // later on that same clock it has gone cold.
-    const taken = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-    expect(taken.kind).toBe('taken');
-
-    const warm = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-    expect(warm.kind).toBe('held');
-
-    const cold = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW + 60 * 60 * 1000);
-    expect(cold.kind).toBe('taken');
-  });
-
-  it('gives the claim back, so the next run can take it', async () => {
-    const scope = eventScope(EVENT);
-    const taken = await takeOverlapClaim(scope, REPO, 7, NOW);
-    expect(taken.kind).toBe('taken');
-
-    await releaseOverlapClaim(scope, REPO, 7, taken.kind === 'taken' ? taken.id : '', NOW);
-
-    expect((await readOverlapClaim(REPO, 7)).kind).toBe('missing');
-    expect((await takeOverlapClaim(scope, REPO, 7, NOW)).kind).toBe('taken');
-  });
-
-  it('does not give back a claim that is not the one it holds', async () => {
-    const scope = eventScope(EVENT);
-    await takeOverlapClaim(scope, REPO, 7, NOW);
-
-    await releaseOverlapClaim(scope, REPO, 7, 'another-run', NOW);
-
-    // The claim is still there: the run that holds it is writing the comment.
-    expect((await takeOverlapClaim(scope, REPO, 7, NOW)).kind).toBe('held');
-  });
-
-  it('says the claim could not be taken when the store cannot be reached', async () => {
-    fake.switches.failGet = true;
-
-    const outcome = await takeOverlapClaim(eventScope(EVENT), REPO, 7, NOW);
-
-    expect(outcome.kind).toBe('unavailable');
-  });
-
-  it('refuses a claim that is made without a scope', async () => {
-    await expect(takeOverlapClaim({ kind: 'event' } as never, REPO, 7, NOW)).rejects.toThrow(
+  it('refuses to write the record for a scope that was not handed out', async () => {
+    // The gate the record stands on: a render path holds no scope, and one it
+    // makes up on its own — even one that says `proposal` — is refused by
+    // the store, and nothing is written.
+    await expect(
+      writeForgetProposal({ kind: 'proposal' } as never, PROPOSAL_ID, RECORD),
+    ).rejects.toThrow(KvsStoreError);
+    await expect(writeForgetProposal(undefined as never, PROPOSAL_ID, RECORD)).rejects.toThrow(
       KvsStoreError,
     );
     expect(fake.counters.writes).toBe(0);
+  });
+
+  it('refuses to write the record for the scope of a confirmation', async () => {
+    // The scope of the confirmation is the scope of the line of the audit:
+    // it cannot open the write of a proposal.
+    await expect(
+      writeForgetProposal(
+        forgetPressScope({ payload: { forgetAction: FORGET_ACTION_CONFIRM } }) as never,
+        PROPOSAL_ID,
+        RECORD,
+      ),
+    ).rejects.toThrow(KvsStoreError);
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('writes the record under its own prefix, kept for a day', async () => {
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+
+    const key = forgetProposalKey(PROPOSAL_ID);
+    expect(key).toBe(`${FORGET_PROPOSAL_KEY_PREFIX}${PROPOSAL_ID}`);
+    expect([...fake.store.keys()]).toEqual([key]);
+    expect(fake.store.get(key)).toEqual(RECORD);
+    expect(fake.setOptions.get(key)?.ttl).toEqual({
+      value: FORGET_PROPOSAL_TTL_DAYS,
+      unit: 'DAYS',
+    });
+    expect(FORGET_PROPOSAL_TTL_DAYS).toBe(1);
+    // The record is taken with the platform's "fail if the key is there"
+    // policy, so a proposal is never silently overwritten.
+    expect(fake.setOptions.get(key)?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('refuses to write the record when the platform will not keep it for its day', async () => {
+    // A proposal that never expires is a proposal that may be confirmed for
+    // ever: the platform's refusal is taken as a refusal, and the record is
+    // not left behind.
+    fake.switches.failTtl = true;
+
+    const error = await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD).catch(
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(KvsStoreError);
+    expect(isExpiryRefused(error)).toBe(true);
+    expect([...fake.store.keys()]).toHaveLength(0);
+  });
+
+  it('keeps the record that is already there instead of overwriting it', async () => {
+    // A person who proposes twice — a page that was reloaded, say — must not
+    // lose the proposal they already have: the record that is there is kept
+    // as it is.
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+    const later: ForgetProposalRecord = { ...RECORD, proposedAt: '2026-12-13T00:00:00.000Z' };
+
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, later);
+
+    expect(fake.store.get(forgetProposalKey(PROPOSAL_ID))).toEqual(RECORD);
+  });
+
+  it('reads the record back, and says that there is none', async () => {
+    expect(await readForgetProposal(PROPOSAL_ID)).toBeNull();
+
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+
+    expect(await readForgetProposal(PROPOSAL_ID)).toEqual(RECORD);
+  });
+
+  it('reads a value that is not a record as no record at all', async () => {
+    // A value that comes back is checked before it is believed: a value of
+    // another shape is no proposal.
+    fake.store.set(forgetProposalKey(PROPOSAL_ID), { scope: 'the moon' });
+
+    expect(await readForgetProposal(PROPOSAL_ID)).toBeNull();
+  });
+
+  it('says that the store could not be read rather than that there is no record', async () => {
+    // A read that failed is not a read that found nothing: the caller then
+    // removes nothing.
+    fake.unreadableKeys.add(forgetProposalKey(PROPOSAL_ID));
+
+    await expect(readForgetProposal(PROPOSAL_ID)).rejects.toThrow(KvsStoreError);
+  });
+
+  it('spends the record once, and says that there was nothing to spend', async () => {
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+
+    expect(await spendForgetProposal(PROPOSAL_ID)).toBe(true);
+    expect(await spendForgetProposal(PROPOSAL_ID)).toBe(false);
+    expect(fake.store.get(forgetProposalKey(PROPOSAL_ID))).toBeUndefined();
+  });
+
+  it('says that the store could not be reached rather than that there is nothing to spend', async () => {
+    fake.unreadableKeys.add(forgetProposalKey(PROPOSAL_ID));
+
+    await expect(spendForgetProposal(PROPOSAL_ID)).rejects.toThrow(KvsStoreError);
   });
 });

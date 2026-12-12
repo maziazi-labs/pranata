@@ -9,12 +9,14 @@
  *
  * - **The delete is never triggered by the app on its own.** It happens when
  *   a person presses the second of two buttons: one to propose, one to
- *   confirm. A proposal writes nothing at all.
- * - **The proposal is a proof, not a memory.** The id of a proposal is the
- *   digest of the scope and the account that asked for it, so the second
- *   click recomputes it: a scope that changed between the two clicks does
- *   not match, and nothing is removed. No state is kept between the clicks
- *   on the server.
+ *   confirm. A proposal removes nothing at all.
+ * - **The second click cannot be skipped.** The proposal is remembered by
+ *   the server, in a record of its own that the platform is asked to keep for
+ *   a day, and the confirmation refuses a request the server knows no
+ *   proposal for. The id of the proposal is the digest of the scope and the
+ *   account that asked, so a scope that changed between the two clicks does
+ *   not match either — and the record is spent by the confirmation, so one
+ *   proposal is one forgetting.
  * - **The scope is read from the server's own context, not from the page.**
  *   The page names the **kind** of scope it wants; the repository and the
  *   pull request come from the context the platform delivered, so a page
@@ -39,11 +41,28 @@ import { readPanelContextTarget } from './panelContext';
  */
 export const FORGET_ACTION_FIELD = 'forgetAction';
 
-/** The name of the action that proposes a forgetting. It writes nothing. */
+/**
+ * The name of the action that proposes a forgetting.
+ *
+ * It writes the record of the proposal and nothing else: no row is removed
+ * by it, and the record it writes is spent by the confirmation.
+ */
 export const FORGET_ACTION_PROPOSE = 'propose-forget';
 
 /** The name of the action that carries a forgetting out. */
 export const FORGET_ACTION_CONFIRM = 'confirm-forget';
+
+/**
+ * The actions that write **through the press scope**.
+ *
+ * The press scope opens the write of the line of the audit, and only the
+ * confirmation carries it. A proposal writes the record of the proposal
+ * through a scope of its own — a proposal that could write the line of the
+ * audit would leave behind a line of a forgetting that did not happen. The
+ * store of the app reads this set to hand out a write scope, so a scope is a
+ * permission the store hands out only for the action that writes.
+ */
+export const FORGET_WRITE_ACTIONS: readonly string[] = [FORGET_ACTION_CONFIRM];
 
 /**
  * Reads the name of the action that was pressed out of the payload.
@@ -85,39 +104,130 @@ export type ForgetScopeKind = ForgetScope['kind'];
 export const FORGET_SCOPE_KINDS = ['pull-request', 'repository', 'installation'] as const;
 
 /**
- * The scopes this surface may act on **today**.
+ * What a scope needs before the surface may offer it to a person.
  *
- * One, and the other two are not an oversight.
- *
- * The only authorization this app can perform is "may the caller read this
- * pull request", because that is the only read Bitbucket offers it that is
- * scoped to a person. Every scope of the surface would therefore be
- * authorized by permission on **one** pull request — and the other two
- * remove far more than that pull request:
- *
- * - `repository` removes the trail of every pull request in the repository;
- * - `installation` removes every row the app holds, for every repository and
- *   every person on the site.
- *
- * A developer who can read a single pull request would be able to confirm
- * either. That is not a second click, it is the same click twice from
- * somebody who was never authorised for the blast radius.
- *
- * They come back when there is an admin predicate to gate them — a
- * permission read against the workspace as the user — and not before. The
- * deletion itself is unchanged and still tested; it is the *surface* that
- * declines to offer what it cannot authorise.
+ * - `read-pull-request` is the read the platform answers for a person. It is
+ *   checked at the **second** click: the page offers the scope, and the
+ *   confirmation refuses it when the person may not read the pull request.
+ * - `administrator` is the membership of the workspace of the caller, read as
+ *   the caller (`asUser()`). It is the platform's answer and not the app's
+ *   guess, and a right that could not be read is not a right that is held.
  */
-export const FORGET_AUTHORISED_SCOPE_KINDS: readonly ForgetScopeKind[] = ['pull-request'];
+export type ForgetNeed = 'read-pull-request' | 'administrator';
 
 /**
- * Says whether this surface may act on a scope.
+ * The scopes the surface may offer, and what each of them needs.
+ *
+ * This is the one place the offered scopes are written down. The page renders
+ * its buttons from the list this table produces for the caller, and the
+ * resolver refuses with the same table, so a button in the page and the
+ * resolver cannot disagree about what may be offered.
+ *
+ * The two wider scopes are not withheld any more. They were withheld because
+ * the only authorisation the app could perform was "may the caller read this
+ * pull request", which says nothing about a repository or a site. The
+ * administrator read closes that gap, and the deletion itself is unchanged.
+ */
+export const FORGET_SCOPE_REQUIREMENTS: readonly {
+  /** The kind of scope. */
+  readonly kind: ForgetScopeKind;
+  /** What the caller has to hold before the scope may be offered. */
+  readonly needs: ForgetNeed;
+}[] = [
+  { kind: 'pull-request', needs: 'read-pull-request' },
+  { kind: 'repository', needs: 'administrator' },
+  { kind: 'installation', needs: 'administrator' },
+];
+
+/**
+ * What the app could learn about the caller's rights.
+ *
+ * `unknown` is neither `yes` nor `no`: a read that could not be made says
+ * nothing about the caller, and a scope that needs a right the app could not
+ * confirm is refused rather than offered.
+ */
+export interface ForgetAuthority {
+  /** Whether the caller administers the workspace the panel is on. */
+  readonly administrator: 'yes' | 'no' | 'unknown';
+}
+
+/**
+ * The scopes the surface may offer to this caller.
+ *
+ * @param authority what the app could learn about the caller
+ * @returns the kinds of scope, in the order the surface offers them
+ */
+export function forgetScopesFor(authority: ForgetAuthority): ForgetScopeKind[] {
+  return FORGET_SCOPE_REQUIREMENTS.filter((requirement) => meets(requirement, authority)).map(
+    (requirement) => requirement.kind,
+  );
+}
+
+/**
+ * Says whether this surface may act on a scope, for this caller.
  *
  * @param kind the kind of scope
+ * @param authority what the app could learn about the caller
  * @returns whether the surface offers it
  */
-export function isForgetScopeAuthorised(kind: ForgetScopeKind): boolean {
-  return FORGET_AUTHORISED_SCOPE_KINDS.includes(kind);
+export function isForgetScopeAuthorised(
+  kind: ForgetScopeKind,
+  authority: ForgetAuthority,
+): boolean {
+  const requirement = FORGET_SCOPE_REQUIREMENTS.find((entry) => entry.kind === kind);
+  return requirement !== undefined && meets(requirement, authority);
+}
+
+/**
+ * What a kind of scope needs before the surface may act on it.
+ *
+ * The table is the one place the needs are written down, so a caller reads
+ * the need from it rather than deciding it again: the resolver asks for the
+ * need of the scope it was given and does the check that need names.
+ *
+ * @param kind the kind of scope
+ * @returns what the scope needs, or `null` when the surface does not know it
+ */
+export function forgetNeedOf(kind: ForgetScopeKind): ForgetNeed | null {
+  const requirement = FORGET_SCOPE_REQUIREMENTS.find((entry) => entry.kind === kind);
+  return requirement === undefined ? null : requirement.needs;
+}
+
+/**
+ * The sentence that says why a scope may not be used.
+ *
+ * It names the permission that was needed, so a person is told what to ask
+ * for rather than only that the answer was no.
+ *
+ * @param kind the kind of scope
+ * @param authority what the app could learn about the caller
+ * @returns the sentence
+ */
+export function forgetRefusalFor(kind: ForgetScopeKind, authority: ForgetAuthority): string {
+  const requirement = FORGET_SCOPE_REQUIREMENTS.find((entry) => entry.kind === kind);
+  if (requirement === undefined || requirement.needs === 'read-pull-request') {
+    return REASON_FORGET_SCOPE_UNAVAILABLE;
+  }
+  return authority.administrator === 'unknown'
+    ? REASON_FORGET_ADMIN_UNVERIFIED
+    : REASON_FORGET_NEEDS_ADMIN;
+}
+
+/**
+ * Whether a caller holds what a scope needs.
+ *
+ * @param requirement what the scope needs
+ * @param authority what the app could learn about the caller
+ * @returns whether the scope may be offered
+ */
+function meets(
+  requirement: { readonly kind: ForgetScopeKind; readonly needs: ForgetNeed },
+  authority: ForgetAuthority,
+): boolean {
+  if (requirement.needs === 'read-pull-request') {
+    return true;
+  }
+  return authority.administrator === 'yes';
 }
 
 /**
@@ -135,8 +245,8 @@ export function isForgetScopeKind(value: unknown): value is ForgetScopeKind {
  *
  * The page names the **kind** of scope and nothing else: the repository and
  * the pull request come from the server's own context. The proposal id is
- * what the page read before the second click, and it is checked against the
- * digest the server recomputes.
+ * what the page read before the second click, and it is the key of the
+ * record the server kept of that proposal.
  */
 export type ForgetPayload = {
   /** What is to be forgotten. Only the kind is read. */
@@ -349,12 +459,29 @@ export const REASON_FORGET_DONE =
 /**
  * The sentence of a scope the surface may not act on.
  *
- * It names what would be needed rather than only refusing: the reason the
- * scope is withheld is that nothing here can tell an administrator from a
- * reader of one pull request.
+ * It is the sentence of a scope this app does not offer at all, rather than
+ * of one that is offered to the people who may use it.
  */
 export const REASON_FORGET_SCOPE_UNAVAILABLE =
-  'This app can only forget the trail of the pull request you are looking at. Forgetting a whole repository or the whole installation needs a permission this app cannot check yet, so it is not offered rather than offered and unauthorised.';
+  "Couldn't forget anything — this is not a scope this app offers.";
+
+/**
+ * The sentence of a scope the caller may not use.
+ *
+ * It names the permission that was needed, so a person is told what to ask
+ * for rather than only that the answer was no.
+ */
+export const REASON_FORGET_NEEDS_ADMIN =
+  "Couldn't forget anything — forgetting a whole repository or the whole installation needs administrator rights on the workspace, and this account does not have them.";
+
+/**
+ * The sentence of a scope whose right could not be read.
+ *
+ * Not a refusal of the person: the app could not tell whether they hold the
+ * right, so it removes nothing and says that instead of guessing.
+ */
+export const REASON_FORGET_ADMIN_UNVERIFIED =
+  "Couldn't forget anything — the app could not confirm whether this account has administrator rights on the workspace, so nothing was removed.";
 
 export const REASON_FORGET_NO_TARGET =
   "Couldn't offer to forget anything — the panel could not tell which pull request it is about.";
@@ -386,6 +513,27 @@ export const REASON_FORGET_PERMISSION_UNVERIFIED =
 export const REASON_FORGET_PROPOSAL_CHANGED =
   'Nothing was removed — what would be forgotten changed before it was confirmed.';
 
+/**
+ * The server knows no proposal of this forgetting.
+ *
+ * The second click cannot arrive on its own: the proposal is a record the
+ * server keeps, and a request without one is a request whose first click
+ * never happened.
+ */
+export const REASON_FORGET_NO_PROPOSAL =
+  'Nothing was removed — the app knows no proposal of this forgetting, so the first click never happened.';
+
+/**
+ * The record of the forgetting could not be kept with the life it promises.
+ *
+ * The audit of a forgetting is kept for a year, and a store that refuses the
+ * expiry would keep it for ever: the rows are not removed, because a
+ * forgetting that cannot be written down with the life it promises is not a
+ * forgetting the app is willing to carry out.
+ */
+export const REASON_FORGET_AUDIT_REFUSED =
+  "Couldn't forget anything — the app could not keep the record of the forgetting for the year it promises, so nothing was removed.";
+
 /** The second click has not happened. */
 export const REASON_FORGET_NOT_CONFIRMED =
   'Nothing was removed — the second click has not happened.';
@@ -396,12 +544,13 @@ export const REASON_FORGET_FAILED = "Couldn't forget anything — the app could 
 /**
  * What the surface shows when it is ready to offer the scopes.
  *
+ * @param authority what the app could learn about the caller
  * @returns the view
  */
-export function availableForgetView(): ForgetSurfaceView {
+export function availableForgetView(authority: ForgetAuthority): ForgetSurfaceView {
   return {
     stage: 'available',
-    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
+    scopes: forgetScopesFor(authority),
     sentence: REASON_FORGET_AVAILABLE,
     proposal: null,
     report: null,
@@ -411,17 +560,21 @@ export function availableForgetView(): ForgetSurfaceView {
 /**
  * What the surface shows when it refuses to do anything.
  *
- * The scopes are still offered, because a refusal is about one request and
- * not about the surface: removing them would take away the only way to try
- * again with a request that may succeed.
+ * The scopes this caller may use are still offered, because a refusal is
+ * about one request and not about the surface: removing them would take away
+ * the only way to try again with a request that may succeed.
  *
  * @param sentence the sentence that says why
+ * @param authority what the app could learn about the caller
  * @returns the view
  */
-export function refusedForgetView(sentence: string): ForgetSurfaceView {
+export function refusedForgetView(
+  sentence: string,
+  authority: ForgetAuthority = { administrator: 'unknown' },
+): ForgetSurfaceView {
   return {
     stage: 'refused',
-    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
+    scopes: forgetScopesFor(authority),
     sentence,
     proposal: null,
     report: null,
@@ -432,20 +585,24 @@ export function refusedForgetView(sentence: string): ForgetSurfaceView {
  * What the surface shows after the first click.
  *
  * The proposal carries the id the second click has to present, and the
- * sentence that says what would be removed. Nothing is written.
+ * sentence that says what would be removed. No row is removed by it: the
+ * server keeps the record of the proposal, and the confirmation is what
+ * removes anything.
  *
  * @param scope what would be forgotten
  * @param proposalId the id of the proposal, hashed by the caller so that this
  *   module stays free of `node:crypto` and can be bundled for the panel
+ * @param authority what the app could learn about the caller
  * @returns the view
  */
 export function proposedForgetView(
   scope: ForgetScope,
   proposalId: string,
+  authority: ForgetAuthority,
 ): ForgetSurfaceView {
   return {
     stage: 'proposed',
-    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
+    scopes: forgetScopesFor(authority),
     sentence: REASON_FORGET_PROPOSED,
     proposal: {
       scope,
@@ -503,24 +660,28 @@ export function removedRowSentence(row: ForgetRemovedRow): string {
  * What the surface shows after the second click.
  *
  * @param report the answer of the forgetting
+ * @param authority what the app could learn about the caller
  * @returns the view
  */
-export function forgottenForgetView(report: {
-  scope: ForgetScopeKind;
-  requestedBy: string;
-  removed: {
-    prOwnership: number;
-    prOwnershipFile: number;
-    deliveryEvent: number;
-    fileBugHistory: number;
-  };
-  failed: readonly string[];
-  notRemoved: readonly string[];
-}): ForgetSurfaceView {
+export function forgottenForgetView(
+  report: {
+    scope: ForgetScopeKind;
+    requestedBy: string;
+    removed: {
+      prOwnership: number;
+      prOwnershipFile: number;
+      deliveryEvent: number;
+      fileBugHistory: number;
+    };
+    failed: readonly string[];
+    notRemoved: readonly string[];
+  },
+  authority: ForgetAuthority,
+): ForgetSurfaceView {
   const removed = removedRowsOf(report.removed);
   return {
     stage: 'forgotten',
-    scopes: [...FORGET_AUTHORISED_SCOPE_KINDS],
+    scopes: forgetScopesFor(authority),
     sentence: REASON_FORGET_DONE,
     proposal: null,
     report: {

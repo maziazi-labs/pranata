@@ -351,6 +351,46 @@ nothing of that table was removed either, and that is reported the same
 way. The answer of a scope is `{ removed, failed }`, and `removed` is
 always a number per table — never a count that was invented.
 
+**The audit of a forgetting is not among the rows it removes.** The rows a
+forgetting removes *are* the trail, so the record of the request cannot live
+among them: the installation scope removes every row of every table. The
+record is written to the key-value store instead, under the prefix
+`forget:audit:`, and it is written **before** the rows are removed — a
+forgetting that happened is a forgetting that was written down, and a store
+that refuses the line stops the removal rather than losing the record of it.
+The line holds the kind of scope, the repository when the scope was one
+repository, the account that asked and the moment; it is kept for a year,
+and it is written by the person who confirmed, through a scope of its own
+(`forgetPressScope`), so a render path cannot write one.
+
+**The line of the audit is written for the wider scopes.** A forgetting of
+one pull request writes no line: the scope that removes one pull request is
+the scope a person may use without being an administrator of the workspace,
+and the line is written for a forgetting of a whole repository or of the
+whole installation.
+
+**The year of the line is not a promise the store may refuse.** The expiry
+of the line is asked for with the write, and a platform that refuses it would
+keep the line for ever — which is not the life the app promises. The line is
+then taken back out and the write is refused (`expiry-refused`), so the
+forgetting is not carried out at all: a forgetting that cannot be written
+down with the life it promises is not a forgetting the app is willing to
+carry out.
+
+**The record of a proposal is not among the rows it removes either.** The
+first click of the forget surface writes it to the key-value store, under
+the prefix `forget:proposal:` and under the id of the proposal, which is
+the key of the record. The record holds the scope that was proposed, the
+account that asked, the moment and the id; it is kept for a day, and the
+platform expires it on its own schedule rather than at that exact moment.
+The record is written with the platform's "fail if the key is there" policy,
+so a proposal is never silently overwritten, and a record that is already
+there is kept as it is. The second click reads the record back and refuses a
+request the server knows no record for, and it **spends** the record before
+it removes anything: one proposal is one forgetting. The record is written
+through a scope of its own (`forgetProposalScope`), which the scope of the
+confirmation cannot open and which cannot open the write of the line.
+
 **The bug history is not part of the trail of a pull request, nor of the
 trail of a repository.** The rows of that table are keyed by the path of a
 file, and their count is a total over every pull request that ever touched

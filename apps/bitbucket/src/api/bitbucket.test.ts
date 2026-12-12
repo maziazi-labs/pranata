@@ -4,6 +4,7 @@ import {
   approvePullRequest,
   listRepositoryPaths,
   postPullRequestComment,
+  readForgetRights,
   readPullRequest,
   readPullRequestAuthor,
   readPullRequestCommits,
@@ -34,6 +35,8 @@ const fake = vi.hoisted(() => {
     method: string;
     url: string;
     init: { method?: string; body?: unknown } | undefined;
+    /** Who the call was made as: the app, or the person it acts for. */
+    as: 'app' | 'user';
   }[] = [];
   const queues = new Map<string, { status: number; body: string }[]>();
   const handlers = new Map<string, (url: string) => { status: number; body: string }>();
@@ -88,8 +91,9 @@ vi.mock('@forge/api', () => {
     method: string,
     url: string,
     init?: { method?: string; body?: unknown },
+    as: 'app' | 'user' = 'app',
   ) => {
-    fake.calls.push({ method, url, init });
+    fake.calls.push({ method, url, init, as });
     const handler = fake.handlers.get(method);
     if (handler !== undefined) {
       const answer = handler(url);
@@ -125,6 +129,10 @@ vi.mock('@forge/api', () => {
         requestConfluence: (path: { value: string } | string) =>
           respond('confluence', urlOf(path)),
       }),
+      asUser: () => ({
+        requestBitbucket: (path: { value: string } | string) =>
+          respond('bitbucket', urlOf(path), undefined, 'user'),
+      }),
     },
     route: buildRoute,
   };
@@ -147,6 +155,15 @@ function pullRequestBody(): string {
     description: 'PROJ-114',
     source: { branch: { name: 'feature/PROJ-114' }, commit: { hash: 'abc123' } },
     destination: { branch: { name: 'main' } },
+  });
+}
+
+/** The body of a repository, in the workspace the platform says it is in. */
+function repositoryBodyOf(workspace: string): string {
+  return JSON.stringify({
+    type: 'repository',
+    slug: 'repo-a',
+    workspace: { type: 'workspace', slug: workspace, uuid: '{ws-uuid-1}' },
   });
 }
 
@@ -1923,5 +1940,60 @@ describe('the author of a pull request, as Jira names them', () => {
     if (answer.ok) return;
     expect(answer.failure.code).toBe('unreadable');
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe('the rights of the person asking to forget', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+    fake.handlers.clear();
+  });
+
+  it('reads whether the person administers the workspace as the person, never as the app', async () => {
+    // The app's own read would answer "yes" to everybody and guard nothing.
+    // The repository is resolved as the app, to learn the workspace it is
+    // in; the one read that decides anything is made as the person.
+    queue('bitbucket', 200, repositoryBodyOf('team-a'));
+    queue('bitbucket', 200, '{"pagelen": 10, "values": []}');
+
+    const rights = await readForgetRights(repository);
+
+    expect(rights).toEqual({ ok: true, value: { administrator: 'yes' }, status: 200 });
+    expect(fake.calls.map((call) => [call.as, call.url])).toEqual([
+      ['app', '/2.0/repositories/repo-uuid-1'],
+      ['user', '/2.0/workspaces/team-a/permissions/repositories'],
+    ]);
+  });
+
+  it('takes the 403 of the platform for the answer: the person is not an administrator', async () => {
+    queue('bitbucket', 200, repositoryBodyOf('team-a'));
+    queue('bitbucket', 403, '{"type":"error","error":{"message":"Access denied."}}');
+
+    const rights = await readForgetRights(repository);
+
+    expect(rights).toEqual({ ok: true, value: { administrator: 'no' }, status: 403 });
+  });
+
+  it('says nothing about the person when the platform answers 401', async () => {
+    // The 403 alone is the platform refusing a person it knows. A 401 is a
+    // call that was not let in, and it says nothing about the person:
+    // reported as a refusal, it would tell an administrator that their own
+    // account holds no rights.
+    queue('bitbucket', 200, repositoryBodyOf('team-a'));
+    queue('bitbucket', 401, '{"type":"error","error":{"message":"Authentication required."}}');
+
+    const rights = await readForgetRights(repository);
+
+    expect(rights).toEqual({ ok: false, failure: { code: 'forbidden', status: 401 } });
+  });
+
+  it('says nothing about the person when the platform had a bad day', async () => {
+    queue('bitbucket', 200, repositoryBodyOf('team-a'));
+    queue('bitbucket', 500, 'oops');
+
+    const rights = await readForgetRights(repository);
+
+    expect(rights).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
   });
 });

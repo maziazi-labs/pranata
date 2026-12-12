@@ -22,9 +22,9 @@ repository rather than in a plan document.
 | `forget.ts` | The forgetting of the trail: what a request from the site names, and what the app says it removed. |
 | `../../core/overlap.ts` | The rule of the overlap: which files of two pull requests are the same file. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title or its description. |
-| `../../api/bitbucket.ts` | The two reads of the platform: who wrote and approved the pull request, and which files it changed. |
+| `../../api/bitbucket.ts` | The reads of the platform: who wrote and approved the pull request, which files it changed, and whether the person asking administers the workspace. |
 | `../../data/ownershipRepo.ts` | The Trace index and the delivery log: the tables, the bounds, and the refusals. |
-| `../../data/kvsStore.ts` | The store of the app: the scope of a write, and the cleanup of a pull request. |
+| `../../data/kvsStore.ts` | The store of the app: the scope of a write, the cleanup of a pull request, and the line of the audit of a forgetting. |
 | `../watch/overlap.ts` | The detection of the overlap, of the Watch module. |
 | `../watch/overlapRadar.ts` | The overlap radar of the Watch module, which the fan-out calls: the state move, the comment and the advice. |
 
@@ -178,9 +178,28 @@ not know who may ask, and the installation scope removes every row of the
 database. That check belongs to the surface that calls this module, and it
 has to happen there.
 
+The surface makes that check as a **read of the caller's own permissions**,
+made `asUser()`: a pull request needs the caller's own read of the pull
+request, and a repository and an installation need the administration of the
+workspace. The app's own read would answer "yes" to everybody and guard
+nothing, so it is never used for this. A read that cannot be made refuses
+the scope rather than allowing it, and the refusal names the permission
+that was missing.
+
 The surface that carries the request is not part of this module: it is the
 decision of the platform where a person may press something, and the
 manifest of the app is where that is written down.
+
+**The two clicks are enforced by the server, not by the page.** The first
+click — the proposal — writes the record of the proposal into the key-value
+store, under the prefix `forget:proposal:` and under the id of the proposal,
+which is the key of the record; the record is kept for a day and the
+platform expires it on its own schedule. The second click reads that record
+back and refuses a request the server knows no record for, so a caller
+cannot confirm a forgetting the app never was asked to propose, and it
+**spends** the record before it removes anything, so one proposal is one
+forgetting. The record is written through a scope of its own, which the
+scope of the confirmation cannot open.
 
 ## The trigger
 
@@ -200,6 +219,12 @@ manifest of the app is where that is written down.
 | A declined pull request writes nothing down | An ownership that is written for a pull request that delivered nothing. |
 | A request that does not say who asked for it is refused, and nothing is deleted | The app deleting its own record on its own. |
 | A request that is not a request, that names no scope, or that names a scope the app does not know, is refused | The app reading a request it does not understand. |
+| An ordinary reader is refused the repository and the installation scopes, at both clicks, and the refusal names the permission that was missing | A wipe that removes every row of the database on the say-so of a reader |
+| A permission read that could not be made refuses the scope, and removes nothing | A right that could not be read, read as a right that is held |
+| A forgetting of more than one pull request writes the line of the audit before it removes anything | A forgetting that happened and was not written down anywhere |
+| A confirmation the server holds no record of a proposal for is refused, and nothing is removed | A forgetting that the first click never asked for |
+| The record of the proposal is spent by the confirmation, so the same proposal cannot be confirmed twice | One proposal removing twice |
+| A store that would not keep the line of the audit for its year refuses the forgetting, and nothing is removed | A line that outlives the life the app promises |
 | The answer names the pull request, the comments and the diff as things that are **not** removed | A site that thinks the pull request itself is gone. |
 | A delete that fails is named in the answer, and the rows that went are still counted | A delete that is reported as done and was not. |
 | The answer says that the counter of the files is not part of the trail of a pull request | A site that thinks the counts of the other pull requests went with it. |

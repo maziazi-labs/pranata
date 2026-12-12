@@ -1,7 +1,7 @@
 /**
  * The `@forge/kvs` boundary of Pranata.
  *
- * Seven rules shape this module.
+ * Eight rules shape this module.
  *
  * - **Render reads, events write.** A KVS write costs 20× what a read costs,
  *   so a write happens only when something changed, and only from a surface
@@ -26,6 +26,10 @@
  *   taken with the platform's "fail if the key is there" policy, so two
  *   handlers that claim in the same instant cannot both win, and the claim
  *   is released when the run ends — well or badly.
+ * - **A proposal is a record, not a proof.** The server keeps the record of
+ *   a proposal under a key of its own, for a day, and the confirmation
+ *   spends it: one proposal is one forgetting, and a second click that
+ *   arrives without a proposal the server knows is refused.
  * - **The key format is written down once.** The pull request keys are
  *   written down here; the audit and guide keys are written down in the
  *   deterministic core, which is where the hashes they are built from live.
@@ -43,6 +47,11 @@ import {
   LEAD_MODAL_WRITE_ACTIONS,
 } from '../core/decideModal';
 import { isPullRequestStatus } from '../core/guards';
+import {
+  FORGET_ACTION_FIELD,
+  FORGET_ACTION_PROPOSE,
+  FORGET_WRITE_ACTIONS,
+} from '../core/forgetSurface';
 import { isPanelPressAction, readPanelAction } from '../core/panelContext';
 import { type PullRequestStatus } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
@@ -643,6 +652,404 @@ function leadPressMarkerOf(request: unknown): string | null {
 }
 
 /**
+ * Take a press scope for a button of the **forget surface**.
+ *
+ * The surface is a surface of its own, and its buttons press in its own
+ * words: the request names the action of the surface that was pressed. Only
+ * the action that **writes** gets a scope — a proposal writes nothing, and a
+ * scope for it would be a permission the store hands out for nothing.
+ *
+ * @param request the request the platform delivered
+ * @returns the scope, when the request names a pressed action of the surface
+ */
+export function forgetPressScope(request: unknown): PressScope {
+  const marker = forgetPressMarkerOf(request);
+  if (marker === null || !FORGET_WRITE_ACTIONS.includes(marker)) {
+    throw new KvsStoreError(
+      'This screen can only read — only a person asking may write.',
+      'not-a-pressed-action',
+    );
+  }
+  const scope: PressScope = { kind: 'press' };
+  issuedScopes.add(scope);
+  return scope;
+}
+
+/**
+ * The name of the action of the forget surface that was pressed.
+ *
+ * @param request the request the platform delivered
+ * @returns the name of the action, or `null` when the request names none
+ */
+function forgetPressMarkerOf(request: unknown): string | null {
+  if (typeof request !== 'object' || request === null) {
+    return null;
+  }
+  const payload = (request as { payload?: unknown }).payload;
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const value = (payload as Record<string, unknown>)[FORGET_ACTION_FIELD];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** The prefix every key of the audit of a forgetting shares. */
+export const FORGET_AUDIT_KEY_PREFIX = 'forget:audit:';
+
+/** How long the audit of a forgetting is kept, in days. */
+export const FORGET_AUDIT_TTL_DAYS = 365;
+
+/**
+ * What one forgetting leaves behind in the key store.
+ *
+ * The rows a forgetting removes **are** the trail, so a record of the
+ * forgetting cannot live among them: the installation scope removes every row
+ * the app holds. The key store is a different store, and a line there outlives
+ * the trail.
+ */
+export interface ForgetAuditRecord {
+  /** The kind of scope that was forgotten. */
+  readonly scope: 'repository' | 'installation';
+  /** The repository, when the scope was one repository. */
+  readonly repositoryUuid?: string;
+  /** The account that asked. */
+  readonly requestedBy: string;
+  /** When it was asked, as an instant in text. */
+  readonly askedAt: string;
+}
+
+/**
+ * The key of one line of the audit.
+ *
+ * @param scope the kind of scope that was forgotten
+ * @param askedAt when it was asked
+ * @param token a token that keeps two lines of the same instant apart
+ * @returns the key
+ */
+export function forgetAuditKey(scope: string, askedAt: string, token: string): string {
+  return `${FORGET_AUDIT_KEY_PREFIX}${scope}:${askedAt.replace(/[:.]/g, '-')}:${token}`;
+}
+
+/**
+ * Write one line of the audit of a forgetting.
+ *
+ * The line is written **before** the rows are removed, so a forgetting that
+ * happened is a forgetting that was written down: a store that refuses the
+ * line stops the removal rather than losing the record of it.
+ *
+ * The expiry is not optional. The line is kept for a year, and a platform
+ * that refuses the expiry option would keep it for ever — which is not the
+ * life the app promises and not a line this app is willing to leave behind.
+ * The line is taken back out and the caller is told that the store refused
+ * it, so nothing is removed.
+ *
+ * @param scope the scope of the person who confirmed
+ * @param record what was forgotten, by whom and when
+ * @returns nothing
+ */
+export async function writeForgetAudit(
+  scope: PressScope,
+  record: ForgetAuditRecord,
+): Promise<void> {
+  requireWriteScope(scope);
+  const key = forgetAuditKey(record.scope, record.askedAt, newToken());
+  await setWithRequiredTtl(key, record, FORGET_AUDIT_TTL_DAYS);
+}
+
+/**
+ * Proof that a write comes from the **proposal** of a forgetting.
+ *
+ * The proposal is the first of the two clicks, and it writes the record of
+ * the proposal — nothing else. The scope is kept in a registry of its own, so
+ * a proposal can never open the write of the line of the audit, and the
+ * confirmation can never open the write of a proposal.
+ */
+export interface ProposalScope {
+  readonly kind: 'proposal';
+}
+
+/**
+ * The scopes the proposals hold.
+ *
+ * The set is separate from {@link issuedScopes} on purpose: a scope of a
+ * proposal must not open a write that a confirmation opens, and a scope of a
+ * confirmation must not open the write of a proposal.
+ */
+const issuedProposalScopes = new WeakSet<object>();
+
+/**
+ * Take a proposal scope for the first click of the forget surface.
+ *
+ * The request has to name the action that proposes, and only that action: a
+ * confirmation writes the line of the audit and removes the rows, and it does
+ * not write the record of a proposal.
+ *
+ * @param request the request the platform delivered
+ * @returns the scope, when the request names the proposal of the surface
+ */
+export function forgetProposalScope(request: unknown): ProposalScope {
+  const marker = forgetPressMarkerOf(request);
+  if (marker !== FORGET_ACTION_PROPOSE) {
+    throw new KvsStoreError(
+      'This screen can only read — only a person asking may write.',
+      'not-a-pressed-action',
+    );
+  }
+  const scope: ProposalScope = { kind: 'proposal' };
+  issuedProposalScopes.add(scope);
+  return scope;
+}
+
+/** The prefix every key of the record of a proposal shares. */
+export const FORGET_PROPOSAL_KEY_PREFIX = 'forget:proposal:';
+
+/**
+ * How long the record of a proposal is kept, in days.
+ *
+ * A day is the shortest expiry the platform offers, and it is the life a
+ * proposal needs: long enough for a person to read what would be removed and
+ * come back to it, short enough that a record nobody confirms does not stay.
+ */
+export const FORGET_PROPOSAL_TTL_DAYS = 1;
+
+/**
+ * What the server keeps of a proposal of a forgetting.
+ *
+ * The record is what proves that the first click happened: the id alone
+ * proves nothing, because the caller could compute it. It is spent by the
+ * confirmation, so one proposal is one forgetting.
+ */
+export interface ForgetProposalRecord {
+  /** The kind of scope that was proposed. */
+  readonly scope: 'pull-request' | 'repository' | 'installation';
+  /** The repository, when the scope was one repository or one pull request. */
+  readonly repositoryUuid?: string;
+  /** The pull request, when the scope was one pull request. */
+  readonly prId?: number;
+  /** The account that asked. */
+  readonly requestedBy: string;
+  /** When the proposal was made, as an instant in text. */
+  readonly proposedAt: string;
+  /** The id of the proposal, which is also the key of this record. */
+  readonly proposalId: string;
+}
+
+/**
+ * The key of the record of one proposal.
+ *
+ * @param proposalId the id of the proposal
+ * @returns the key
+ */
+export function forgetProposalKey(proposalId: string): string {
+  return `${FORGET_PROPOSAL_KEY_PREFIX}${proposalId}`;
+}
+
+/**
+ * Write the record of a proposal.
+ *
+ * The record is written with the platform's "fail if the key is there"
+ * policy, so a proposal is never silently overwritten by another write to
+ * the same key. A record that is already there is **kept** — it is the
+ * proposal of this very forgetting, and the person who asked for it may still
+ * confirm it.
+ *
+ * The expiry is not optional: a proposal that never expires is a proposal
+ * that may be confirmed for ever, so a platform that refuses the expiry
+ * option is refused here as well, and the value is taken back out.
+ *
+ * @param scope the scope of the person who proposed
+ * @param proposalId the id of the proposal
+ * @param record what was proposed, by whom and when
+ * @returns nothing
+ */
+export async function writeForgetProposal(
+  scope: ProposalScope,
+  proposalId: string,
+  record: ForgetProposalRecord,
+): Promise<void> {
+  requireProposalScope(scope);
+  const key = forgetProposalKey(proposalId);
+  const outcome = await setProposal(key, record);
+  if (outcome === 'expiry-refused') {
+    // The platform would not keep the record for the day the app promises, so
+    // the value is taken back out: a proposal that may be confirmed for ever
+    // is not a proposal.
+    await deleteQuietly(key);
+    throw new KvsStoreError(
+      `the store would not keep the proposal for the ${FORGET_PROPOSAL_TTL_DAYS} day it promises`,
+      'expiry-refused',
+    );
+  }
+  // 'written' and 'kept' mean the same thing to the caller: the proposal
+  // stands, and nothing that was there has been overwritten.
+}
+
+/**
+ * Read the record of a proposal.
+ *
+ * A record that is not there, or that is not of the shape this module
+ * writes, is `null`: the caller then knows that the first click never
+ * happened. A store that cannot be read **throws** — a read that failed is
+ * not a read that found nothing.
+ *
+ * @param proposalId the id of the proposal
+ * @returns the record, or `null` when there is none
+ */
+export async function readForgetProposal(
+  proposalId: string,
+): Promise<ForgetProposalRecord | null> {
+  return readProposalAt(forgetProposalKey(proposalId));
+}
+
+/**
+ * Spend the record of a proposal.
+ *
+ * One proposal is one forgetting: the record is deleted, so the same
+ * proposal cannot be confirmed twice. `false` means there was nothing to
+ * spend — the proposal was already spent, or it was never made.
+ *
+ * @param proposalId the id of the proposal
+ * @returns whether a proposal was there to spend
+ */
+export async function spendForgetProposal(proposalId: string): Promise<boolean> {
+  const key = forgetProposalKey(proposalId);
+  const record = await readProposalAt(key);
+  if (record === null) {
+    return false;
+  }
+  try {
+    await kvs.delete(key);
+  } catch (error) {
+    throw new KvsStoreError(
+      `the store could not spend the proposal (${messageOf(error)})`,
+      'store-refused',
+    );
+  }
+  return true;
+}
+
+/**
+ * Write the record of a proposal, and say what the store did with it.
+ *
+ * The write is made with the expiry and with the "fail if the key is there"
+ * policy. When it fails, the same write is made again without the expiry but
+ * with the policy: that tells the two causes apart — the key is there, or the
+ * platform refused the expiry option.
+ */
+async function setProposal(
+  key: string,
+  record: ForgetProposalRecord,
+): Promise<'written' | 'kept' | 'expiry-refused'> {
+  try {
+    await kvs.set(key, record, {
+      ttl: { value: FORGET_PROPOSAL_TTL_DAYS, unit: 'DAYS' },
+      keyPolicy: 'FAIL_IF_EXISTS',
+    });
+    return 'written';
+  } catch (error) {
+    try {
+      await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
+    } catch (retryError) {
+      const existing = await readProposalAt(key);
+      if (existing !== null) {
+        if (existing.requestedBy !== record.requestedBy || existing.scope !== record.scope) {
+          throw new KvsStoreError(
+            'the store holds another proposal under this id',
+            'store-refused',
+          );
+        }
+        // The proposal of this forgetting is already on the server: it is
+        // kept as it is, never overwritten.
+        return 'kept';
+      }
+      throw new KvsStoreError(
+        `the store refused the proposal (${messageOf(error)}); the write without ` +
+          `the expiry option failed as well (${messageOf(retryError)})`,
+        'store-refused',
+      );
+    }
+    // The write went through without the expiry: it was the expiry option
+    // that the platform refused, not the key.
+    return 'expiry-refused';
+  }
+}
+
+/**
+ * Read the record of a proposal that is under a key.
+ *
+ * @param key the key of the record
+ * @returns the record, or `null` when there is none
+ */
+async function readProposalAt(key: string): Promise<ForgetProposalRecord | null> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(key);
+  } catch (error) {
+    throw new KvsStoreError(
+      `the store could not be read (${messageOf(error)})`,
+      'store-refused',
+    );
+  }
+  if (stored === undefined) {
+    return null;
+  }
+  return parseForgetProposal(stored);
+}
+
+/**
+ * The record of a proposal, when the value that came back is one.
+ *
+ * @param stored the value the store handed over
+ * @returns the record, or `null` when the value is not of the right shape
+ */
+function parseForgetProposal(stored: unknown): ForgetProposalRecord | null {
+  if (typeof stored !== 'object' || stored === null) {
+    return null;
+  }
+  const candidate = stored as {
+    scope?: unknown;
+    repositoryUuid?: unknown;
+    prId?: unknown;
+    requestedBy?: unknown;
+    proposedAt?: unknown;
+    proposalId?: unknown;
+  };
+  if (
+    candidate.scope !== 'pull-request' &&
+    candidate.scope !== 'repository' &&
+    candidate.scope !== 'installation'
+  ) {
+    return null;
+  }
+  if (typeof candidate.requestedBy !== 'string' || candidate.requestedBy.length === 0) {
+    return null;
+  }
+  if (typeof candidate.proposedAt !== 'string' || candidate.proposedAt.length === 0) {
+    return null;
+  }
+  if (typeof candidate.proposalId !== 'string' || candidate.proposalId.length === 0) {
+    return null;
+  }
+  if (candidate.repositoryUuid !== undefined && typeof candidate.repositoryUuid !== 'string') {
+    return null;
+  }
+  if (
+    candidate.prId !== undefined &&
+    (typeof candidate.prId !== 'number' || !Number.isSafeInteger(candidate.prId))
+  ) {
+    return null;
+  }
+  return {
+    scope: candidate.scope,
+    ...(candidate.repositoryUuid === undefined ? {} : { repositoryUuid: candidate.repositoryUuid }),
+    ...(candidate.prId === undefined ? {} : { prId: candidate.prId }),
+    requestedBy: candidate.requestedBy,
+    proposedAt: candidate.proposedAt,
+    proposalId: candidate.proposalId,
+  };
+}
+
+/**
  * Take a scope for the hourly sweep of the Watch module.
  *
  * The sweep is called by the platform on a schedule, so there is nothing in
@@ -679,6 +1086,8 @@ export type KvsStoreErrorCode =
   | 'bad-state'
   /** The file list that was handed over is not the shape this module stores. */
   | 'bad-files'
+  /** The platform would not keep the value for the life it promises. */
+  | 'expiry-refused'
   /** The store refused the value, twice. */
   | 'store-refused';
 
@@ -692,6 +1101,21 @@ export class KvsStoreError extends Error {
     this.name = 'KvsStoreError';
     this.code = code;
   }
+}
+
+/**
+ * Whether a failure is the refusal of the expiry of the platform.
+ *
+ * The caller needs to tell the two apart: a store that is down says that it
+ * could not answer, and a platform that refuses the expiry says that it
+ * would not keep the record for the life the app promises. Both stop the
+ * forgetting, and they are told apart in the sentence the person reads.
+ *
+ * @param error the error
+ * @returns whether the platform refused the expiry
+ */
+export function isExpiryRefused(error: unknown): boolean {
+  return error instanceof KvsStoreError && error.code === 'expiry-refused';
 }
 
 /** The number of a pull request, from a number or from a numeric string. */
@@ -3368,6 +3792,63 @@ async function setWithExpiry<T>(key: string, value: T): Promise<CacheWrite> {
 }
 
 /**
+ * Write a value that must expire on its own, or not at all.
+ *
+ * A platform that refuses the expiry option would keep the value for ever,
+ * which is not the life the app promises. The value is written without the
+ * expiry only to find out that it was the expiry that was refused — and is
+ * then taken back out, and the caller is told that the platform refused it.
+ *
+ * @param key the key of the value
+ * @param value the value
+ * @param days how long the value is to be kept
+ * @returns nothing
+ */
+async function setWithRequiredTtl<T>(key: string, value: T, days: number): Promise<void> {
+  try {
+    await kvs.set(key, value, { ttl: { value: Math.max(1, days), unit: 'DAYS' } });
+    return;
+  } catch (error) {
+    try {
+      await kvs.set(key, value);
+    } catch (retryError) {
+      throw new KvsStoreError(
+        `the store refused the value (${messageOf(error)}); the write without the ` +
+          `expiry option failed as well (${messageOf(retryError)})`,
+        'store-refused',
+      );
+    }
+    // The value is there, but it would not expire on its own: it is taken
+    // back out, because a record that outlives the life the app promises is
+    // worse than a refusal to carry the request out.
+    await deleteQuietly(key);
+    throw new KvsStoreError(
+      `the store would not keep the value for the ${days} days it promises`,
+      'expiry-refused',
+    );
+  }
+}
+
+/**
+ * Delete a key, and say nothing when the store refuses it.
+ *
+ * The caller of this helper has already failed, and the failure it has to
+ * report is the one it is reporting anyway.
+ *
+ * @param key the key of the value
+ * @returns nothing
+ */
+async function deleteQuietly(key: string): Promise<void> {
+  try {
+    await kvs.delete(key);
+  } catch (error) {
+    // The value stays where it is: the caller is told about the refusal of
+    // the expiry, and the log names the value that outlives its promise.
+    console.warn(`pranata: the key ${key} could not be taken back out: ${messageOf(error)}`);
+  }
+}
+
+/**
  * Write a value that expires on its own, when the platform honours that.
  *
  * A platform that refuses the option still gets the value; the caller is
@@ -3639,6 +4120,27 @@ function requireScheduledScope(scope: unknown): void {
     throw new KvsStoreError(
       'This write belongs to the hourly sweep, not to an event or a person asking.',
       'not-a-scheduled-scope',
+    );
+  }
+}
+
+/**
+ * Refuse a write that does not come from the proposal of a forgetting.
+ *
+ * The scope of a proposal is held apart from the scopes of an event, of an
+ * action and of a press, so a scope that was written by hand — or one that
+ * was handed out for a confirmation — cannot open this write.
+ */
+function requireProposalScope(scope: unknown): void {
+  if (
+    typeof scope !== 'object' ||
+    scope === null ||
+    !issuedProposalScopes.has(scope) ||
+    (scope as ProposalScope).kind !== 'proposal'
+  ) {
+    throw new KvsStoreError(
+      'This write belongs to the proposal of a forgetting, not to a confirmation.',
+      'no-scope',
     );
   }
 }
