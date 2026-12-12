@@ -7,12 +7,16 @@
  * 1. it writes down **who owns the work** — the account that wrote the pull
  *    request, the account that approved it, the ticket it carried and the
  *    files it changed — into the durable tables of `@forge/sql`;
- * 2. it writes down the **decision** in the delivery log, so that every
+ * 2. it leaves **the trail of the work** in a comment on the pull request,
+ *    as a block of text a person carries into the ticket of the bug: the
+ *    app that reads Jira may not read Bitbucket, and this app may not read
+ *    Jira, so the copy of the trail is carried by a person;
+ * 3. it writes down the **decision** in the delivery log, so that every
  *    number the dashboard shows has a row it can be counted from;
- * 3. it calls the **overlap radar** of the Watch module, because a pull
+ * 4. it calls the **overlap radar** of the Watch module, because a pull
  *    request that lands under the feet of a pull request that is still open
  *    is a fact the author of the open one has to know;
- * 4. it **cleans the store** of everything the pull request left behind.
+ * 5. it **cleans the store** of everything the pull request left behind.
  *
  * One event drives two modules, and the fan-out happens **inside one
  * handler**: the platform is never subscribed to the same event twice.
@@ -24,12 +28,15 @@
  */
 
 import {
+  readPullRequestComments,
   readPullRequestDiffstat,
   readPullRequestOwnership,
   resolveRepository,
+  upsertPullRequestComment,
 } from '../../api/bitbucket';
 import { repositoryRefOfEvent } from '../../api/repositoryRef';
 import { issueKeyIn } from '../../../../../src/core/issueKey';
+import { formatTrailEnvelope, TRAIL_TAG } from '../../../../../src/core/traceEnvelope';
 import { cleanupPullRequest, eventScope } from '../../../../../src/data/kvsStore';
 import type { EventScope } from '../../../../../src/data/kvsStore';
 import {
@@ -118,50 +125,58 @@ export async function onMergedFanout(event: MergedEvent): Promise<void> {
     return;
   }
 
-  // The facts of the merge are read together: the two reads are
+  // The facts of the merge are read together: the three reads are
   // independent, and one wait for both is one wait.
-  const [ownershipRead, diffstatRead] = await Promise.all([
+  const [ownershipRead, diffstatRead, commentsRead] = await Promise.all([
     readPullRequestOwnership(resolved.value, prId),
     readPullRequestDiffstat(resolved.value, prId),
+    readPullRequestComments(resolved.value, prId),
   ]);
 
   const files = filesOf(diffstatRead);
   const mergedAt = mergedAtOf(ownershipRead.ok ? ownershipRead.value.updatedOn : null);
 
   // 1. The ownership of the work.
-  if (ownershipRead.ok) {
-    await recordOwnership(prKey, ownershipRead.value, files, mergedAt);
-  } else {
+  if (!ownershipRead.ok) {
     console.warn(`pranata: the people of ${prKey} could not be read`);
+  } else {
+    const record = await recordOwnership(prKey, ownershipRead.value, files, mergedAt);
+    // 2. The trail of the work, in a comment on the pull request, for a
+    // person to carry into the ticket of the bug.
+    await writeTrailComment(prKey, repository.uuid, prId, record, commentsRead);
   }
 
-  // 2. The decision in the delivery log.
+  // 3. The decision in the delivery log.
   await recordMerge(prKey, files.length, mergedAt);
 
-  // 3. The overlap radar of the Watch module. It runs even when the writes
+  // 4. The overlap radar of the Watch module. It runs even when the writes
   // above failed: a pull request that landed is a fact whether the app
   // managed to write it down or not.
   await warnAboutOverlaps(prKey, repository.uuid, prId, files, mergedAt, scope);
 
-  // 4. The store is cleaned of everything the pull request left behind.
+  // 5. The store is cleaned of everything the pull request left behind.
   await cleanUp(scope, prKey, repository.uuid, prId);
 }
 
 /**
  * Writes down who owns the work of a merged pull request.
  *
+ * The record is returned even when the write failed: the facts of the
+ * pull request are what the trail carries, and a trail is worth carrying
+ * even when this app could not write its own row of it.
+ *
  * @param prKey the pull request, as `{repoUuid}:{prId}`
  * @param ownership who wrote and approved the pull request
  * @param files the files it changed
  * @param mergedAt when it landed
- * @returns nothing
+ * @returns the record of the ownership
  */
 async function recordOwnership(
   prKey: string,
   ownership: { authorId: string | null; reviewerId: string | null; title: string; description: string },
   files: string[],
   mergedAt: Date,
-): Promise<void> {
+): Promise<OwnershipRecord> {
   const key = issueKeyIn(ownership.title, ownership.description);
   const jiraKeys = key === null ? [] : [key];
   // The account that wrote the pull request is what the attribution
@@ -185,6 +200,140 @@ async function recordOwnership(
   } catch (error) {
     console.warn(`pranata: the ownership of ${prKey} was not written: ${messageOf(error)}`);
   }
+  return record;
+}
+
+/**
+ * Writes the trail of a merged pull request in a comment on the pull request.
+ *
+ * **The comment is a carrier, not a copy.** The site app may not read
+ * Bitbucket, and this app may not read Jira: the trail reaches the site
+ * app only where a person pastes it into the ticket of the bug. The
+ * comment is where the person takes it from.
+ *
+ * **One pull request holds one comment of this module.** The comment that
+ * was written before is found by what it says — it carries the tag of the
+ * envelope — and **the last comment that carries the tag is the one that is
+ * updated in its place**, so a merge event that is delivered twice does not
+ * leave two comments behind.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @param repoUuid the repository the pull request landed in
+ * @param prId its number
+ * @param record the ownership of the pull request
+ * @param commentsRead the comments the pull request holds
+ * @returns nothing
+ */
+async function writeTrailComment(
+  prKey: string,
+  repoUuid: string,
+  prId: number,
+  record: OwnershipRecord,
+  commentsRead: Awaited<ReturnType<typeof readPullRequestComments>>,
+): Promise<void> {
+  const body = trailCommentBody(record);
+
+  const existing = existingTrailComment(commentsRead, body);
+  if (existing.unchanged) {
+    // The comment already says this: nothing is written, and no pull request
+    // is notified a second time about a trail it already holds.
+    return;
+  }
+  if (!commentsRead.ok) {
+    // The comments could not be read, so the comment of this module may
+    // already be there: it is written, and it may be written twice. The app
+    // says so, rather than leaving the duplicate to be found by a person.
+    console.warn(
+      `pranata: the comments of ${prKey} could not be read: the trail of ${prKey} may be written twice`,
+    );
+  }
+
+  try {
+    const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existing.id);
+    if (!written.ok) {
+      console.warn(`pranata: the trail of ${prKey} was not written: ${written.failure.code}`);
+    }
+  } catch (error) {
+    console.warn(`pranata: the trail of ${prKey} was not written: ${messageOf(error)}`);
+  }
+}
+
+/**
+ * The comment the trail of a merged pull request is written in.
+ *
+ * The comment follows the shape the comments of the app follow: a bold
+ * first line, and then the sentences. It says what the block below it is,
+ * and it says that **a person** carries it — the app does not copy it
+ * anywhere by itself, and it may not.
+ *
+ * **The envelope travels in a fenced block.** The identity of the envelope
+ * is two HTML comments, and a rendered comment hides HTML comments: without
+ * the fence, the person who copies the trail out of the rendered comment
+ * copies a block with no identity in it, and the app that reads Jira does
+ * not know which pull request to look at. Inside the fence the envelope is
+ * shown whole, HTML comments included.
+ *
+ * @param record the ownership of the pull request
+ * @returns the text of the comment
+ */
+export function trailCommentBody(record: OwnershipRecord): string {
+  const envelope = formatTrailEnvelope({
+    prKey: record.prKey,
+    authorId: record.authorId,
+    approverId: record.reviewerId,
+    jiraKeys: record.jiraKeys,
+    mergedAt: record.mergedAt.toISOString(),
+    title: record.summary,
+    files: record.files,
+  });
+
+  return [
+    '**The trail of this pull request.**',
+    'Copy the block below into the ticket of the bug, and the app that reads Jira will know which pull request to look at.',
+    'Nothing is copied on its own: a person carries it, the way they carry the brief into a pull request.',
+    '',
+    '```',
+    envelope,
+    '```',
+  ].join('\n');
+}
+
+/**
+ * The comment of this module that is already on the pull request.
+ */
+interface ExistingTrailComment {
+  /** The id of the comment to update, or `null` when there is none. */
+  id: number | null;
+  /** Whether the comment already says what has to be said. */
+  unchanged: boolean;
+}
+
+/**
+ * The comment of this module that is already on the pull request.
+ *
+ * The comment is found by the tag of the envelope it carries: every comment
+ * whose body carries the tag is a candidate, and **the last one of them is
+ * the one that is updated** — whatever else was written on the pull request.
+ *
+ * @param commentsRead the comments the pull request holds
+ * @param body the text the comment would have
+ * @returns the comment to update, and whether it already says it
+ */
+function existingTrailComment(
+  commentsRead: Awaited<ReturnType<typeof readPullRequestComments>>,
+  body: string,
+): ExistingTrailComment {
+  if (!commentsRead.ok) {
+    // The comments could not be read, so the comment of this module may
+    // already be there: it is written, and it may be written twice.
+    return { id: null, unchanged: false };
+  }
+
+  const mine = commentsRead.value.filter((comment) => comment.body.includes(TRAIL_TAG));
+  const last = mine.length > 0 ? mine[mine.length - 1] : undefined;
+  if (last === undefined) return { id: null, unchanged: false };
+  if (last.body === body) return { id: last.id, unchanged: true };
+  return { id: last.id, unchanged: false };
 }
 
 /**

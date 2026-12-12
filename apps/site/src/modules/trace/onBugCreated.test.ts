@@ -3,12 +3,14 @@ import { fileURLToPath } from 'node:url';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { onBugCreated } from './onBugCreated';
+import { onBugCreated, readPriorBugs } from './onBugCreated';
 import type { BugCreatedEvent } from './onBugCreated';
 import { extractBugScope } from './attribution';
 import { readTextField } from '../../api/adf';
 import type { DeliveryEventRecord } from '../../../../../src/data/ownershipRepo';
 import type { BugHistoryEntryToSave } from '../../../../../src/data/ownershipRepo';
+import type { OwnershipRecord } from '../../../../../src/data/ownershipRepo';
+import { formatTrailEnvelope } from '../../../../../src/core/traceEnvelope';
 
 /**
  * The payload of the trigger.
@@ -69,11 +71,16 @@ const database = vi.hoisted(() => ({
   logRows: [] as unknown[],
   events: [] as unknown[],
   history: [] as unknown[],
+  ownership: [] as unknown[],
+  historyReads: [] as unknown[],
+  historyRows: [] as unknown[],
   noCandidates: false,
   candidatesError: null as unknown,
   eventsError: null as unknown,
   historyError: null as unknown,
+  historyReadError: null as unknown,
   pagesError: null as unknown,
+  ownershipError: null as unknown,
 }));
 
 vi.mock('../../../../../src/data/ownershipRepo', async () => {
@@ -104,9 +111,18 @@ vi.mock('../../../../../src/data/ownershipRepo', async () => {
       if (database.eventsError !== null) throw database.eventsError;
       database.events.push(event);
     },
+    saveOwnership: async (record: OwnershipRecord) => {
+      if (database.ownershipError !== null) throw database.ownershipError;
+      database.ownership.push(record);
+    },
     upsertFileBugHistory: async (entries: BugHistoryEntryToSave[]) => {
       if (database.historyError !== null) throw database.historyError;
       database.history.push(entries);
+    },
+    readBugHistory: async (paths: readonly string[]) => {
+      if (database.historyReadError !== null) throw database.historyReadError;
+      database.historyReads.push(paths);
+      return database.historyRows;
     },
   };
 });
@@ -178,6 +194,24 @@ function writtenHistory(): BugHistoryEntryToSave[][] {
   return database.history as BugHistoryEntryToSave[][];
 }
 
+/** The candidate rows that were written into the database of this app. */
+function writtenOwnership(): OwnershipRecord[] {
+  return database.ownership as OwnershipRecord[];
+}
+
+/**
+ * The trail of a merged pull request, as a person carries it into a ticket.
+ */
+const trail = {
+  prKey: 'repo-uuid-1:42',
+  authorId: 'account-author',
+  approverId: 'account-approver',
+  jiraKeys: ['PROJ-114'],
+  mergedAt: '2026-12-01T10:00:00.000Z',
+  title: 'The export writes one file per invoice',
+  files: ['src/export/report.ts'],
+};
+
 /** What was said out loud. */
 function warnings(): string[] {
   return vi.mocked(console.warn).mock.calls.map((call) => String(call[0]));
@@ -188,11 +222,16 @@ beforeEach(() => {
   database.logRows = [];
   database.events = [];
   database.history = [];
+  database.ownership = [];
+  database.historyReads = [];
+  database.historyRows = [];
   database.noCandidates = false;
   database.candidatesError = null;
   database.eventsError = null;
   database.historyError = null;
+  database.historyReadError = null;
   database.pagesError = null;
+  database.ownershipError = null;
   model.answers = [];
   model.answer = answered();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -307,7 +346,7 @@ describe('the handler of the bug report', () => {
     expect(warnings().join('\n')).toContain('names no file');
   });
 
-  it('writes the attribution down and closes the loop with the files', async () => {
+  it('writes the attribution down and the history of the files with it', async () => {
     await onBugCreated(event());
 
     expect(writtenEvents()).toEqual([
@@ -316,7 +355,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: new Date(CREATED_AT),
-        detail: JSON.stringify({ issue: ISSUE_KEY, files: SCOPE.paths.length, source: 'model' }),
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: SCOPE.paths.length, source: 'model', priorBugs: null }),
       },
     ]);
     expect(writtenHistory()).toEqual([
@@ -335,6 +374,105 @@ describe('the handler of the bug report', () => {
     expect(database.candidates).toEqual([
       { paths: SCOPE.paths, modulePrefixes: SCOPE.modulePrefixes },
     ]);
+  });
+
+  it('reads the history of the files it blames, in its own database', async () => {
+    database.historyRows = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-11-01T10:00:00.000Z' },
+    ];
+
+    await onBugCreated(event());
+
+    expect(database.historyReads).toEqual([['src/export/report.ts']]);
+    expect(writtenEvents()[0]?.detail).toBe(
+      JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: 3 }),
+    );
+  });
+
+  it('says that the history could not be read, rather than that it was empty', async () => {
+    database.historyReadError = new Error('the database is away');
+
+    await onBugCreated(event());
+
+    expect(writtenEvents()[0]?.detail).toBe(
+      JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: null }),
+    );
+    expect(warnings().join('\n')).toContain('the bug history could not be read');
+  });
+
+  it('writes the trail a person carried into the rows of this app', async () => {
+    await onBugCreated(
+      event({
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            issuetype: { name: 'Bug' },
+            summary: 'The export writes one file per invoice',
+            description: `It happens in src/export/report.ts.\n\n${formatTrailEnvelope(trail)}`,
+            created: '2026-12-02T09:00:00.000Z',
+          },
+        },
+      }),
+    );
+
+    expect(writtenOwnership()).toEqual([
+      {
+        prKey: 'repo-uuid-1:42',
+        authorId: 'account-author',
+        reviewerId: 'account-approver',
+        jiraKeys: ['PROJ-114'],
+        mergedAt: new Date('2026-12-01T10:00:00.000Z'),
+        summary: 'The export writes one file per invoice',
+        files: ['src/export/report.ts'],
+      },
+    ]);
+  });
+
+  it('writes no row when nobody carried a trail', async () => {
+    await onBugCreated(event());
+
+    expect(writtenOwnership()).toEqual([]);
+  });
+
+  it('looks for the files of the trail when the report names none', async () => {
+    await onBugCreated(
+      event({
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            issuetype: { name: 'Bug' },
+            summary: 'The export writes one file per invoice',
+            description: formatTrailEnvelope(trail),
+            created: '2026-12-02T09:00:00.000Z',
+          },
+        },
+      }),
+    );
+
+    expect(database.candidates).toEqual([
+      { paths: ['src/export/report.ts'], modulePrefixes: ['src/export'] },
+    ]);
+  });
+
+  it('carries on when the trail could not be written', async () => {
+    database.ownershipError = new Error('the database is away');
+
+    await onBugCreated(
+      event({
+        issue: {
+          key: 'PROJ-114',
+          fields: {
+            issuetype: { name: 'Bug' },
+            summary: 'The export writes one file per invoice',
+            description: formatTrailEnvelope(trail),
+            created: '2026-12-02T09:00:00.000Z',
+          },
+        },
+      }),
+    );
+
+    expect(writtenOwnership()).toEqual([]);
+    expect(warnings().join('\n')).toContain('the trail of PROJ-114 was not written');
   });
 
   it('writes nothing down when the model cannot be reached', async () => {
@@ -367,7 +505,7 @@ describe('the handler of the bug report', () => {
     expect(warnings().join('\n')).toContain(`the candidates of ${ISSUE_KEY} could not be read`);
   });
 
-  it('does not close the loop when the decision could not be written', async () => {
+  it('does not write the history of the files when the decision could not be written', async () => {
     database.eventsError = new Error('the database is away');
 
     await onBugCreated(event());
@@ -390,7 +528,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: CREATED_AT,
-        detail: JSON.stringify({ issue: ISSUE_KEY, files: 1, source: 'model' }),
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: 1, source: 'model', priorBugs: 0 }),
       },
     ];
 
@@ -409,7 +547,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: CREATED_AT,
-        detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model' }),
+        detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model', priorBugs: 0 }),
       },
     ];
 
@@ -429,5 +567,32 @@ describe('the handler of the bug report', () => {
     expect(warnings().join('\n')).toContain(
       `the cache of the attribution of ${ISSUE_KEY} could not be read`,
     );
+  });
+});
+
+describe('the number of bugs the files had already carried', () => {
+  it('is nothing when there is no file to read the history of', async () => {
+    expect(await readPriorBugs([])).toBeNull();
+    expect(database.historyReads).toEqual([]);
+  });
+
+  it('is the highest count of the files, not their sum', async () => {
+    database.historyRows = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-11-01T10:00:00.000Z' },
+      { path: 'src/export/other.ts', bugCount: 5, lastBugAt: '2026-11-01T10:00:00.000Z' },
+    ];
+
+    expect(await readPriorBugs(['src/export/report.ts', 'src/export/other.ts'])).toBe(5);
+  });
+
+  it('is nothing when the history holds no row for the files', async () => {
+    expect(await readPriorBugs(['src/export/report.ts'])).toBeNull();
+  });
+
+  it('is nothing when the history could not be read', async () => {
+    database.historyReadError = new Error('the database is away');
+
+    expect(await readPriorBugs(['src/export/report.ts'])).toBeNull();
+    expect(warnings().join('\n')).toContain('the bug history could not be read');
   });
 });

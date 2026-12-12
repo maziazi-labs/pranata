@@ -5,6 +5,13 @@ who approved it, which ticket it carried, which files it changed** and
 **when it landed**. That row is the trail the dashboard counts from and the
 row a bug is attributed to.
 
+It also leaves the same trail **in a comment on the pull request**, as a
+block of text a person carries into the ticket of the bug. The other app of
+Pranata reads Jira and may not read Bitbucket, and this app may not read
+Jira: the copy of the trail reaches the attribution only where a person
+pastes it. That is the second bridge of the product — the brief carries
+Jira → the pull request, and the trail carries the pull request → Jira.
+
 The module also holds the **fan-out** of the merge event: the one handler
 the platform calls when a pull request lands, which drives the Trace index
 *and* the overlap radar of the Watch module.
@@ -17,12 +24,13 @@ repository rather than in a plan document.
 
 | File | What it holds |
 |---|---|
-| `onMergedFanout.ts` | The fan-out of the merge event: the ownership, the decision, the overlap radar and the cleanup — in that order, each of them standing on its own. |
+| `onMergedFanout.ts` | The fan-out of the merge event: the ownership, the trail in a comment, the decision, the overlap radar and the cleanup — in that order, each of them standing on its own. |
 | `onRejected.ts` | The handler of the declined event: the cleanup, and nothing else. |
 | `forget.ts` | The forgetting of the trail: what a request from the site names, and what the app says it removed. |
 | `../../core/overlap.ts` | The rule of the overlap: which files of two pull requests are the same file. |
 | `../../core/issueKey.ts` | The ticket a pull request is about, found in its title or its description. |
-| `../../api/bitbucket.ts` | The reads of the platform: who wrote and approved the pull request, which files it changed, and whether the person asking administers the workspace. |
+| `../../../src/core/traceEnvelope.ts` | The trail of a merged pull request: how it is written and how it is read back. |
+| `../../api/bitbucket.ts` | The reads of the platform: who wrote and approved the pull request, which files it changed, the comments it holds, and whether the person asking administers the workspace. |
 | `../../data/ownershipRepo.ts` | The Trace index and the delivery log: the tables, the bounds, and the refusals. |
 | `../../data/kvsStore.ts` | The store of the app: the scope of a write, the cleanup of a pull request, and the line of the audit of a forgetting. |
 | `../watch/overlap.ts` | The detection of the overlap, of the Watch module. |
@@ -31,14 +39,15 @@ repository rather than in a plan document.
 ## The fan-out
 
 The platform calls `onMergedFanout` when a pull request lands. The handler
-does four things:
+does five things:
 
 | Step | What it writes | Where it writes it |
 |---|---|---|
 | 1. The ownership | The author, the reviewer, the ticket, the files and the moment of the merge. | `pr_ownership` and `pr_ownership_file` in `@forge/sql` |
-| 2. The decision | The merge itself, as a `MERGED` decision. | `delivery_event` in `@forge/sql` |
-| 3. The overlap | A `WATCH_WARNED` decision against every open pull request that changed a file the landed pull request changed. | `delivery_event` in `@forge/sql` |
-| 4. The cleanup | Nothing — every key of the pull request goes, and the pull request leaves the index of the open ones. | The store of the app |
+| 2. The trail | The same ownership as a block of text, for a person to carry into the ticket of the bug. | One comment on the pull request |
+| 3. The decision | The merge itself, as a `MERGED` decision. | `delivery_event` in `@forge/sql` |
+| 4. The overlap | A `WATCH_WARNED` decision against every open pull request that changed a file the landed pull request changed. | `delivery_event` in `@forge/sql` |
+| 5. The cleanup | Nothing — every key of the pull request goes, and the pull request leaves the index of the open ones. | The store of the app |
 
 **One event drives two modules, and the fan-out happens inside one handler.**
 The platform is never subscribed to the same event twice: the Watch module is
@@ -67,10 +76,11 @@ own event for ever.
 |---|---|---|
 | The ownership of a merged pull request | `pr_ownership` | The row is under **1 KB** — the writer shortens the summary of the pull request until it fits, and the data layer refuses a row that does not. |
 | The files it changed | `pr_ownership_file` | **500** files; the files that do not fit are left out and the count of them is said out loud. |
+| The trail of the work | One comment on the pull request | One comment per pull request; the comment of this module is found by the tag of the envelope, and **the last comment that carries the tag is the one that is updated**. |
 | The decision | `delivery_event` | The detail is a small JSON object, under **1 KB**. |
 | The overlap | `delivery_event` | The files that are named are the ones that fit; the count of the ones that did not is said in their place. |
-| The attribution of a bug | `delivery_event` | The detail is a small JSON object, under **1 KB**. |
-| The bugs a file has carried | `file_bug_history` | **100** files per statement; the count of a file is a delta of **1**. |
+| The attribution of a bug | `delivery_event` | The detail is a small JSON object, under **1 KB**. **This app writes none of them**: the attribution is the work of the other app, in its own database. |
+| The bugs a file has carried | `file_bug_history` | **100** files per statement; the count of a file is a delta of **1**. **This app writes none of them**: the table is written by the other app, in its own database. |
 
 What is **not** written:
 
@@ -82,9 +92,10 @@ What is **not** written:
   merge was seen — and a retried event is then a second row in the log.
 - **Anything about a declined pull request.** Nothing was delivered, so
   there is no ownership to write down and no decision to log.
-- **The cause of a bug, when the model could not be reached.** No pull
-  request is named as the cause and nothing is written down: a bug that is
-  attributed to nobody is better than a bug that is attributed to a guess.
+- **The cause of a bug.** This app names no cause: the pull requests it
+  finds are **candidates**, and the attribution that names a cause is the
+  work of the other app, in its own database. A bug that is attributed to
+  nobody is better than a bug that is attributed to a guess.
 - **The person who reported the bug.** The attribution is the app's own
   verdict, so the decision carries no actor rather than a guessed one.
 
@@ -93,6 +104,55 @@ What is **not** written:
 The ticket of a pull request is found in its title or its description, by
 the rule of `../../core/issueKey.ts`: a key that stands on its own is a
 ticket, and a key inside a longer word is not.
+
+## The trail of the work, and the person who carries it
+
+The fan-out leaves the trail of a merged pull request in **one comment on
+the pull request**: the author, the reviewer, the ticket, the files and the
+moment of the merge, in a block of text marked with the tag of the envelope
+(`pranata:trail:v1`).
+
+**The comment is a carrier, not a copy.** The site app may not read
+Bitbucket, and this app may not read Jira, so the trail reaches the
+attribution of a bug only where a person copies it into the ticket. The
+comment says so, in the comment itself.
+
+**One pull request holds one comment of this module.** The comment that was
+written before is found by what it says — it carries the tag of the envelope
+— and **the last comment that carries the tag is the one that is updated in
+its place**, so a merge event that is delivered twice does not leave two
+comments behind. When the comments cannot be read, the comment is written
+anyway and the app says that it might be written twice: a comment that may
+be a duplicate is better than no trail at all.
+
+**The envelope travels in a fenced block.** The identity of the envelope is
+two HTML comments, and a rendered comment hides HTML comments: without the
+fence, the person who copies the trail out of the rendered comment copies a
+block with no identity in it. Inside the fence the envelope is shown whole,
+HTML comments included.
+
+The block is written by `../../../../src/core/traceEnvelope.ts`, which is
+pure: the same contract on both sides of the split, tested without a
+tunnel and without a quota.
+
+## The history of the files, and what this app can rank with it
+
+**The risk ranking of this app reads an empty table.** The history of the
+files that carried a bug is written by the **other** app — the site — in
+its own database: `file_bug_history` in this app's database has no row, and
+the ranking of the Check module therefore weighs no file by a bug that was
+blamed in the other app. The two databases are not shared, and the reader
+of the history is in the app that writes it — the site app writes the
+blame and reads it back out of its own database.
+
+**The trail of a merge is a different thing, and it is here.** The
+ownership of a merged pull request is written by this app, in this app's
+own database, and it is read by this app's own tools — the probable-cause
+search among them. That loop is closed inside this app, and it needs no
+carrier.
+
+So this app has two truths, and it keeps both: the trail of a merge is
+here, and the history of the bugs is in the other app's database.
 
 ## The cleanup
 
@@ -205,13 +265,15 @@ scope of the confirmation cannot open.
 
 | Event | Handler | What it does |
 |---|---|---|
-| `avi:bitbucket:fulfilled:pullrequest` | `onMergedFanout` | The fan-out: the ownership, the decision, the overlap and the cleanup. |
+| `avi:bitbucket:fulfilled:pullrequest` | `onMergedFanout` | The fan-out: the ownership, the trail in a comment, the decision, the overlap and the cleanup. |
 | `avi:bitbucket:rejected:pullrequest` | `onRejected` | The cleanup, and nothing else. |
 
 ## What the tests hold
 
 | The event the app itself caused is stopped | A handler that answers its own event. |
 | The ownership, the decision and the warning are written | A step that was skipped. |
+| The trail of the work is left in one comment of the pull request, and the last comment that carries the tag of the envelope is the one that is updated in its place | A trail nobody can carry, or two comments of the same pull request |
+| The envelope travels in a fenced block, and the trail is read back out of the comment that carries it | A trail a rendered comment hides, and a copy of it that names no pull request |
 | The store is cleaned even when the database refused the ownership, and even when the radar fell over | A cleanup that depends on something else succeeding. |
 | The store is cleaned when the repository could not be addressed | A pull request that lands and leaves its keys behind. |
 | The ownership row stays under a kilobyte when the title is enormous | A title that is written whole into a row that is bound. |
