@@ -185,9 +185,10 @@ permissions:
     - read:graph:user:atlassian
 
 resources:
-  # The page of the Bug Trace panel: the likely owner of the bug, their
-  # workload, and the button that assigns the bug to them. It names no pull
-  # request, because the site app may not read Bitbucket.
+  # The page of the Bug Trace panel: the modules the report names, the likely
+  # owner of the bug, their workload, and the button that assigns the bug to
+  # them. It names no pull request, because the site app may not read
+  # Bitbucket.
   - key: pranata-bug-trace-ui
     path: src/frontend/bugPanel.tsx
   # The page of the PR Criteria Brief panel: the brief of the ticket and the
