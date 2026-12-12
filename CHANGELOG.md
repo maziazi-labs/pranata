@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.17.0](https://github.com/maziazi-labs/pranata/compare/v1.16.0...v1.17.0) (2026-12-12)
+
+
+### Features
+
+* **trace:** the trail of a merged pull request reaches the attribution ([#217](https://github.com/maziazi-labs/pranata/issues/217)) ([dc3d39b](https://github.com/maziazi-labs/pranata/commit/dc3d39b8e025276b7237d8b8a44a0ed0e42f4916))
+
+
+### Bug Fixes
+
+* **trace:** the two docblocks name the person the panel names ([#216](https://github.com/maziazi-labs/pranata/issues/216)) ([208190a](https://github.com/maziazi-labs/pranata/commit/208190a3b1532d435cd763f6c8df891334c0cb89))
+
 ## [1.16.0](https://github.com/maziazi-labs/pranata/compare/v1.15.0...v1.16.0) (2026-12-12)
 
 
