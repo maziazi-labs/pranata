@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { onBugCreated } from './onBugCreated';
+import { onBugCreated, readPriorBugs } from './onBugCreated';
 import type { BugCreatedEvent } from './onBugCreated';
 import type { DeliveryEventRecord } from '../../../../../src/data/ownershipRepo';
 import type { BugHistoryEntryToSave } from '../../../../../src/data/ownershipRepo';
@@ -486,5 +486,32 @@ describe('the handler of the bug report', () => {
     expect(writtenEvents()).toEqual([]);
     expect(writtenHistory()).toEqual([]);
     expect(warnings().join('\n')).toContain('the cache of the attribution of PROJ-114 could not be read');
+  });
+});
+
+describe('the number of bugs the files had already carried', () => {
+  it('is nothing when there is no file to read the history of', async () => {
+    expect(await readPriorBugs([])).toBeNull();
+    expect(database.historyReads).toEqual([]);
+  });
+
+  it('is the highest count of the files, not their sum', async () => {
+    database.historyRows = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-11-01T10:00:00.000Z' },
+      { path: 'src/export/other.ts', bugCount: 5, lastBugAt: '2026-11-01T10:00:00.000Z' },
+    ];
+
+    expect(await readPriorBugs(['src/export/report.ts', 'src/export/other.ts'])).toBe(5);
+  });
+
+  it('is nothing when the history holds no row for the files', async () => {
+    expect(await readPriorBugs(['src/export/report.ts'])).toBeNull();
+  });
+
+  it('is nothing when the history could not be read', async () => {
+    database.historyReadError = new Error('the database is away');
+
+    expect(await readPriorBugs(['src/export/report.ts'])).toBeNull();
+    expect(warnings().join('\n')).toContain('the bug history could not be read');
   });
 });

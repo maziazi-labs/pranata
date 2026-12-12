@@ -296,10 +296,14 @@ export async function onBugCreated(event: BugCreatedEvent): Promise<void> {
  * that is empty, and a history that holds no row for the files are all
  * `null`, because the app read no count at all.
  *
+ * The function is exported so that the rule can be tested on its own: the
+ * handler always reaches it with a file to read, and the rule of an empty
+ * list is a rule of the count, not of the handler.
+ *
  * @param paths the files that carry the bug
  * @returns the number of bugs the files had carried, or `null` when no count was read
  */
-async function readPriorBugs(paths: readonly string[]): Promise<number | null> {
+export async function readPriorBugs(paths: readonly string[]): Promise<number | null> {
   if (paths.length === 0) return null;
   try {
     const entries = await readBugHistory(paths);

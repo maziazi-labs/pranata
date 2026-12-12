@@ -314,6 +314,22 @@ describe('the fan-out of the merge event', () => {
     expect(clients.written[0]?.existingId).toBe(8);
   });
 
+  it('updates the last of the comments it wrote before', async () => {
+    clients.comments = {
+      ok: true,
+      value: [
+        { id: 8, body: '**The trail of this pull request.**\n\n<!-- pranata:trail:v1 pr=old -->' },
+        { id: 9, body: '**The trail of this pull request.**\n\n<!-- pranata:trail:v1 pr=older -->' },
+      ],
+      status: 200,
+    };
+
+    await onMergedFanout(event());
+
+    expect(clients.written).toHaveLength(1);
+    expect(clients.written[0]?.existingId).toBe(9);
+  });
+
   it('writes nothing when the comment already says it', async () => {
     const first = await onMergedFanout(event());
     expect(first).toBeUndefined();
