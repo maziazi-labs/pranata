@@ -268,9 +268,12 @@ beforeEach(() => {
   });
 
   clients.calls.length = 0;
+  // The uuid the platform answers with is the uuid of the payload, read out
+  // of the file: the store is keyed by it, so a payload that carries another
+  // uuid has to be answered with that uuid.
   clients.repository = {
     ok: true,
-    value: { uuid: 'repo-uuid', root: '/2.0/repositories/repo-uuid' },
+    value: { uuid: REPO_UUID, root: `/2.0/repositories/${REPO_UUID}` },
     status: 200,
   };
   clients.pullRequest = {

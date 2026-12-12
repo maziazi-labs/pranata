@@ -45,8 +45,9 @@ The handler does not read `eventType`; the file carries it because it is part
 of the payload of the trigger, and because the name of the event this payload
 is of belongs with the payload. The platform sends more than this as well.
 The payload in the file is as small as the handler allows: every field that
-is not read is left out, and the test `carries the event it is of, and
-nothing else` says so.
+is not read is left out, except the name of the event, which belongs with the
+payload of the trigger. The test `carries the event it is of, and nothing
+else` says so.
 
 The report of the payload names a file (`src/export/report.ts`), because a
 report that names no file leaves the handler nothing to look for.

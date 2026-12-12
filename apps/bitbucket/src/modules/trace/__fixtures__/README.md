@@ -35,15 +35,21 @@ The handler reads these and nothing else:
 - `repository.uuid` — the repository the pull request belongs to. The
   platform spells the uuid with braces, and the handler unwraps it once, at
   the boundary (`apps/bitbucket/src/api/repositoryRef.ts`).
-- `repository.slug`, `workspace.uuid`, `context.cloudId` — read by the same
-  reader, to know the slug of the repository and the workspace it is in.
+- `repository.slug`, `workspace.uuid` — read by the same reader, to know the
+  slug of the repository and the workspace it is in.
+- `context.cloudId` — the fallback of that same reader for the workspace. The
+  reader consults it only when the payload carries no `workspace.uuid`; this
+  payload carries one, so the fallback never fires here. The field is in the
+  file because the platform sends it.
 - `pullrequest.id` — the number of the pull request. It has to be a positive
   whole number that fits in a JavaScript number, or the handler returns
   quietly.
 
 The platform sends more than this. The payload in the file is as small as the
-handler allows: every field that is not read is left out, and the test
-`carries nothing the handler does not read` says so.
+handler allows: every field the handler does not read is left out, and the one
+field it reads only as a fallback — `context.cloudId` — is in the file because
+the platform sends it. The test `carries nothing the handler does not read`
+says so.
 
 ## How to replace it with a captured payload
 
