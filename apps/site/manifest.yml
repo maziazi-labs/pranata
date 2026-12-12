@@ -106,11 +106,15 @@ modules:
       events:
         - avi:jira:created:issue
 
-  # The panel of the Trace module that a Jira issue carries: the pull
-  # request the bug is probably caused by, the workload of the author of
-  # that pull request, and the button that assigns the bug to them. It
-  # reads the attribution the Trace module wrote, and it runs the Teamwork
-  # Graph as the person who is looking.
+  # The panel of the Trace module that a Jira issue carries: the likely
+  # owner of the bug, their workload, and the button that assigns the bug
+  # to them. It names no pull request: the site app may not read Bitbucket
+  # at all — the platform refuses an app that holds both a pull request
+  # scope and a site scope — so it answers the question it can answer,
+  # who likely owns this bug, measured from the issues that mention the
+  # modules the report names (at most three are looked for). It reads the
+  # bug and those issues from Jira, and it runs the Teamwork Graph, both as
+  # the person who is looking.
   jira:issuePanel:
     - key: pranata-bug-trace
       resource: pranata-bug-trace-ui
@@ -183,9 +187,10 @@ permissions:
     - read:graph:user:atlassian
 
 resources:
-  # The page of the Bug Trace panel: the pull request the bug is probably
-  # caused by, the workload of its author, and the button that assigns the
-  # bug to them.
+  # The page of the Bug Trace panel: the modules the report names, the likely
+  # owner of the bug, their workload, and the button that assigns the bug to
+  # them. It names no pull request, because the site app may not read
+  # Bitbucket.
   - key: pranata-bug-trace-ui
     path: src/frontend/bugPanel.tsx
   # The page of the PR Criteria Brief panel: the brief of the ticket and the
