@@ -607,13 +607,16 @@ $ cd apps/site && forge lint
 The linter checks the app code for known errors. Warnings are issues you should fix, but they won't stop the app code from building.
 Press Ctrl+C to cancel.
 
-/Users/maziazi/orca/workspaces/pranata/mojarra-209/apps/site/manifest.yml
+apps/site/manifest.yml
 0:0     approval This deployment triggers a major version upgrade in the default environment because: Change due to scope modification
 For more information, see: https://go.atlassian.com/forge-major-app-version-upgrades  MAJOR_VERSION_RULE
 
 ⚠ 1 issue (0 errors, 0 warnings, 1 approval)
   Issue found is not automatically fixable with forge lint.
 ```
+
+The linter prints the absolute path of the manifest it reads; here that path is
+written relative to the root of the repository.
 
 ```
 $ cd apps/site && forge settings list
@@ -632,6 +635,9 @@ $ cd apps/site && forge settings list
 
 ```
 $ cd apps/site && forge lint -e production
+The linter checks the app code for known errors. Warnings are issues you should fix, but they won't stop the app code from building.
+Press Ctrl+C to cancel.
+
 No issues found.
 ```
 
