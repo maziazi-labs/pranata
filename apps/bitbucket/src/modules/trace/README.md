@@ -190,6 +190,17 @@ The surface that carries the request is not part of this module: it is the
 decision of the platform where a person may press something, and the
 manifest of the app is where that is written down.
 
+**The two clicks are enforced by the server, not by the page.** The first
+click — the proposal — writes the record of the proposal into the key-value
+store, under the prefix `forget:proposal:` and under the id of the proposal,
+which is the key of the record; the record is kept for a day and the
+platform expires it on its own schedule. The second click reads that record
+back and refuses a request the server knows no record for, so a caller
+cannot confirm a forgetting the app never was asked to propose, and it
+**spends** the record before it removes anything, so one proposal is one
+forgetting. The record is written through a scope of its own, which the
+scope of the confirmation cannot open.
+
 ## The trigger
 
 | Event | Handler | What it does |
@@ -211,6 +222,9 @@ manifest of the app is where that is written down.
 | An ordinary reader is refused the repository and the installation scopes, at both clicks, and the refusal names the permission that was missing | A wipe that removes every row of the database on the say-so of a reader |
 | A permission read that could not be made refuses the scope, and removes nothing | A right that could not be read, read as a right that is held |
 | A forgetting of more than one pull request writes the line of the audit before it removes anything | A forgetting that happened and was not written down anywhere |
+| A confirmation the server holds no record of a proposal for is refused, and nothing is removed | A forgetting that the first click never asked for |
+| The record of the proposal is spent by the confirmation, so the same proposal cannot be confirmed twice | One proposal removing twice |
+| A store that would not keep the line of the audit for its year refuses the forgetting, and nothing is removed | A line that outlives the life the app promises |
 | The answer names the pull request, the comments and the diff as things that are **not** removed | A site that thinks the pull request itself is gone. |
 | A delete that fails is named in the answer, and the rows that went are still counted | A delete that is reported as done and was not. |
 | The answer says that the counter of the files is not part of the trail of a pull request | A site that thinks the counts of the other pull requests went with it. |

@@ -13,9 +13,14 @@ import {
   eventScope,
   FORGET_AUDIT_KEY_PREFIX,
   FORGET_AUDIT_TTL_DAYS,
+  FORGET_PROPOSAL_KEY_PREFIX,
+  FORGET_PROPOSAL_TTL_DAYS,
   forgetAuditKey,
   forgetPressScope,
+  forgetProposalKey,
+  forgetProposalScope,
   guideCacheKey,
+  isExpiryRefused,
   KvsStoreError,
   MAX_ASSIGNEE_BYTES,
   MAX_FAILURE_BYTES,
@@ -38,6 +43,7 @@ import {
   pressScope,
   readAuditCache,
   readCutOffMarker,
+  readForgetProposal,
   readGuideCache,
   readLastLlmRun,
   readOpenPrIndex,
@@ -49,16 +55,19 @@ import {
   savePrFiles,
   savePrState,
   scheduledScope,
+  spendForgetProposal,
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
   writeForgetAudit,
+  writeForgetProposal,
   writeGuideCache,
   writeOpenPrIndexState,
   writeStaleReminder,
   type ActionScope,
   type CacheParser,
   type EventScope,
+  type ForgetProposalRecord,
   type PrState,
 } from './kvsStore';
 import { FORGET_ACTION_CONFIRM, FORGET_ACTION_PROPOSE } from '../core/forgetSurface';
@@ -2467,5 +2476,164 @@ describe('kvsStore — the audit of a forgetting', () => {
     expect(forgetAuditKey('installation', LINE.askedAt, 'token-1')).toBe(
       'forget:audit:installation:2026-12-12T00-00-00-000Z:token-1',
     );
+  });
+
+  it('refuses to write the line when the platform will not keep it for its year', async () => {
+    // A line that would never expire is not the line the app promises: it
+    // would outlive the year the docs and the person both expect. The line
+    // is not left behind, and the caller is told that the expiry was
+    // refused — so the forgetting can be stopped before anything is removed.
+    fake.switches.failTtl = true;
+
+    await expect(writeForgetAudit(forgetPressScope(CONFIRM), LINE)).rejects.toThrow(KvsStoreError);
+
+    const error = await writeForgetAudit(forgetPressScope(CONFIRM), LINE).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(isExpiryRefused(error)).toBe(true);
+    // Nothing is left behind: the line that was written without its expiry
+    // is taken back out.
+    expect([...fake.store.keys()]).toHaveLength(0);
+  });
+});
+
+describe('kvsStore — the record of a proposal of a forgetting', () => {
+  /** The press of the proposal of the forget surface: the first click. */
+  const PROPOSE = { payload: { forgetAction: FORGET_ACTION_PROPOSE } };
+
+  /** The id of the proposal, the way the surface computes it. */
+  const PROPOSAL_ID = 'a1b2c3d4e5f6';
+
+  /** One record of a proposal, as the resolver writes it. */
+  const RECORD: ForgetProposalRecord = {
+    scope: 'pull-request',
+    repositoryUuid: BARE_REPO,
+    prId: 7,
+    requestedBy: 'acct-1',
+    proposedAt: '2026-12-12T00:00:00.000Z',
+    proposalId: PROPOSAL_ID,
+  };
+
+  it('hands out a proposal scope for the proposal alone, and for no other request', () => {
+    // The scope of a proposal is kept apart from the scope of a
+    // confirmation: a proposal may write the record of the proposal and
+    // nothing else, and a confirmation may write the line of the audit and
+    // not the record.
+    expect(forgetProposalScope(PROPOSE).kind).toBe('proposal');
+    expect(() => forgetProposalScope(null)).toThrow(KvsStoreError);
+    expect(() => forgetProposalScope({})).toThrow(KvsStoreError);
+    expect(() => forgetProposalScope({ payload: 'the payload' })).toThrow(KvsStoreError);
+    expect(() => forgetProposalScope({ payload: {} })).toThrow(KvsStoreError);
+    expect(() =>
+      forgetProposalScope({ payload: { forgetAction: FORGET_ACTION_CONFIRM } }),
+    ).toThrow(KvsStoreError);
+  });
+
+  it('refuses to write the record for a scope that was not handed out', async () => {
+    // The gate the record stands on: a render path holds no scope, and one it
+    // makes up on its own — even one that says `proposal` — is refused by
+    // the store, and nothing is written.
+    await expect(
+      writeForgetProposal({ kind: 'proposal' } as never, PROPOSAL_ID, RECORD),
+    ).rejects.toThrow(KvsStoreError);
+    await expect(writeForgetProposal(undefined as never, PROPOSAL_ID, RECORD)).rejects.toThrow(
+      KvsStoreError,
+    );
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('refuses to write the record for the scope of a confirmation', async () => {
+    // The scope of the confirmation is the scope of the line of the audit:
+    // it cannot open the write of a proposal.
+    await expect(
+      writeForgetProposal(
+        forgetPressScope({ payload: { forgetAction: FORGET_ACTION_CONFIRM } }) as never,
+        PROPOSAL_ID,
+        RECORD,
+      ),
+    ).rejects.toThrow(KvsStoreError);
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('writes the record under its own prefix, kept for a day', async () => {
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+
+    const key = forgetProposalKey(PROPOSAL_ID);
+    expect(key).toBe(`${FORGET_PROPOSAL_KEY_PREFIX}${PROPOSAL_ID}`);
+    expect([...fake.store.keys()]).toEqual([key]);
+    expect(fake.store.get(key)).toEqual(RECORD);
+    expect(fake.setOptions.get(key)?.ttl).toEqual({
+      value: FORGET_PROPOSAL_TTL_DAYS,
+      unit: 'DAYS',
+    });
+    expect(FORGET_PROPOSAL_TTL_DAYS).toBe(1);
+    // The record is taken with the platform's "fail if the key is there"
+    // policy, so a proposal is never silently overwritten.
+    expect(fake.setOptions.get(key)?.keyPolicy).toBe('FAIL_IF_EXISTS');
+  });
+
+  it('refuses to write the record when the platform will not keep it for its day', async () => {
+    // A proposal that never expires is a proposal that may be confirmed for
+    // ever: the platform's refusal is taken as a refusal, and the record is
+    // not left behind.
+    fake.switches.failTtl = true;
+
+    const error = await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD).catch(
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(KvsStoreError);
+    expect(isExpiryRefused(error)).toBe(true);
+    expect([...fake.store.keys()]).toHaveLength(0);
+  });
+
+  it('keeps the record that is already there instead of overwriting it', async () => {
+    // A person who proposes twice — a page that was reloaded, say — must not
+    // lose the proposal they already have: the record that is there is kept
+    // as it is.
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+    const later: ForgetProposalRecord = { ...RECORD, proposedAt: '2026-12-13T00:00:00.000Z' };
+
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, later);
+
+    expect(fake.store.get(forgetProposalKey(PROPOSAL_ID))).toEqual(RECORD);
+  });
+
+  it('reads the record back, and says that there is none', async () => {
+    expect(await readForgetProposal(PROPOSAL_ID)).toBeNull();
+
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+
+    expect(await readForgetProposal(PROPOSAL_ID)).toEqual(RECORD);
+  });
+
+  it('reads a value that is not a record as no record at all', async () => {
+    // A value that comes back is checked before it is believed: a value of
+    // another shape is no proposal.
+    fake.store.set(forgetProposalKey(PROPOSAL_ID), { scope: 'the moon' });
+
+    expect(await readForgetProposal(PROPOSAL_ID)).toBeNull();
+  });
+
+  it('says that the store could not be read rather than that there is no record', async () => {
+    // A read that failed is not a read that found nothing: the caller then
+    // removes nothing.
+    fake.unreadableKeys.add(forgetProposalKey(PROPOSAL_ID));
+
+    await expect(readForgetProposal(PROPOSAL_ID)).rejects.toThrow(KvsStoreError);
+  });
+
+  it('spends the record once, and says that there was nothing to spend', async () => {
+    await writeForgetProposal(forgetProposalScope(PROPOSE), PROPOSAL_ID, RECORD);
+
+    expect(await spendForgetProposal(PROPOSAL_ID)).toBe(true);
+    expect(await spendForgetProposal(PROPOSAL_ID)).toBe(false);
+    expect(fake.store.get(forgetProposalKey(PROPOSAL_ID))).toBeUndefined();
+  });
+
+  it('says that the store could not be reached rather than that there is nothing to spend', async () => {
+    fake.unreadableKeys.add(forgetProposalKey(PROPOSAL_ID));
+
+    await expect(spendForgetProposal(PROPOSAL_ID)).rejects.toThrow(KvsStoreError);
   });
 });

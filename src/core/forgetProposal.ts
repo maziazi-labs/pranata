@@ -9,8 +9,11 @@
  *
  * The id is the digest of the scope and the account: the second click
  * recomputes it, and a scope or an account that changed between the two
- * clicks does not match it any more. Nothing is kept on the server between
- * the clicks.
+ * clicks does not match it any more. The id is also the key of the record
+ * the server keeps of the proposal — a record of its own, which the platform
+ * is asked to keep for a day and which the confirmation spends. The id
+ * proves what was proposed; the record is what proves that something was
+ * proposed at all.
  */
 
 import { createHash } from 'node:crypto';

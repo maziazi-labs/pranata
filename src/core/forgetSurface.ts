@@ -9,12 +9,14 @@
  *
  * - **The delete is never triggered by the app on its own.** It happens when
  *   a person presses the second of two buttons: one to propose, one to
- *   confirm. A proposal writes nothing at all.
- * - **The proposal is a proof, not a memory.** The id of a proposal is the
- *   digest of the scope and the account that asked for it, so the second
- *   click recomputes it: a scope that changed between the two clicks does
- *   not match, and nothing is removed. No state is kept between the clicks
- *   on the server.
+ *   confirm. A proposal removes nothing at all.
+ * - **The second click cannot be skipped.** The proposal is remembered by
+ *   the server, in a record of its own that the platform is asked to keep for
+ *   a day, and the confirmation refuses a request the server knows no
+ *   proposal for. The id of the proposal is the digest of the scope and the
+ *   account that asked, so a scope that changed between the two clicks does
+ *   not match either — and the record is spent by the confirmation, so one
+ *   proposal is one forgetting.
  * - **The scope is read from the server's own context, not from the page.**
  *   The page names the **kind** of scope it wants; the repository and the
  *   pull request come from the context the platform delivered, so a page
@@ -39,18 +41,25 @@ import { readPanelContextTarget } from './panelContext';
  */
 export const FORGET_ACTION_FIELD = 'forgetAction';
 
-/** The name of the action that proposes a forgetting. It writes nothing. */
+/**
+ * The name of the action that proposes a forgetting.
+ *
+ * It writes the record of the proposal and nothing else: no row is removed
+ * by it, and the record it writes is spent by the confirmation.
+ */
 export const FORGET_ACTION_PROPOSE = 'propose-forget';
 
 /** The name of the action that carries a forgetting out. */
 export const FORGET_ACTION_CONFIRM = 'confirm-forget';
 
 /**
- * The actions that **write**.
+ * The actions that write **through the press scope**.
  *
- * A proposal writes nothing at all: it is a pure function of the scope and
- * the account, and the rows are removed by the confirmation alone. The store
- * of the app reads this set to hand out a write scope, so a scope is a
+ * The press scope opens the write of the line of the audit, and only the
+ * confirmation carries it. A proposal writes the record of the proposal
+ * through a scope of its own — a proposal that could write the line of the
+ * audit would leave behind a line of a forgetting that did not happen. The
+ * store of the app reads this set to hand out a write scope, so a scope is a
  * permission the store hands out only for the action that writes.
  */
 export const FORGET_WRITE_ACTIONS: readonly string[] = [FORGET_ACTION_CONFIRM];
@@ -170,6 +179,21 @@ export function isForgetScopeAuthorised(
 }
 
 /**
+ * What a kind of scope needs before the surface may act on it.
+ *
+ * The table is the one place the needs are written down, so a caller reads
+ * the need from it rather than deciding it again: the resolver asks for the
+ * need of the scope it was given and does the check that need names.
+ *
+ * @param kind the kind of scope
+ * @returns what the scope needs, or `null` when the surface does not know it
+ */
+export function forgetNeedOf(kind: ForgetScopeKind): ForgetNeed | null {
+  const requirement = FORGET_SCOPE_REQUIREMENTS.find((entry) => entry.kind === kind);
+  return requirement === undefined ? null : requirement.needs;
+}
+
+/**
  * The sentence that says why a scope may not be used.
  *
  * It names the permission that was needed, so a person is told what to ask
@@ -221,8 +245,8 @@ export function isForgetScopeKind(value: unknown): value is ForgetScopeKind {
  *
  * The page names the **kind** of scope and nothing else: the repository and
  * the pull request come from the server's own context. The proposal id is
- * what the page read before the second click, and it is checked against the
- * digest the server recomputes.
+ * what the page read before the second click, and it is the key of the
+ * record the server kept of that proposal.
  */
 export type ForgetPayload = {
   /** What is to be forgotten. Only the kind is read. */
@@ -489,6 +513,27 @@ export const REASON_FORGET_PERMISSION_UNVERIFIED =
 export const REASON_FORGET_PROPOSAL_CHANGED =
   'Nothing was removed — what would be forgotten changed before it was confirmed.';
 
+/**
+ * The server knows no proposal of this forgetting.
+ *
+ * The second click cannot arrive on its own: the proposal is a record the
+ * server keeps, and a request without one is a request whose first click
+ * never happened.
+ */
+export const REASON_FORGET_NO_PROPOSAL =
+  'Nothing was removed — the app knows no proposal of this forgetting, so the first click never happened.';
+
+/**
+ * The record of the forgetting could not be kept with the life it promises.
+ *
+ * The audit of a forgetting is kept for a year, and a store that refuses the
+ * expiry would keep it for ever: the rows are not removed, because a
+ * forgetting that cannot be written down with the life it promises is not a
+ * forgetting the app is willing to carry out.
+ */
+export const REASON_FORGET_AUDIT_REFUSED =
+  "Couldn't forget anything — the app could not keep the record of the forgetting for the year it promises, so nothing was removed.";
+
 /** The second click has not happened. */
 export const REASON_FORGET_NOT_CONFIRMED =
   'Nothing was removed — the second click has not happened.';
@@ -540,7 +585,9 @@ export function refusedForgetView(
  * What the surface shows after the first click.
  *
  * The proposal carries the id the second click has to present, and the
- * sentence that says what would be removed. Nothing is written.
+ * sentence that says what would be removed. No row is removed by it: the
+ * server keeps the record of the proposal, and the confirmation is what
+ * removes anything.
  *
  * @param scope what would be forgotten
  * @param proposalId the id of the proposal, hashed by the caller so that this

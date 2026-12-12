@@ -376,6 +376,12 @@ repository or of the installation writes a line of the audit — into the
 key-value store, which is not part of what it removes — **before** it removes
 anything, so a forgetting that happened is a forgetting that was written down.
 
+The two clicks are enforced by the **server**, not by the page. The first
+click writes the record of the proposal into the key-value store, under the
+prefix `forget:proposal:` and for a day; the second click is refused unless
+the app holds that record, and the record is spent by the confirmation, so
+one proposal is one forgetting.
+
 ## License
 
 [Apache License 2.0](LICENSE)

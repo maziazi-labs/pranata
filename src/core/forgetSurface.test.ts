@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  FORGET_SCOPE_REQUIREMENTS,
+  forgetNeedOf,
   forgetRefusalFor,
   forgetScopesFor,
   isForgetScopeAuthorised,
@@ -50,5 +52,23 @@ describe('the scopes the forget surface offers', () => {
     expect(forgetRefusalFor('installation', { administrator: 'unknown' })).toBe(
       REASON_FORGET_ADMIN_UNVERIFIED,
     );
+  });
+
+  it('says what each scope needs, and it says it out of the table', () => {
+    // The need of a scope is written down once, in the table of the
+    // requirements. A caller that read the need from anywhere else would
+    // decide the permission of a scope a second time, and the two decisions
+    // could disagree.
+    expect(forgetNeedOf('pull-request')).toBe('read-pull-request');
+    expect(forgetNeedOf('repository')).toBe('administrator');
+    expect(forgetNeedOf('installation')).toBe('administrator');
+
+    for (const requirement of FORGET_SCOPE_REQUIREMENTS) {
+      expect(forgetNeedOf(requirement.kind)).toBe(requirement.needs);
+    }
+  });
+
+  it('says that it knows no need for a scope it does not know', () => {
+    expect(forgetNeedOf('the moon' as never)).toBeNull();
   });
 });
