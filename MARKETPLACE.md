@@ -600,6 +600,52 @@ those was measured, so none of them is claimed.
 
 ---
 
+## The deploy rule — the site app is a major version
+
+```
+$ cd apps/site && forge lint
+apps/site/manifest.yml
+0:0  approval  This deployment triggers a major version upgrade in the default
+      environment because: Change due to scope modification
+      MAJOR_VERSION_RULE
+⚠ 1 issue (0 errors, 0 warnings, 1 approval)
+```
+
+**Deploying the site app is a major version upgrade, and that is not a choice
+made at deploy time — it follows from the scope change of PR #160 (issue
+#153), which removed `read:graph:team:atlassian` and `storage:app`.** The
+deployed version still carries the scopes that were removed, so the next
+deploy of the site app bumps the major version. The pull request app lints
+clean: its deploy carries no such risk.
+
+**Both listings are with Atlassian** — the site app on `ECOHELP-196000`, the
+pull request app on `ECOHELP-195876` — and a major version bump of an app
+whose listing is under review can reset that review or force a new
+submission. The decision to deploy, or to wait, belongs to the owner; the
+rule is written down here so that nobody deploys the site app by accident.
+
+### The order to follow if the site app must be deployed before 22 December 2026
+
+1. **Deploy the pull request app first.** It lints clean, so it is a minor
+   version, and it does not touch either review.
+2. **Then deploy the site app**, and **comment on `ECOHELP-196000` right
+   after the deploy** with the new version and the reason — the scope change
+   of #153. The reviewer then reads the bump in the ticket instead of
+   discovering it in the console.
+3. **Check the listing for a version it names** (Marketplace → the listing),
+   so the listing and the console agree on what is deployed.
+4. **Check the two installation links again** (`README.md` § setup, step 7):
+   they are scoped to one organisation, and a deploy is the moment to confirm
+   that a signed-in user still resolves them.
+5. **Do not resubmit or touch the pull request app's listing** in the same
+   breath — one change per review, so a reset is traceable to one cause.
+
+If the site app does **not** have to be deployed before the deadline, the
+safer order is the opposite one: leave it alone until the review is closed,
+because the review is worth more than the deploy.
+
+---
+
 ## The Codegeist 2026 submission
 
 Codegeist 2026 (*Apps for Software Teams*), with the bonus categories *Best
