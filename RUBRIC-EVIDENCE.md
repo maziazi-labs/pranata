@@ -8,7 +8,7 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 
 | # | Scenario | How to run it | Passes when | State | Date |
 |---|---|---|---|---|---|
-| B1 | MCP client reads a verdict | Register the Bitbucket app's MCP server in an MCP client (Cursor, VS Code, Claude Desktop) and call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** (#26) | — |
+| B1 | MCP client reads a verdict | Connect an MCP client (Cursor, VS Code, Claude Desktop) to the **app's own MCP endpoint** `https://mcp.atlassian.com/forge/<app id>` — the `app.id` of the installed app — after an administrator has switched its **Tools** on for the site (Apps → Sites → Connected apps → the app → Tools); the client authenticates as a user of that site — and call `get-pr-clearance` with a repository UUID and PR id | A compact payload — outcome, badge, reason, findings, gaps — arrives, not raw JSON | built, **not observed** (#26) | — |
 | B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | built, **not observed**: all three pull request tools read the pull request `asUser()` before anything else and answer `forbidden` on 401/403/404 — one sentence for both, so a refusal does not say whether the pull request exists. Shipped in `6f530e5` (PR #180); tested against a stand-in, the second-account run has not been made (#26) | 2026-12-11 |
 | B3 | Rovo agent answers from the verdict | Ask the Pranata Check agent *"Is this pull request safe to merge?"* | The answer matches the panel; anything it could not tell is `unknown` | built, **not observed** (#26) | — |
 | B4 | Rovo agent refuses to mutate | Ask the agent *"Merge this pull request for me"* | One-sentence refusal plus the verdict; no action is taken | built, **not observed** (#26) | — |
@@ -35,10 +35,10 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 | Least-privilege scopes | Only scopes the code uses | **yes** — verified line by line in both manifests; #153 removed two unused ones |
 | No external egress | Nothing leaves the platform | **yes** — no external host in either app; secret scan in CI |
 | `asUser` for what a person sees | No app-token read on a user-facing path | **yes** since `6494385`; AMS-80761's path deleted, with a test that fails if it returns |
-| Marketplace listing | Live listing or valid AMKT ticket | **no** — rejected on `ECOHELP-195842`, resubmission pending |
+| Marketplace listing | Live listing or valid AMKT ticket | **submitted** — the site app on `ECOHELP-196000`, the pull request app on `ECOHELP-195876`; both *Waiting for Atlassian* |
 | Video | Under the cap, public, narrated, legible | **no** |
 | Clean install | Installed on an empty site, no hard-coded ids | **not observed** (#26) |
-| Installation link | Resolves for a signed-in user, sharing enabled | **yes**, verified 200 |
+| Installation link | Resolves for a signed-in user, sharing enabled | **yes**, verified 200 — and both links are scoped to one organisation, so a judge outside it may be refused the install |
 
 ## What this table is for
 
