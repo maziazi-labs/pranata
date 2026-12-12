@@ -25,11 +25,14 @@ the idle wait of the function, so both are inside the difference.
 | 1 | one check run on a pull request that names a ticket | — | — | — | |
 | 2 | a second commit that changes only formatting — **the same filtered diff** | — | — | — | the counter must **not** move: the cache is keyed by the hash of the filtered diff |
 | 3 | the same run with **Rovo disabled** | — | — | — | the counter must not move at all, and the check must say it could not tell |
-| 4 | the **overlap radar** of the Watch module, on a merge | — | — | — | this is the one call of the pull request app that reaches the model |
+| 4 | the **overlap radar** of the Watch module, on a merge | — | — | — | this is a call of the pull request app that reaches the model — the reading guide reaches it too, and the check reaches it when a brief is staged |
 
-**The check of the pull request app is expected to cost nothing**: the ticket
-it would have to read is unreadable in that app, so the model is never asked.
-A counter that moves there is a finding to explain, not a number to publish.
+**The check of the pull request app is expected to cost nothing when no brief
+is staged**: the ticket it would have to read is unreadable in that app, so
+the check asks the model only when the description of the pull request carries
+a staged brief. The reading guide and the overlap radar ask the model on their
+own. A counter that moves on a check without a brief is a finding to explain,
+not a number to publish.
 
 | Reading | Value |
 |---|---|
