@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.16.0](https://github.com/maziazi-labs/pranata/compare/v1.15.0...v1.16.0) (2026-12-12)
+
+
+### Features
+
+* **bitbucket:** the wider forgetting asks for the administrator's own right ([#196](https://github.com/maziazi-labs/pranata/issues/196)) ([b598a34](https://github.com/maziazi-labs/pranata/commit/b598a34dcc78ede4b86e7650a38bba183548f6c7))
+
+
+### Bug Fixes
+
+* **site:** every read of the site app runs as the person looking at the panel ([#199](https://github.com/maziazi-labs/pranata/issues/199)) ([c3aa428](https://github.com/maziazi-labs/pranata/commit/c3aa428613c8bd4eb91eacb9a9873ccb7a79d768))
+* **watch:** claim the overlap comment before it is written ([#194](https://github.com/maziazi-labs/pranata/issues/194)) ([0645a41](https://github.com/maziazi-labs/pranata/commit/0645a41fab5910bd14b264f690053fb7211f3c6c))
+
 ## [1.15.0](https://github.com/maziazi-labs/pranata/compare/v1.14.1...v1.15.0) (2026-12-11)
 
 
