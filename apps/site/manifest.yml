@@ -107,11 +107,12 @@ modules:
   # The panel of the Trace module that a Jira issue carries: the likely
   # owner of the bug, their workload, and the button that assigns the bug
   # to them. It names no pull request: the site app may not read Bitbucket
-  # at all - the platform refuses an app that holds both a pull request
-  # scope and a site scope - so it answers the question it can answer,
+  # at all — the platform refuses an app that holds both a pull request
+  # scope and a site scope — so it answers the question it can answer,
   # who likely owns this bug, measured from the issues that mention the
-  # module the report names. It reads the attribution the Trace module
-  # wrote, and it runs the Teamwork Graph as the person who is looking.
+  # modules the report names (at most three are looked for). It reads the
+  # bug and those issues from Jira, and it runs the Teamwork Graph, both as
+  # the person who is looking.
   jira:issuePanel:
     - key: pranata-bug-trace
       resource: pranata-bug-trace-ui
