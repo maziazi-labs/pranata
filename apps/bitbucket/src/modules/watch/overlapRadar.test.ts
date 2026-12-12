@@ -23,7 +23,13 @@ const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
   const counters = { reads: 0, writes: 0 };
   /** When set, the store refuses every write — the record cannot be saved. */
-  const faults = { writeFails: false, readFails: false, readFailsOn: null as string | null };
+  const faults = {
+    writeFails: false,
+    readFails: false,
+    readFailsOn: null as string | null,
+    /** The key whose write is refused, or `null` for every key. */
+    writeFailsOn: null as string | null,
+  };
   /**
    * The key whose read fails, or `null` for every key.
    *
@@ -97,6 +103,11 @@ const fake = vi.hoisted(() => {
     async set<T>(key: string, value: T, options?: { keyPolicy?: string }): Promise<void> {
       counters.writes += 1;
       if (faults.writeFails) throw new Error('the store refused the write');
+      // One key may be refused on its own: a store that refuses the write of
+      // the arbitration of a takeover is a store that cannot arbitrate.
+      if (faults.writeFailsOn !== null && key === faults.writeFailsOn) {
+        throw new Error('the store refused the write');
+      }
       // The platform refuses a write to a key that is there when the write
       // asks it to: that refusal is what the claim on a comment is made of.
       if (options?.keyPolicy === 'FAIL_IF_EXISTS' && store.has(key)) {
@@ -385,6 +396,7 @@ beforeEach(() => {
   fake.faults.writeFails = false;
   fake.faults.readFails = false;
   fake.faults.readFailsOn = null;
+  fake.faults.writeFailsOn = null;
   // The gate is per-test as well: a gate left open from an earlier test
   // would let the next one walk past the window it is about.
   fake.gate.key = null;
@@ -739,6 +751,36 @@ describe('the overlap rebase radar', () => {
     // to: the one that is taking the claim over.
     const reasons = runs.map((run) => run.reason ?? '').join(' ');
     expect(reasons).toContain('taking the claim over');
+  });
+
+  it('says that the claim could not be taken when the store refuses the arbitration', async () => {
+    // The store refused the write of the arbitration of the takeover. No run
+    // arbitrated anything, so the run must not say that the comment was left
+    // to the run that is taking the claim over: it cannot tell, so it writes
+    // the comment and says that another run may write to the pull request as
+    // well.
+    seedOpenPr(9, ['src/gate.ts']);
+    fake.apiQueue.push({ status: 201, body: COMMENT_POSTED });
+    fake.answer = answerOf(
+      [{ otherPrId: 9, sharedFiles: ['src/gate.ts'], advice: 'Rebase before you continue.' }],
+      'Two pull requests changed the same file.',
+    );
+    fake.store.set(`pr:${REPO}:9:overlapClaim`, {
+      id: 'the-run-that-fell-over',
+      at: new Date(NOW - 60_000).toISOString(),
+    });
+    fake.faults.writeFailsOn = `pr:${REPO}:9:overlapClaimTakeover:the-run-that-fell-over`;
+
+    const result = await runOverlapRadar(merged, scope(), NOW);
+
+    // The comment is written: the run could not take the claim, and it says
+    // so rather than leaving the pull request without its comment.
+    const writes = fake.apiCalls.filter((call) => call.init?.method !== undefined);
+    expect(writes).toHaveLength(1);
+    expect(result.notified).toBe(1);
+    expect(result.reason).toContain('the claim on it could not be taken');
+    // It does not name a run that is taking the claim over: none is.
+    expect(result.reason).not.toContain('taking the claim over');
   });
 
   it('updates that same comment in place when the words change', async () => {

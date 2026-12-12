@@ -836,8 +836,14 @@ export function prOverlapClaimKey(repoUuid: string, prId: number | string): stri
  * takeover is arbitrated under a key of its own: the run that writes that key
  * first is the one that takes the claim over. The key is **not** deleted
  * afterwards — deleting it would let a second run that read the same cold
- * claim take it over as well — but it is given a life of the length of the
- * hold, so the arbitration of a run that fell over goes away with it.
+ * claim take it over as well.
+ *
+ * The value it holds carries the moment the arbitration was made, so the
+ * staleness of the arbitration is decided from the envelope and not from the
+ * platform's expiry: the platform deletes an expired key **asynchronously**,
+ * which may take hours, and a key that is still there must not keep the pull
+ * request from ever being told again. The platform is asked to expire the key
+ * as a backstop only.
  *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
@@ -991,7 +997,66 @@ export type OverlapClaimOutcome =
    * takeover and writing the claim holds nothing at all.
    */
   | { kind: 'held'; by: 'holder' | 'takeover' }
-  /** The claim could not be taken, because the store could not be reached. */
+  /**
+   * The claim could not be taken, because the store could not be reached or
+   * refused the write.
+   *
+   * This is **not** the same answer as `held`: the run cannot tell whether
+   * another run is writing the comment, so it writes the comment itself and
+   * says that another run may write to the pull request as well.
+   */
+  | { kind: 'unavailable' };
+
+/**
+ * What the overlap radar remembers about the arbitration of a takeover.
+ *
+ * The value carries the moment the arbitration was made: the platform's own
+ * expiry is asynchronous and may take hours, so the age of the arbitration is
+ * decided from the envelope and not from the platform.
+ */
+export interface OverlapArbitrationRecord {
+  /** The id of the run that arbitrated the takeover. */
+  id: string;
+  /** The moment the arbitration was made. */
+  at: string;
+}
+
+/** What a read of the arbitration of the takeover of a cold claim found. */
+export type OverlapArbitrationRead =
+  /** An arbitration is there. */
+  | { kind: 'found'; record: OverlapArbitrationRecord }
+  /** Nothing is stored: no run arbitrated this cold claim yet. */
+  | { kind: 'missing' }
+  /** Something is stored, but it is not the shape this module writes. */
+  | { kind: 'unreadable'; reason: string }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string };
+
+/**
+ * What arbitrating the takeover of a cold claim came to.
+ *
+ * The three answers are kept apart, because the caller does something
+ * different with each: it takes the takeover over, it leaves the cold claim
+ * to the run that is taking it over, or it cannot tell and says so.
+ */
+export type OverlapArbitrationOutcome =
+  /** This run arbitrated the takeover and may take the cold claim over. */
+  | { kind: 'ours' }
+  /**
+   * Another run is taking the cold claim over right now.
+   *
+   * The run that arbitrated it may fall over before it writes the claim, and
+   * then it holds nothing: that is why the arbitration carries the moment it
+   * was made, and why an arbitration that has gone cold is taken over again.
+   */
+  | { kind: 'other' }
+  /**
+   * The arbitration could not be made: the store could not be reached or it
+   * refused the write.
+   *
+   * This run cannot tell whether another run is taking the cold claim over,
+   * so it must not take it over itself.
+   */
   | { kind: 'unavailable' };
 
 /**
@@ -1092,11 +1157,30 @@ export async function takeOverlapClaim(
     if (age < holdMs) {
       return { kind: 'held', by: 'holder' };
     }
-    const arbitrated = await arbitrateOverlapTakeover(repoUuid, id, coldId, holdMs);
-    if (!arbitrated) {
+    const arbitrated = await arbitrateOverlapTakeover(repoUuid, id, coldId, holdMs, at);
+    if (arbitrated.kind === 'other') {
       // Another run arbitrated the same cold claim first: it is taking it
       // over, and this run does not write the comment.
       return { kind: 'held', by: 'takeover' };
+    }
+    if (arbitrated.kind === 'unavailable') {
+      // The arbitration could not be made: the store refused it or it could
+      // not be reached. This run cannot tell whether another run is taking
+      // the cold claim over, so it does not take it over itself — it writes
+      // the comment without a claim and says so.
+      return { kind: 'unavailable' };
+    }
+    // This run arbitrated the takeover. The claim is read again **under** the
+    // arbitration: a run that holds it now is writing the comment, and this
+    // run does not write it.
+    const held = await readOverlapClaim(repoUuid, id);
+    if (held.kind === 'unavailable') {
+      return { kind: 'unavailable' };
+    }
+    if (held.kind === 'found' && Math.max(0, at - new Date(held.record.at).getTime()) < holdMs) {
+      // Another run holds the claim now: it took the cold claim over between
+      // the arbitration and this read, and it is writing the comment.
+      return { kind: 'held', by: 'holder' };
     }
     try {
       await kvs.set(key, record);
@@ -1187,43 +1271,212 @@ export async function releaseOverlapClaim(
 }
 
 /**
+ * The id an arbitration that cannot be read is arbitrated under.
+ *
+ * An arbitration nobody can read is an arbitration nobody made, but two runs
+ * that read it in the same instant must still not both take the claim over,
+ * so the takeover is arbitrated under this id of its own.
+ */
+const UNREADABLE_OVERLAP_ARBITRATION_ID = 'not-an-arbitration';
+
+/**
+ * How many arbitrations deep the chain of a takeover may go.
+ *
+ * The chain grows by one for every arbitration whose run fell over, and a
+ * store that cannot be trusted must not lead the chain in a circle: the chain
+ * starts again under a key of its own, and the arbitrations that went cold
+ * are never a lock-out for good.
+ */
+const MAX_OVERLAP_ARBITRATION_DEPTH = 4;
+
+/**
  * Arbitrate the takeover of a claim that has gone cold.
  *
  * The arbitration is a write of its own with the platform's "fail if the key
  * is there" policy: the run that writes the key first is the one that takes
  * the claim over, and the other one leaves the comment to it.
  *
- * The key is given a **life** of the same length as the hold, so the
- * arbitration cannot lock the pull request out for ever: a run that arbitrated
- * the takeover and fell over before it wrote the claim holds nothing, and the
- * key that says "a run is taking this over" goes away with the hold. A later
- * run then arbitrates the same cold claim and takes it over.
+ * The value that is written carries the **moment** the arbitration was made,
+ * and the staleness of the arbitration is decided from that moment and not
+ * from the platform's expiry: the platform deletes an expired key
+ * asynchronously, which may take hours, and a key that is still there must
+ * not keep the pull request from ever being told again. The platform is asked
+ * to expire the key as a backstop only, and an install that refuses the
+ * expiry option still gets the value — the key then does not expire on its
+ * own, and the envelope says how old the arbitration is.
+ *
+ * A run that arbitrated the takeover and fell over before it wrote the claim
+ * holds nothing, so its arbitration goes cold with the hold, and a later run
+ * takes the takeover over under a key of its own.
  *
  * @param repoUuid the repository the pull request lives in
  * @param prId the pull request's number
  * @param coldClaimId the id of the claim that has gone cold
  * @param holdMs how long the arbitration is held
- * @returns whether this run arbitrated the takeover
+ * @param now the moment the arbitration is judged from — the clock of the
+ *   machine the run is made on, for the same reason the claim is taken
+ *   against it
+ * @param depth how many arbitrations deep this chain already is
+ * @returns what arbitrating the takeover came to
  */
 async function arbitrateOverlapTakeover(
   repoUuid: string,
   prId: number,
   coldClaimId: string,
   holdMs: number = OVERLAP_CLAIM_HOLD_MS,
-): Promise<boolean> {
-  try {
-    await kvs.set(
-      prOverlapClaimTakeoverKey(repoUuid, prId, coldClaimId),
-      newToken(),
-      {
-        keyPolicy: 'FAIL_IF_EXISTS',
-        ttl: { value: Math.max(1, Math.ceil(holdMs / 1000)), unit: 'SECONDS' },
-      },
-    );
-    return true;
-  } catch {
-    return false;
+  now: number = Date.now(),
+  depth: number = 0,
+): Promise<OverlapArbitrationOutcome> {
+  const key = prOverlapClaimTakeoverKey(repoUuid, prId, coldClaimId);
+  const record: OverlapArbitrationRecord = { id: newToken(), at: new Date(now).toISOString() };
+
+  const before = await readOverlapArbitration(key);
+  if (before.kind === 'unavailable') {
+    // The store could not be reached: this run cannot tell whether another
+    // run is taking the cold claim over right now.
+    return { kind: 'unavailable' };
   }
+  if (before.kind === 'found') {
+    const age = Math.max(0, now - new Date(before.record.at).getTime());
+    if (age < holdMs) {
+      // Another run is taking this cold claim over right now.
+      return { kind: 'other' };
+    }
+    // The arbitration that is there has gone cold: the run that made it is
+    // gone, and this run takes the takeover over under a key of its own, so
+    // that two runs that read the same cold arbitration do not both take it
+    // over.
+    return takeOverColdArbitration(repoUuid, prId, before.record.id, holdMs, now, depth);
+  }
+  if (before.kind === 'unreadable') {
+    return takeOverColdArbitration(
+      repoUuid,
+      prId,
+      UNREADABLE_OVERLAP_ARBITRATION_ID,
+      holdMs,
+      now,
+      depth,
+    );
+  }
+
+  // Nothing arbitrates this cold claim yet.
+  try {
+    await kvs.set(key, record, {
+      keyPolicy: 'FAIL_IF_EXISTS',
+      ttl: { value: Math.max(1, Math.ceil(holdMs / 1000)), unit: 'SECONDS' },
+    });
+    return { kind: 'ours' };
+  } catch {
+    // The write was refused. The key may be there — another run arbitrated
+    // first — or the store may have refused the write. The read back says
+    // which, and it says whose arbitration it is.
+    const after = await readOverlapArbitration(key);
+    if (after.kind === 'unavailable') {
+      return { kind: 'unavailable' };
+    }
+    if (after.kind === 'found') {
+      if (after.record.id === record.id) {
+        // The write went through and the answer was lost on the way.
+        return { kind: 'ours' };
+      }
+      const age = Math.max(0, now - new Date(after.record.at).getTime());
+      if (age < holdMs) {
+        return { kind: 'other' };
+      }
+      return takeOverColdArbitration(repoUuid, prId, after.record.id, holdMs, now, depth);
+    }
+    if (after.kind === 'unreadable') {
+      return takeOverColdArbitration(
+        repoUuid,
+        prId,
+        UNREADABLE_OVERLAP_ARBITRATION_ID,
+        holdMs,
+        now,
+        depth,
+      );
+    }
+    // Nothing is there: the write did not go through. The install may have
+    // refused the expiry option, so the write is asked for again without it.
+    // The value carries the moment it was written, so the arbitration does
+    // not depend on the platform expiring the key.
+    try {
+      await kvs.set(key, record, { keyPolicy: 'FAIL_IF_EXISTS' });
+      return { kind: 'ours' };
+    } catch {
+      // The store refused the write: this run cannot tell whether another
+      // run arbitrated the takeover, and it must not take it over itself.
+      return { kind: 'unavailable' };
+    }
+  }
+}
+
+/**
+ * Take over an arbitration that has gone cold.
+ *
+ * The takeover is arbitrated under a key of its own, so that two runs that
+ * read the same cold arbitration do not both take it over. The chain is
+ * bounded, because a store that cannot be trusted must not lead the
+ * arbitration in a circle: the chain starts again under a key of its own.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param staleId the id of the arbitration that has gone cold
+ * @param holdMs how long the arbitration is held
+ * @param now the moment the arbitration is judged from
+ * @param depth how many arbitrations deep this chain already is
+ * @returns what arbitrating the takeover came to
+ */
+async function takeOverColdArbitration(
+  repoUuid: string,
+  prId: number,
+  staleId: string,
+  holdMs: number,
+  now: number,
+  depth: number,
+): Promise<OverlapArbitrationOutcome> {
+  if (depth >= MAX_OVERLAP_ARBITRATION_DEPTH) {
+    // The chain is longer than a store that cannot be trusted may have: it
+    // starts again under a key of its own, so the chain cannot circle.
+    return arbitrateOverlapTakeover(repoUuid, prId, `${staleId}#reset`, holdMs, now, 0);
+  }
+  return arbitrateOverlapTakeover(repoUuid, prId, staleId, holdMs, now, depth + 1);
+}
+
+/**
+ * Read the arbitration of the takeover of a cold claim.
+ *
+ * The read never throws, for the same reason the claim read does not: a store
+ * that cannot be reached is a value, because the caller has to decide whether
+ * to take the takeover over without it.
+ *
+ * @param key the key of the arbitration
+ * @returns the arbitration, or the reason there is none
+ */
+async function readOverlapArbitration(key: string): Promise<OverlapArbitrationRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(key);
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  if (typeof stored !== 'object') {
+    return { kind: 'unreadable', reason: 'the stored arbitration is not the shape this module writes' };
+  }
+  const record = stored as Record<string, unknown>;
+  const id = record['id'];
+  const at = record['at'];
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    typeof at !== 'string' ||
+    Number.isNaN(new Date(at).getTime())
+  ) {
+    return { kind: 'unreadable', reason: 'the stored arbitration is not the shape this module writes' };
+  }
+  return { kind: 'found', record: { id, at } };
 }
 
 /** The key that holds the entry of one pull request in the open index. */

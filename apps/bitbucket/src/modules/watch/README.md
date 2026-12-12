@@ -87,9 +87,12 @@ writes it, in the store, under the key of its own pull request:
 The claim is taken with the platform's "fail if the key is there" policy, so
 two runs that read at the same instant cannot both take it, and the takeover
 of a cold claim is arbitrated under a key of its own, so two runs that read
-the same cold claim do not both take it over. The key of the arbitration is
-given a life of the length of the hold, so a run that fell over half way
-through the takeover cannot lock the pull request out for ever.
+the same cold claim do not both take it over. The **value** of the arbitration
+carries the moment the arbitration was made, so a run that fell over half way
+through the takeover cannot lock the pull request out for ever: the platform is
+asked to expire the key as a backstop only — the platform deletes an expired
+key asynchronously, which may take hours — and an arbitration that is older
+than the hold is taken over again under a key of its own.
 
 The claim is held against the **clock of the machine the run is made on**,
 never against the moment of the merge event the run is about: an event that
@@ -103,7 +106,7 @@ The claim has four answers, and each of them says something different:
 | `taken` | The run holds the claim: it writes the comment, and gives the claim back. |
 | `held` — the holder | Another run holds a warm claim: this run writes nothing and leaves the comment to it. |
 | `held` — the takeover | Another run is taking a cold claim over: this run writes nothing and leaves the comment to it. |
-| `unavailable` | The store could not be reached: this run cannot tell whether another run is writing, so it writes the comment and says that another run may write to the pull request as well. |
+| `unavailable` | The store could not be reached or it refused the write: this run cannot tell whether another run is writing, so it writes the comment and says that another run may write to the pull request as well. |
 
 ## The stale-PR watchdog
 
