@@ -355,7 +355,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: new Date(CREATED_AT),
-        detail: JSON.stringify({ issue: ISSUE_KEY, files: SCOPE.paths.length, source: 'model', priorBugs: null } }),
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: SCOPE.paths.length, source: 'model', priorBugs: null }),
       },
     ]);
     expect(writtenHistory()).toEqual([
@@ -528,7 +528,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: CREATED_AT,
-        detail: JSON.stringify({ issue: ISSUE_KEY, files: 1, source: 'model', priorBugs: 0 } }),
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: 1, source: 'model', priorBugs: 0 }),
       },
     ];
 
@@ -547,7 +547,7 @@ describe('the handler of the bug report', () => {
         eventType: 'BUG_ATTRIBUTED',
         actorId: '',
         occurredAt: CREATED_AT,
-        detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model', priorBugs: 0 } }),
+        detail: JSON.stringify({ issue: 'PROJ-7', files: 1, source: 'model', priorBugs: 0 }),
       },
     ];
 
