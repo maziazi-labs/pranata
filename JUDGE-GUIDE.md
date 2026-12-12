@@ -132,7 +132,87 @@ that open and close it:
 A pull request whose description carries no criteria holds no contract, and
 the app says so instead of pretending.
 
-## 6. The five-minute walkthrough
+## 6. The MCP tools — how a client connects
+
+The product ships **four read-only MCP tools**. They are served by the
+**app's own endpoint**, and the product is two apps, so there are two
+endpoints:
+
+```
+https://mcp.atlassian.com/forge/<app id>
+```
+
+`<app id>` is the `app.id` of the installed app — read it from the manifest
+(`app.id` in `apps/bitbucket/manifest.yml`, `apps/site/manifest.yml`) or copy
+it from the developer console. There is **no shared address**: a client
+pointed at another app's id gets that app's tools, and only those.
+
+**Step 1 — an administrator opens the tools for the installation.** They are
+off by default. In the Atlassian admin console: *Apps → Sites → Connected
+apps → the app → Tools*, and switch the tools of the app on. Until that
+happens the endpoint answers `401` with a `WWW-Authenticate` header that
+names the resource metadata — that is the platform's answer, not the app's.
+
+**Step 2 — the client connects, and the person signs in.** The endpoint
+speaks OAuth 2.1 with PKCE; the client runs the flow against Atlassian and
+the person signs in as a user of the site. The discovery document of the
+endpoint is
+
+```
+https://mcp.atlassian.com/.well-known/oauth-protected-resource/forge/<app id>
+```
+
+and the scopes the tools need are `read:me`, `read:account`, `offline_access`,
+plus `read:bitbucket` for the pull request tools and `read:jira-work` /
+`read:confluence` for the brief — the app asks for what it uses and no more.
+
+```jsonc
+// Cursor — MCP settings panel
+{ "mcpServers": { "pranata": { "url": "https://mcp.atlassian.com/forge/<app id>" } } }
+
+// VS Code — mcp.json
+{ "servers": { "pranata": { "url": "https://mcp.atlassian.com/forge/<app id>", "type": "http" } } }
+```
+
+```bash
+# Claude Code
+claude mcp add --transport http pranata https://mcp.atlassian.com/forge/<app id>
+# any other client
+npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
+```
+
+**Step 3 — call a tool.** The four are `get-pr-clearance`, `get-reading-guide`,
+`find-probable-cause` and `compile-pr-brief`; the first three live in the
+pull request app and the last in the site app. The one to call first is
+`get-pr-clearance`, with the repository UUID and the pull request id:
+
+```
+get-pr-clearance({ repositoryUuid: "<uuid>", pullRequestId: "<id>" })
+```
+
+It answers with the compact payload the panel shows — the outcome, the badge,
+the reason, the things to fix, the gaps and what it could not tell:
+
+```json
+{
+  "outcome": "held",
+  "badge": "Held",
+  "reason": "One acceptance criterion is not addressed by the diff.",
+  "findings": ["…"],
+  "findingCount": 1,
+  "gaps": [{ "message": "…", "files": ["src/check/pipeline.ts"] }],
+  "gapCount": 1,
+  "artifact": { "ref": "audit:…", "commitSha": "…", "decidedAt": "…" },
+  "degraded": []
+}
+```
+
+The lists are capped at five in the compact answer and every list carries its
+total beside it, so a caller can tell that a list was cut. A caller who may
+not read the pull request gets one sentence — never the data, and never a hint
+whether the pull request exists.
+
+## 7. The five-minute walkthrough
 
 Open these, in this order. No number is claimed anywhere in it — what the app
 says on the screen is the evidence.
@@ -146,7 +226,7 @@ says on the screen is the evidence.
 | 5 | a pull request that touches the files the merged one changed | the overlap radar comments on it **which files the two share**, and moves it to "behind `main`" |
 | 6 | the pull request panel again | what the app **cannot** see, said out loud, with the reason, while the deterministic part still runs |
 
-## 7. The four degradations, one at a time
+## 8. The four degradations, one at a time
 
 Turn each dependency off deliberately, open a pull request, and read the
 state of the check from the panel. A check that cannot read a dependency must
@@ -164,7 +244,7 @@ than a review can hold. The check must still finish, and the text it sent to
 the model must say **what it left out** — a compacted diff is never presented
 as the whole change.
 
-## 8. What you will *not* find, and why
+## 9. What you will *not* find, and why
 
 | It is not there | Why |
 |---|---|
@@ -172,7 +252,7 @@ as the whole change.
 | A delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read it — so there is none rather than an empty chart. |
 | A number about latency or time saved | none has been measured. The procedure is in `README.md` § "Measuring Credits and Handler Timings"; the log it fills in is `MEASUREMENT-LOG.md`. |
 
-## 9. Where to read more
+## 10. Where to read more
 
 | Document | What it holds |
 |---|---|

@@ -217,6 +217,40 @@ read it** — an unauthorised caller gets a controlled failure, never data.
 *Where:* `apps/bitbucket/src/rovo/mcpTools.ts`, `apps/site/src/rovo/mcpTools.ts`,
 the `rovo:mcp` modules of both manifests.
 
+**How a client connects — the three steps, in order.**
+
+1. **The endpoint is the app's own:** `https://mcp.atlassian.com/forge/<app id>`,
+   where `<app id>` is the `app.id` of the installed app. There is no shared
+   address; the two apps are two endpoints.
+2. **An administrator opens the tools for the installation** — *Apps → Sites →
+   Connected apps → the app → Tools*. They are off by default, and until they
+   are on the endpoint answers `401` with the platform's own metadata header.
+3. **The client connects, and the person signs in.** The endpoint speaks
+   OAuth 2.1 with PKCE; the client runs the flow against Atlassian and the
+   person signs in as a user of the site.
+
+```jsonc
+// Cursor — MCP settings panel
+{ "mcpServers": { "pranata": { "url": "https://mcp.atlassian.com/forge/<app id>" } } }
+
+// VS Code — mcp.json
+{ "servers": { "pranata": { "url": "https://mcp.atlassian.com/forge/<app id>", "type": "http" } } }
+```
+
+```bash
+# Claude Code
+claude mcp add --transport http pranata https://mcp.atlassian.com/forge/<app id>
+# any other client
+npx -y mcp-remote https://mcp.atlassian.com/forge/<app id>
+```
+
+**The tool to call** is `get-pr-clearance`, with the repository UUID and the
+pull request id. It answers with the compact payload the panel shows — the
+outcome, the badge, the reason, the findings, the gaps and what it could not
+tell — and the lists are capped at five, each with its total beside it. The
+full steps, the discovery address and the shape of the answer are in
+`JUDGE-GUIDE.md` § 6.
+
 ### Bonus 3 — Best apps with Teamwork Graph integration
 
 The bug panel reads the **workload of the likely owner from the Teamwork
