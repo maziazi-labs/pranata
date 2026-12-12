@@ -157,10 +157,10 @@ and where a piece of it is not in production, this write-up says so.**
   read as a design constraint rather than a limitation: the app that reads
   pull requests holds no site scope at all, and the app that reads the site
   holds no pull request scope.
-- **A judge can check the claim of honesty itself:** the panel of a Jira
-  issue **names no pull request**, and says nothing about one — the
-  site app may not read Bitbucket at all. It answers the question it *can*
-  answer: who likely owns this bug.
+- **A judge can check the claim of honesty itself:** the **Pranata Trace**
+  panel of a Jira issue **names no pull request**, and says nothing about
+  one — the site app may not read Bitbucket at all. It answers the question
+  it *can* answer: who likely owns this bug.
 
 ## 6. Presentation (20%)
 
