@@ -666,8 +666,10 @@ listings as *submitted* — the site app on `ECOHELP-196000`, the pull request
 app on `ECOHELP-195876`, both *Waiting for Atlassian* — and the earlier
 submission as *rejected on 2026-12-11*. The section *"The six steps, in the
 order that leaves the submission consistent"* is the work that rejection
-asks for. The decision to deploy, or to wait, belongs to the owner; the
-rule is written down here so that nobody deploys the site app by accident.
+asked for — the AMS answers, the Forge security questionnaire, the Privacy &
+Security tab and partner verification — and the resubmission that followed
+it. The decision to deploy, or to wait, belongs to the owner; the rule is
+written down here so that nobody deploys the site app by accident.
 
 ### The order to follow if the site app must be deployed before 22 December 2026
 
@@ -699,8 +701,8 @@ console are not the worker's.
    breath — one change per review, so a reset is traceable to one cause.
 
 If the site app does **not** have to be deployed before the deadline, the
-safer order is the opposite one: leave it alone until the resubmission is
-done, because the resubmission is worth more than the deploy.
+safer order is the opposite one: leave it alone until Atlassian has answered
+the resubmission, because that answer is worth more than the deploy.
 
 ---
 
