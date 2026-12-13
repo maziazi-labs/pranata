@@ -120,9 +120,9 @@ the thing we asked for?**
   **The copy that carries the history is in production now:** the pull request
   app leaves the trail of a merged pull request in one comment on the pull
   request, a person carries it into the description of the ticket, and the
-  site app writes its own copy of the ownership, names the pull request that
-  probably caused the bug and writes the history of the files — in the site
-  app's own database (`apps/site/src/modules/trace/onBugCreated.ts`). **The
+  site app writes its own copy of the ownership, records the attribution of
+  the bug to the pull request that probably caused it and writes the history
+  of the files — in the site app's own database (`apps/site/src/modules/trace/onBugCreated.ts`). **The
   last step is still open:** the ranking lives in the pull request app, which
   reads the history out of *its own* database, where the site app's blame
   does not reach it, so it reads an empty table. The two apps have two
@@ -154,8 +154,9 @@ and where a piece of it is not in production, this write-up says so.**
   shape of the brief): the pull request app leaves the trail of a merged pull
   request in one comment on the pull request, and the person who reports the
   bug carries it into the description of the ticket. The site app then writes
-  its own copy of the ownership and names the pull request that probably
-  caused the bug. That half of the loop is in production; the half that
+  its own copy of the ownership and records the attribution of the bug to the
+  pull request that probably caused it, in its own delivery log. That half of
+  the loop is in production; the half that
   weighs the history is not, and this write-up claims it only once it has
   been observed.
 - **Zero external egress.** Neither manifest declares an
@@ -305,7 +306,7 @@ of the repository; a path that names another document is relative to this one.
 | a delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read that database — an empty chart dressed as a result is worse than no chart | `../CLEARED.md` § 7 |
 | a pull request named on the Jira issue panel | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment | `apps/site/src/modules/trace/README.md` |
 | any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
-| the arrow from a filed bug to the next pull request | **half of it closes**: the pull request app leaves the trail of a merged pull request in one comment on the pull request, a person carries it into the description of the ticket, and the site app writes its own copy of the ownership, names the pull request that probably caused the bug and writes the history of the files — in the site app's own database. The ranking that weighs that history is in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it: the platform gives the two apps two databases, so the ranking weighs the history of no file today | `../CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
+| the arrow from a filed bug to the next pull request | **half of it closes**: the pull request app leaves the trail of a merged pull request in one comment on the pull request, a person carries it into the description of the ticket, and the site app writes its own copy of the ownership, records the attribution of the bug to the pull request that probably caused it and writes the history of the files — in the site app's own database. The ranking that weighs that history is in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it: the platform gives the two apps two databases, so the ranking weighs the history of no file today | `../CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
 | the drift of a requirement in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the modal says *"Couldn't tell the drift — the ticket could not be read."* The criteria reach that app as the brief, carried by a person into the description of the pull request; the split is what the modal offers when the drift is known | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 
 ## 9. The form, field by field

@@ -43,8 +43,9 @@ One pull request, four surfaces, one loop that is meant to close on itself.
                             ┌───────────────────────────────────────────┘
                             ▼
                      the bug, the owner, the trail
-                  (the trail names the pull request that caused it;
-                   bug history → the risk of a file → the next pull request)
+                  (the trail attributes the bug to the pull request that
+                   probably caused it; bug history → the risk of a file →
+                   the next pull request)
                      ↑ the last arrow is not in production today — see below
 ```
 
