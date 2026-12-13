@@ -171,7 +171,7 @@ The Pranata Brief panel compiles a Jira ticket into the acceptance-criteria enve
 
 The Pranata Trace panel answers a different question: when a bug arrives, who should look at it? It reads the module the report names, finds the people who carry the Jira issues about that module, shows their workload, and offers one click that assigns the bug to them. The assignment is made as the person who pressed it. The panel names no pull request — this app may not read one.
 
-Behind the panel, the app attributes a bug to the pull request that probably caused it. The pull request app leaves the trail of a merged pull request in one comment on the pull request; copy that trail into the description of the ticket and this app writes its own copy of the ownership, ranks the candidates and records the pull request that probably caused the bug. The copy lives only where you put it: a bug whose trail nobody carried is not attributed to a guess, and the answer is ‘unknown’.
+Behind the panel, the app attributes a bug to the pull request that probably caused it. The pull request app leaves the trail of a merged pull request in one comment on the pull request; copy that trail into the description of the ticket and this app writes its own copy of the ownership, ranks the candidates and records the pull request that probably caused the bug. The copy lives only where you put it: a bug whose lookup finds no candidate is not attributed to a guess, and the answer is ‘unknown’.
 
 Where the context comes from
 
