@@ -36,7 +36,7 @@ Context for a pull request lives in **Jira** (tickets and acceptance criteria) a
                                            at a module
 ```
 
-Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **That loop does not close today** — the history of a bug is empty in *both* databases: the site app's attribution finds no candidates, because the candidates live in the other app's database, so it never writes the history, and the pull request app reads an empty table. The bridge that carries the copy is issue `#204`. It is written down rather than hidden.
+Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **Half of that loop closes today, and the half that does not is written down rather than hidden.** The pull request app leaves the trail of a merged pull request in one comment on the pull request; a person carries that trail into the description of the ticket, and the site app writes its own copy of the ownership, names the pull request that probably caused the bug and writes the history of the files — in the site app's own database. What does not close is the last step: the ranking that weighs that history lives in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it, so it reads an empty table. The two apps have two databases, because the platform does not let one app hold both a pull request scope and a site scope.
 
 ### Native Atlassian Forge Architecture
 
