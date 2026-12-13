@@ -117,12 +117,14 @@ the thing we asked for?**
   **next** pull request that touches it, so the history of what went wrong is
   an input to the next decision, not a report that is read once
   (`src/core/riskRank.ts`, `src/data/sqlSchema.ts` → `file_bug_history`).
-  **The copy that carries the history is in production now:** the pull request
+  **The copy that carries the ownership of the merged pull request is in
+  production now:** the pull request
   app leaves the trail of a merged pull request in one comment on the pull
   request, a person carries it into the description of the ticket, and the
   site app writes its own copy of the ownership, records the attribution of
   the bug to the pull request that probably caused it and writes the history
-  of the files — in the site app's own database (`apps/site/src/modules/trace/onBugCreated.ts`). **The
+  of the files — in the site app's own database
+  (`apps/site/src/modules/trace/onBugCreated.ts`). **The
   last step is still open:** the ranking lives in the pull request app, which
   reads the history out of *its own* database, where the site app's blame
   does not reach it, so it reads an empty table. The two apps have two
