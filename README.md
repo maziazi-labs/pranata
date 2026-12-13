@@ -36,7 +36,7 @@ Context for a pull request lives in **Jira** (tickets and acceptance criteria) a
                                            at a module
 ```
 
-Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **That loop does not close today** — the history of a bug is empty in *both* databases: the site app's attribution finds no candidates, because the candidates live in the other app's database, so it never writes the history, and the pull request app reads an empty table. The bridge that carries the copy is issue `#204`. It is written down rather than hidden.
+Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **Half of that loop closes today, and the half that does not is written down rather than hidden.** The pull request app leaves the trail of a merged pull request in one comment on the pull request; a person carries that trail into the description of the ticket, and the site app writes its own copy of the ownership, attributes the bug to the pull request that probably caused it — in its own delivery log — and writes the history of the files — in the site app's own database. What does not close is the last step: the ranking that weighs that history lives in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it, so it reads an empty table. The two apps have two databases, because the platform does not let one app hold both a pull request scope and a site scope.
 
 ### Native Atlassian Forge Architecture
 
@@ -108,7 +108,7 @@ flowchart LR
   WT --> PR
   TRC --> SQLP
   SQLS -. "written by the site app,<br/>and the boundary stops Check" .-> CHK
-  SQLP -. "written by the pull request app,<br/>and the boundary stops attribution" .-> TR
+  SQLP -. "the pull request app's copy stays there;<br/>the site app reads its own, from the trail" .-> TR
   TI --> TR
   IP2 --> TR
   TR --> TWG
@@ -122,7 +122,7 @@ flowchart LR
   classDef fb fill:#57606a,stroke:#30363d,color:#fff
 ```
 
-**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; `pr_ownership` is written by the pull request app and read by the site's attribution, which is in the other app, so the same holds there. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
+**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; the pull request app writes `pr_ownership` when it merges a pull request, and the site's attribution cannot read **that** table either — it reads its own copy, which it writes from the trail that a person carried into the ticket, so the attribution finds a candidate once the trail is carried, and the risk ranking of the pull request app reads `file_bug_history` out of *its* own database, so that table stays empty. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
 
 **The five surfaces read what already exists, and each from a different place.** One of them can go further, and the table says which:
 

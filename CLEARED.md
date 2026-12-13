@@ -43,7 +43,10 @@ One pull request, four surfaces, one loop that is meant to close on itself.
                             ┌───────────────────────────────────────────┘
                             ▼
                      the bug, the owner, the trail
-                  (bug history → the risk of a file → the next pull request)
+                  (the trail gives the app a candidate; the app attributes
+                   the bug to a pull request that probably caused it, in its
+                   own delivery log; bug history → the risk of a file → the
+                   next pull request)
                      ↑ the last arrow is not in production today — see below
 ```
 
@@ -57,20 +60,31 @@ reported against a file raises the weight of that file in the **next** pull
 request that touches it, so the history of what went wrong is an input to
 the next decision rather than a report that is read once.
 
-**That arrow is not in production today, and this specification says so
-rather than drawing it as if it were.** The history of a bug is empty in
-**both** databases. The site app's attribution reads its candidates from
-`pr_ownership`, and that table is written only by the pull request app
-(`apps/bitbucket/src/modules/trace/onMergedFanout.ts`), so the read finds
-nothing; an attribution with no candidates names no cause, and the handler
-returns before it writes any history (`apps/site/src/modules/trace/`). The
-pull request app then reads a `file_bug_history` table that **nothing in that
-app ever writes** (`apps/bitbucket/src/modules/check/pipeline.ts` →
-`rankByRisk`). The two apps have two databases, because the platform does not
-let one app hold a pull request scope and a site scope at the same time (§ 2).
-The bridge that carries the copy from one to the other — by a person, exactly
-like the brief — is tracked as issue `#204`, and the arrow is drawn as closed
-only once it has been observed.
+**One of the two arrows of the trail now closes, and this specification says
+which one.** The pull request app leaves the trail of a merged pull request in
+**one comment on the pull request** (`apps/bitbucket/src/modules/trace/
+onMergedFanout.ts` → `writeTrailComment()`), and a person carries that trail
+into the description of the ticket, exactly as with the brief. The site app
+then writes **its own copy** of the ownership — `pr_ownership` and
+`pr_ownership_file` — ranks the candidates, records the attribution and writes
+the history of the files (`file_bug_history`), all of it in the site app's own
+database (`apps/site/src/modules/trace/onBugCreated.ts`). A bug is not
+attributed to a guess: when the app has **no candidate at all** — no trail was
+ever carried into this installation, or the model could not be reached — the
+answer is `unknown`, and no history is written for it. The candidates of an
+earlier trail stay in this app's own database, so a bug whose own report
+carries no trail may still be attributed to the pull request of that earlier
+trail, among the ten newest that touched the files the report names.
+
+**The other arrow is still open.** The ranking that weighs the history lives
+in the pull request app, which reads `file_bug_history` out of **its own**
+database (`apps/bitbucket/src/modules/check/pipeline.ts` → `readHistoryOf()`),
+where the site app's blame does not reach it, and nothing in that app ever
+writes the table. The two apps have two databases, because the platform does
+not let one app hold a pull request scope and a site scope at the same time
+(§ 2). The handler of the site app says it in one sentence: "**No ranking
+consumes it yet**." That arrow is drawn as closed only once it has been
+observed.
 
 | The names the review vocabulary uses | The names this product uses | Where it lives |
 |---|---|---|
