@@ -17,12 +17,12 @@ clock on every one.
 | # | Do this | Why |
 |---|---|---|
 | 1 | install both apps, enable the merge check (workspace level → **Enable**, then **repository level**, target branch `main`) | without it the gate never fires, and the first beat dies |
-| 2 | seed: a Jira ticket with explicit acceptance criteria, a Jira **Bug** naming a module of the change, a Confluence page whose headings carry the words of the ticket, a Bitbucket repository with source files and a `tests/` directory | every beat reads one of these |
+| 2 | seed: a Jira ticket with explicit acceptance criteria, a Confluence page whose headings carry the words of the ticket, a Bitbucket repository with source files and a `tests/` directory | every beat reads one of these |
 | 3 | **stage the brief** in the pull request description — the *Pranata Brief* panel → **Copy PR Criteria Brief** → paste the whole envelope, markers included | without it the check holds no contract |
 | 4 | open one pull request and let it be answered once | the first frame is an answer, not a spinner |
 | 5 | open the pull request panel, the card, the Lead modal and the Pranata Trace panel **once each** before you press record | so nothing in the recording is a cold render |
 | 6 | record in a browser window that is not zoomed out, with the cursor visible | legible at the size a judge watches it |
-| 7 | merge the pull request, let the trail comment appear on it, and copy that trail into the **description** of the Jira **Bug** | the trail of a merged pull request is text that a person carries; the app reads it there, and the beat cannot be recorded without it |
+| 7 | merge the pull request, let the trail comment appear on it, and **file** the Jira **Bug** with a module of the change named in it and that trail pasted into its description | the trail of a merged pull request is text that a person carries; the app reads the description of a ticket **when the ticket is created**, so the trail has to be in it from the start, and the beat cannot be recorded without it |
 
 ---
 
