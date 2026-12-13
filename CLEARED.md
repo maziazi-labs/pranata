@@ -67,8 +67,13 @@ into the description of the ticket, exactly as with the brief. The site app
 then writes **its own copy** of the ownership — `pr_ownership` and
 `pr_ownership_file` — ranks the candidates, records the attribution and writes
 the history of the files (`file_bug_history`), all of it in the site app's own
-database (`apps/site/src/modules/trace/onBugCreated.ts`). A bug whose trail
-nobody carried is not attributed to a guess: the answer is `unknown`.
+database (`apps/site/src/modules/trace/onBugCreated.ts`). A bug is not
+attributed to a guess: when the app has **no candidate at all** — no trail was
+ever carried into this installation, or the model could not be reached — the
+answer is `unknown`, and no history is written for it. The candidates of an
+earlier trail stay in this app's own database, so a bug whose own report
+carries no trail may still be attributed to the pull request of that earlier
+trail, among the ten newest that touched the files the report names.
 
 **The other arrow is still open.** The ranking that weighs the history lives
 in the pull request app, which reads `file_bug_history` out of **its own**

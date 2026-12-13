@@ -149,7 +149,7 @@ and where a piece of it is not in production, this write-up says so.**
   history from the pull request app's own database, and **that table is still
   empty**: the site app writes the history of the files it attributes, but in
   **its own** database, where the ranking does not reach it. **What closes the
-  gap is the copy**, by a person, in the shape of the trail
+  first half is the copy**, by a person, in the shape of the trail
   (`src/core/traceEnvelope.ts`, `TRAIL_TAG = 'pranata:trail:v1'` — not the
   shape of the brief): the pull request app leaves the trail of a merged pull
   request in one comment on the pull request, and the person who reports the
