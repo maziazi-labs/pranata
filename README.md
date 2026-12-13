@@ -180,18 +180,18 @@ src/                       # The code both apps share
 
 ## What is proven, and what is not
 
-[`RUBRIC-EVIDENCE.md`](RUBRIC-EVIDENCE.md) lists every scenario a reviewer can run, states what each one proves, and marks with a date only the rows someone actually observed. No scenario row fails today; the rows that are built but not yet seen say *not observed* until they are, and the ones that need a person say whose job they are.
+[`docs/RUBRIC-EVIDENCE.md`](docs/RUBRIC-EVIDENCE.md) lists every scenario a reviewer can run, states what each one proves, and marks with a date only the rows someone actually observed. No scenario row fails today; the rows that are built but not yet seen say *not observed* until they are, and the ones that need a person say whose job they are.
 
 ## The documents of this repository
 
 | Document | What it holds |
 |---|---|
 | [`CLEARED.md`](CLEARED.md) | the specification: the loop, the surfaces, the verdict and the gate, the degradation contract, the data model, and what the product deliberately does not do |
-| [`JUDGE-GUIDE.md`](JUDGE-GUIDE.md) | how to install both apps, seed the data, and walk the product in twenty minutes |
-| [`DEVBEST.md`](DEVBEST.md) | the write-up of the submission and the evidence behind every claim in it |
-| [`DEMO-BEATS.md`](DEMO-BEATS.md) | the beat sheet of the five-minute demo: a clock on every beat, the line of its narration, and the beats that must not be in the recording |
+| [`docs/JUDGE-GUIDE.md`](docs/JUDGE-GUIDE.md) | how to install both apps, seed the data, and walk the product in twenty minutes |
+| [`docs/DEVBEST.md`](docs/DEVBEST.md) | the write-up of the submission and the evidence behind every claim in it |
+| [`docs/DEMO-BEATS.md`](docs/DEMO-BEATS.md) | the beat sheet of the five-minute demo: a clock on every beat, the line of its narration, and the beats that must not be in the recording |
 | [`MARKETPLACE.md`](MARKETPLACE.md) | the listing copy, the answers of the Privacy & Security tab, and the console steps of a resubmission |
-| [`MEASUREMENT-LOG.md`](MEASUREMENT-LOG.md) | the log the credits and the handler timings are written into — empty until somebody measures them |
+| [`docs/MEASUREMENT-LOG.md`](docs/MEASUREMENT-LOG.md) | the log the credits and the handler timings are written into — empty until somebody measures them |
 | [`AGENTS.md`](AGENTS.md) | the rules an agent works under in this repository |
 
 ## Setup & Local Development (Judges & Contributors)

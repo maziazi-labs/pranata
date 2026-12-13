@@ -3,7 +3,7 @@
 One continuous run on real data, under five minutes, and every beat of it
 serves a line of the review. The rubric asks for one pull request that goes
 through **Preflight → fixed & cleared → Approve & split → bug attribution →
-drift & dashboard**; the runbook in `README.md` § "The Five-Minute Demo"
+drift & dashboard**; the runbook in `../README.md` § "The Five-Minute Demo"
 covers four of those five. This sheet adds the beats it misses, and puts a
 clock on every one.
 
@@ -18,7 +18,7 @@ clock on every one.
 |---|---|---|
 | 1 | install both apps, enable the merge check (workspace level → **Enable**, then **repository level**, target branch `main`) | without it the gate never fires, and the first beat dies |
 | 2 | seed: a Jira ticket with explicit acceptance criteria, a Jira **Bug** naming a module of the change, a Confluence page whose headings carry the words of the ticket, a Bitbucket repository with source files and a `tests/` directory | every beat reads one of these |
-| 3 | **stage the brief** in the pull request description — the *Pranata Brief* panel → **Copy** → paste the whole envelope, markers included | without it the check holds no contract |
+| 3 | **stage the brief** in the pull request description — the *Pranata Brief* panel → **Copy PR Criteria Brief** → paste the whole envelope, markers included | without it the check holds no contract |
 | 4 | open one pull request and let it be answered once | the first frame is an answer, not a spinner |
 | 5 | open the pull request panel, the card, the Lead modal and the Pranata Trace panel **once each** before you press record | so nothing in the recording is a cold render |
 | 6 | record in a browser window that is not zoomed out, with the cursor visible | legible at the size a judge watches it |
@@ -31,7 +31,7 @@ clock on every one.
 |---|---|---|---|---|
 | **0:00–0:25** | **Preflight — the check holds** | the pull request, the **Pranata Check** panel; the deterministic finding (a changed source file with no changed test beside it); the card in the sidebar; the merge check on the pull request reading *blocked* | "A pull request is held by a check that reads only the key-value store — no model, no API, no database." | Technology, Design |
 | **0:25–0:50** | **Fixed — the hold lifts** | the fixing commit; the panel again; the merge check now *success* | "The hold is lifted. And notice what it says instead of 'passed': it says what it could not tell — this app may not read the ticket." | Technology, Design |
-| **0:50–1:25** | **Tower — the Lead decides** | the **Decide modal**: the status, the findings of the check, the reading guide (the order to read), and the drift **marked unreadable** — *"Couldn't tell the drift — the ticket could not be read."*; **Approve & split the rest** — the draft appears; you change one word; the **second** click posts the follow-up as a comment on the pull request | "The first click proposes, the second click decides. One click never acts. And the drift is marked unreadable rather than guessed — this app may not read the ticket." | Design, Potential Impact |
+| **0:50–1:25** | **Tower — the Lead decides** | the **Decide modal**: the headline, the findings of the check, the reading guide (the order to read), and the drift **marked unreadable** — *"Couldn't tell the drift — the ticket could not be read."*; **Approve & split the rest** — the draft appears with no acceptance criterion of its own, because the drift is unreadable, so you write the line yourself; the **second** click posts the follow-up as a comment on the pull request | "The first click proposes, the second click decides. One click never acts. And the drift is marked unreadable rather than guessed — this app may not read the ticket." | Design, Potential Impact |
 | **1:25–1:55** | **Blackbox — the bug finds its owner** | the Jira **Bug** issue; the **Pranata Trace** panel: the likely owner, their workload, and **Assign to the owner** — pressed once | "The owner is measured, not guessed: the issues that mention the module the bug names. The workload comes from the Teamwork Graph, and the panel says where it came from." | Bonus 3, Potential Impact |
 | **1:55–2:25** | **The trail, and the part that is not there** | the Jira **Bug** again: the module it names, the owner, the assignment; then the **next** pull request's reading guide | "The owner is measured and the assignment is one click. What this app cannot do is carry the history of that file into the next pull request — the history of a bug is empty in both databases, because the two apps have two — so the recording says so instead of pretending." | **Innovation** |
 | **2:25–2:55** | **Drift — `main` moves** | a merged pull request, and an open pull request that touches the same files; the overlap comment naming **which files the two share**; the state *behind `main`*; a pull request that has been quiet, and its one reminder | "`main` moved under it. The app names the files, not the author." | Design, Potential Impact |

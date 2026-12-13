@@ -1,7 +1,7 @@
 # The measurement log
 
 Every figure this repository may publish is written here first, and only
-copied into `README.md`, `MARKETPLACE.md` or the submission once it has been
+copied into `../README.md`, `../MARKETPLACE.md` or the submission once it has been
 measured. **A blank cell is not a zero.** An empty table is the honest state
 of a measurement that has not been made, and it is the reason no latency or
 time-saved figure appears anywhere in this repository yet.
@@ -25,11 +25,14 @@ the idle wait of the function, so both are inside the difference.
 | 1 | one check run on a pull request that names a ticket | — | — | — | |
 | 2 | a second commit that changes only formatting — **the same filtered diff** | — | — | — | the counter must **not** move: the cache is keyed by the hash of the filtered diff |
 | 3 | the same run with **Rovo disabled** | — | — | — | the counter must not move at all, and the check must say it could not tell |
-| 4 | the **overlap radar** of the Watch module, on a merge | — | — | — | this is the one call of the pull request app that reaches the model |
+| 4 | the **overlap radar** of the Watch module, on a merge | — | — | — | this is a call of the pull request app that reaches the model — the reading guide reaches it too, and the check reaches it when a brief is staged |
 
-**The check of the pull request app is expected to cost nothing**: the ticket
-it would have to read is unreadable in that app, so the model is never asked.
-A counter that moves there is a finding to explain, not a number to publish.
+**The check of the pull request app is expected to cost nothing when no brief
+is staged**: the ticket it would have to read is unreadable in that app, so
+the check asks the model only when the description of the pull request carries
+a staged brief. The reading guide and the overlap radar ask the model on their
+own. A counter that moves on a check without a brief is a finding to explain,
+not a number to publish.
 
 | Reading | Value |
 |---|---|
@@ -89,7 +92,7 @@ A row is filled in only when somebody ran it and recorded what happened.
 
 A site that has never run this app before, administered by a **different**
 Atlassian account than the one that built it. The runbook is
-`README.md` § "Verifying a Clean, Cross-Account Install (Checklist)".
+`../README.md` § "Verifying a Clean, Cross-Account Install (Checklist)".
 
 | Step | Done | What happened | Note |
 |---|---|---|---|
@@ -114,5 +117,5 @@ Atlassian account than the one that built it. The runbook is
 > produces the number; this log holds it; only then does it reach the
 > README, the listing and the submission.
 
-If a figure is still `—` here, it does not appear in `README.md`,
-`MARKETPLACE.md` or `DEVBEST.md` either.
+If a figure is still `—` here, it does not appear in `../README.md`,
+`../MARKETPLACE.md` or `DEVBEST.md` either.

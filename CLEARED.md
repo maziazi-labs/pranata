@@ -236,7 +236,7 @@ the reason, not the absence.
 |---|---|
 | **A delivery dashboard** | The counts live in the database of the pull request app, and a Jira page would have to live in the site app, which may not read that database. A dashboard there would be a chart of one number and four empty ones — so there is none. The aggregates and the pagination are in the data layer, and the demo says this out loud. |
 | **A card on a Jira issue that names a pull request** | The site app may not read Bitbucket at all — the platform forbids a site scope and a pull request scope in one app. A panel that named a pull request it cannot see would claim something it does not know. So the panel answers the question it *can* answer: **who likely owns this bug**, measured from the Jira issues that mention the module the report names, with their workload read from the Teamwork Graph, and one click that assigns the bug to that owner. |
-| **A number that was not measured** | No latency figure and no time-saved figure appears in this repository, because none has been measured. The procedure that produces them is in `README.md` § "Measuring Credits and Handler Timings", and the log it fills in is `MEASUREMENT-LOG.md`. |
+| **A number that was not measured** | No latency figure and no time-saved figure appears in this repository, because none has been measured. The procedure that produces them is in `README.md` § "Measuring Credits and Handler Timings", and the log it fills in is `docs/MEASUREMENT-LOG.md`. |
 
 ## 8. The rules of the code
 
@@ -262,9 +262,9 @@ the reason, not the absence.
 | The Rovo agent and the MCP tools | `apps/bitbucket/src/rovo/README.md`, `apps/site/src/rovo/README.md` |
 | The reasoning layer and every sentence | `src/llm/README.md` |
 | The keys, the scopes, the SQL | `src/data/README.md`, `src/api/README.md` |
-| What has been *observed*, and what has not | `RUBRIC-EVIDENCE.md` |
-| The listing copy, the Devpost copy, the resubmission steps | `MARKETPLACE.md`, `DEVBEST.md` |
-| How a judge installs and runs it | `JUDGE-GUIDE.md` |
+| What has been *observed*, and what has not | `docs/RUBRIC-EVIDENCE.md` |
+| The listing copy, the Devpost copy, the resubmission steps | `MARKETPLACE.md`, `docs/DEVBEST.md` |
+| How a judge installs and runs it | `docs/JUDGE-GUIDE.md` |
 
 ## 10. The documents this repository keeps
 
@@ -272,11 +272,12 @@ the reason, not the absence.
 |---|---|---|
 | `README.md` | the product, the setup, the runbooks | yes |
 | `CLEARED.md` | this document — the specification | yes |
-| `JUDGE-GUIDE.md` | how a judge installs, seeds and reads the app | yes |
-| `DEVBEST.md` | the write-up of the submission, and the evidence of each prize | yes |
+| `docs/JUDGE-GUIDE.md` | how a judge installs, seeds and reads the app | yes |
+| `docs/DEVBEST.md` | the write-up of the submission, and the evidence of each prize | yes |
 | `MARKETPLACE.md` | the listing copy and the console steps | yes |
-| `RUBRIC-EVIDENCE.md` | what has been observed, and what has not | yes |
-| `MEASUREMENT-LOG.md` | the log the credits and the timings are written into | yes |
+| `docs/RUBRIC-EVIDENCE.md` | what has been observed, and what has not | yes |
+| `docs/MEASUREMENT-LOG.md` | the log the credits and the timings are written into | yes |
+| `docs/DEMO-BEATS.md` | the beat sheet of the five-minute demo | yes |
 | `AGENTS.md` | the rules for an agent that works in this repository | yes |
 | `docs/00-PLATFORM-CONSTRAINTS.md`, `docs/02-SPEC.md`, `docs/03-USE-CASES.md`, `docs/04-EXECUTION-RULES.md`, `docs/05-PLAN.md`, `docs/08-NAMING.md` | the working notes of the maintainer | **no — local only, by `.gitignore`** |
 
