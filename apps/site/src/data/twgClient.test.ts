@@ -138,6 +138,15 @@ vi.mock('@forge/api', () => {
 /** The account id of a person, in the shape the platform gives it. */
 const ACCOUNT_ID = '602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8';
 
+/**
+ * The account id of a person, in the older shape of Atlassian Cloud.
+ *
+ * The older accounts carry a 24-character hexadecimal id, and the client
+ * used to refuse every one of them: the graph and the Jira REST fallback
+ * both answered `refused` for such an account.
+ */
+const LEGACY_ACCOUNT_ID = '5b10ac8d82e05b22cc7d4ef5';
+
 /** A body the graph answers with. */
 function graphBody(value: unknown): { status: number; body: string } {
   return { status: 200, body: JSON.stringify(value) };
@@ -366,7 +375,7 @@ describe('the work items of a person', () => {
 
   it('refuses an account id that does not fit, without asking anything', async () => {
     const outcome = await readAssignedWorkItems({
-      accountId: 'not-an-account-id',
+      accountId: 'an account id with spaces',
     });
 
     expect(outcome.ok).toBe(false);
@@ -374,6 +383,60 @@ describe('the work items of a person', () => {
     expect(outcome.source).toBeNull();
     expect(outcome.failure?.code).toBe('refused');
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it('refuses an empty account id, without asking anything', async () => {
+    const outcome = await readAssignedWorkItems({ accountId: '' });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.failure?.code).toBe('refused');
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('asks the graph about an account of the older Atlassian shape', async () => {
+    fake.graph.push(
+      graphBody({
+        data: {
+          atlassianUserAssignedJiraWorkItems: connection([
+            { id: '1', key: 'PROJ-1', summary: 'First', webUrl: null },
+          ]),
+        },
+      }),
+    );
+
+    const outcome = await readAssignedWorkItems({ accountId: LEGACY_ACCOUNT_ID });
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.source).toBe('teamwork-graph');
+    expect(outcome.value?.map((item) => item.key)).toEqual(['PROJ-1']);
+    expect(fake.calls[0]?.variables).toEqual({
+      userId: `ari:cloud:identity::user/${LEGACY_ACCOUNT_ID}`,
+    });
+  });
+
+  it('falls back to Jira REST for an account of the older Atlassian shape', async () => {
+    fake.graph.push({ status: 403, body: JSON.stringify({ errors: ['refused'] }) });
+    fake.jira.push(
+      jiraBody({
+        issues: [{ key: 'PROJ-2', fields: { summary: 'Second' } }],
+      }),
+    );
+
+    const outcome = await readAssignedWorkItems({ accountId: LEGACY_ACCOUNT_ID });
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.source).toBe('jira-rest');
+    expect(outcome.value?.map((item) => item.key)).toEqual(['PROJ-2']);
+    expect(fake.calls[1]?.url).toContain(`assignee%3D%22${LEGACY_ACCOUNT_ID}%22`);
+  });
+
+  it('escapes the account id that goes into the query of the fallback', async () => {
+    fake.graph.push({ status: 403, body: JSON.stringify({ errors: ['refused'] }) });
+    fake.jira.push(jiraBody({ issues: [] }));
+
+    await readAssignedWorkItems({ accountId: 'a"b' });
+
+    expect(fake.calls[1]?.url).toContain('assignee%3D%22a%5C%22b%22');
   });
 
   it('asks for no more than the bound of a curated field', async () => {

@@ -6,14 +6,16 @@
  * what the check wrote, in the words the naming document fixes.
  *
  * The page holds the actions a person can take here, and nothing else: run
- * the check, copy the things to fix, propose a forgetting, and confirm it.
+ * the check, propose a forgetting, and confirm it.
  *
  * - **Run check** asks the server to run the check again. It is the only
  *   press here that writes a check result, and it is a different definition
  *   on the server — a page that renders asks for nothing.
- * - **Copy fix instructions** takes the things to fix to the clipboard, so
- *   that they can be pasted into the work. The text is on the screen either
- *   way, so a clipboard that is out of reach costs the person nothing.
+ *
+ * The things to fix are shown in a code block: a page that renders natively
+ * has no clipboard of the browser to reach for, so a button that copies by
+ * itself would fail on every press. The text is on the screen, and a person
+ * takes it by selecting it and copying it.
  *
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
@@ -28,6 +30,7 @@
 import React from 'react';
 import ForgeReconciler, {
   Button,
+  CodeBlock,
   Inline,
   Lozenge,
   SectionMessage,
@@ -36,7 +39,6 @@ import ForgeReconciler, {
   Text,
 } from '@forge/react';
 
-import type { PanelView } from '../../../../src/core/checkPanel';
 import type { PanelPayload } from '../../../../src/core/panelContext';
 import {
   FORGET_BUTTON_CONFIRM,
@@ -48,13 +50,12 @@ import {
 } from '../../../../src/core/forgetSurface';
 import type { ForgetScopeKind, ForgetSurfaceView } from '../../../../src/core/forgetSurface';
 import {
-  PANEL_BUTTON_COPY_FIX,
   PANEL_BUTTON_RUN_CHECK,
   REASON_PANEL_RUN_FAILED,
   REASON_PANEL_RUNNING,
 } from '../modules/check/reasons';
 import { askConfirmForget, askForgetSurface, askProposeForget, askRun, askStatus } from './ask';
-import { clipboardOf, copyText, instructionsText } from './clipboard';
+import { instructionsText } from './clipboard';
 import {
   answerToShow,
   appearanceOf,
@@ -80,7 +81,6 @@ const App = () => {
   const [payload, setPayload] = React.useState<PanelPayload | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
-  const [notice, setNotice] = React.useState<string | null>(null);
   // The forget surface is its own flow: the view the server answered with,
   // the sentence of a press that could not be answered, and whether a press
   // is in flight. A proposal is only a proposal until the second click, and
@@ -88,16 +88,14 @@ const App = () => {
   const [forget, setForget] = React.useState<ForgetSurfaceView | null>(null);
   const [forgetFailure, setForgetFailure] = React.useState<string | null>(null);
   const [forgetting, setForgetting] = React.useState(false);
-  // The two sentences the page has are kept apart: the sentence that says
-  // the run could not be answered and the sentence that says the clipboard
-  // took the instructions. One slot for both would let a copy erase the
-  // failure of a press — and the failure is the one a person has to know.
+  // The sentence the page has is the one that says the run could not be
+  // answered. It has a slot of its own, so that a read that arrives later
+  // cannot erase it.
   const [failure, setFailure] = React.useState<string | null>(null);
-  // The panel may be taken off the screen while it is asking, while a press
-  // is in flight, and while a copy is in flight: an answer that comes back
-  // then has nobody to show it to, and the state it would write is nobody's.
-  // The flag is the same for the load, for the press and for the copy, so
-  // the three cannot drift apart.
+  // The panel may be taken off the screen while it is asking and while a
+  // press is in flight: an answer that comes back then has nobody to show
+  // it to, and the state it would write is nobody's. The flag is the same
+  // for the load and for the press, so the two cannot drift apart.
   const alive = React.useRef(true);
 
   React.useEffect(() => {
@@ -156,18 +154,6 @@ const App = () => {
       setSlots((current) => slotsAfter(current, { kind: 'press', answer: loaded.answer }));
     }
     setRunning(false);
-  };
-
-  /** Takes the things to fix to the clipboard. */
-  const copyInstructions = async (view: PanelView): Promise<void> => {
-    // The sentence the clipboard answered with is a **sentence**, not the
-    // notice of the page: the state that holds it is named `notice`, and a
-    // local of the same name would hide it.
-    const sentence = await copyText(instructionsText(view), clipboardOf());
-    // The panel may have been taken off the screen while the copy was in
-    // flight: the sentence of the clipboard has nobody to show it to.
-    if (!alive.current) return;
-    setNotice(sentence);
   };
 
   /**
@@ -240,11 +226,10 @@ const App = () => {
           )}
 
           {view.failures.length > 0 && (
-            <Stack space="space.100">
-              {view.failures.map((finding, index) => (
-                <Text key={`${index}-${finding}`}>{finding}</Text>
-              ))}
-            </Stack>
+            // The things to fix are shown in a code block: the text a person
+            // pastes into the work is the text the page showed, and it is
+            // taken by selecting it.
+            <CodeBlock text={instructionsText(view)} language="text" />
           )}
 
           {degradationsToShow(answer, failure).map((degradation, index) => (
@@ -264,11 +249,6 @@ const App = () => {
         <Button isDisabled={!isIdle} onClick={() => void runCheck()}>
           {PANEL_BUTTON_RUN_CHECK}
         </Button>
-        {view !== null && view.failures.length > 0 && (
-          <Button isDisabled={!isIdle} onClick={() => void copyInstructions(view)}>
-            {PANEL_BUTTON_COPY_FIX}
-          </Button>
-        )}
       </Inline>
 
       {forget !== null && (
@@ -331,8 +311,6 @@ const App = () => {
         // not reach the reader in two forms.
         <SectionMessage appearance="information">{failure}</SectionMessage>
       )}
-
-      {notice !== null && <Text>{notice}</Text>}
     </Stack>
   );
 };

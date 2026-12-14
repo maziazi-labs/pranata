@@ -3,13 +3,15 @@
  *
  * The panel shows the **PR Criteria Brief** of the ticket: the acceptance
  * criteria, the architecture rules and the out-of-scope items, written as
- * the envelope the pull request app reads. One button puts the envelope on
- * the clipboard, ready to be pasted into the description of the pull request.
+ * the envelope the pull request app reads. The envelope is shown in a code
+ * block: the text is on the screen, and it can be selected and copied by hand
+ * — a page that renders natively has no clipboard of the browser to reach for,
+ * and a button that always fails is worse than no button at all.
  *
  * The page holds no rule of its own: what it shows is what the server sent,
  * and what it may show is decided in `./briefAsk.ts`. The page writes nothing
  * to Jira, calls no model, and spends no credit — it reads the ticket and
- * copies text.
+ * shows text.
  *
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
@@ -18,8 +20,7 @@
 
 import React from 'react';
 import ForgeReconciler, {
-  Button,
-  Inline,
+  CodeBlock,
   Lozenge,
   SectionMessage,
   Spinner,
@@ -27,16 +28,8 @@ import ForgeReconciler, {
   Text,
 } from '@forge/react';
 
-import {
-  BUTTON_COPY_BRIEF,
-  LABEL_BRIEF,
-  REASON_BRIEF_COPY_FAILED,
-  REASON_BRIEF_COPIED,
-  REASON_BRIEF_COPYING,
-  REASON_BRIEF_PANEL_FAILED,
-} from '../modules/brief/reasons';
+import { LABEL_BRIEF, REASON_BRIEF_PANEL_FAILED } from '../modules/brief/reasons';
 import { askBrief, readBriefPayload } from './briefAsk';
-import { copyToClipboard } from './clipboard';
 
 /** The appearance of the badge of every state. */
 const APPEARANCE: Record<string, 'success' | 'warning' | 'information'> = {
@@ -55,8 +48,6 @@ const App = () => {
   const [degradations, setDegradations] = React.useState<string[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
-  const [copying, setCopying] = React.useState(false);
-  const [copied, setCopied] = React.useState<string | null>(null);
   // The panel may be taken off the screen while it is asking: an answer that
   // comes back then has nobody to show it to, and the state it would write is
   // nobody's.
@@ -72,8 +63,10 @@ const App = () => {
         const answer = await askBrief(target);
         if (!alive.current) return;
         if (answer === null) {
+          // The failure is said once, in the box of the failures below: the
+          // headline of a panel that could not answer would say the same
+          // sentence twice.
           setFailed(true);
-          setHeadline(REASON_BRIEF_PANEL_FAILED);
           return;
         }
         setBadge(answer.view.badge);
@@ -84,7 +77,6 @@ const App = () => {
       } catch {
         if (!alive.current) return;
         setFailed(true);
-        setHeadline(REASON_BRIEF_PANEL_FAILED);
       } finally {
         if (alive.current) setLoading(false);
       }
@@ -94,17 +86,6 @@ const App = () => {
       alive.current = false;
     };
   }, []);
-
-  /** Puts the brief on the clipboard. */
-  const copy = async (): Promise<void> => {
-    if (brief === null) return;
-    setCopying(true);
-    setCopied(null);
-    const taken = await copyToClipboard(brief);
-    if (!alive.current) return;
-    setCopying(false);
-    setCopied(taken ? REASON_BRIEF_COPIED : REASON_BRIEF_COPY_FAILED);
-  };
 
   return (
     <Stack space="space.200">
@@ -132,28 +113,11 @@ const App = () => {
           {brief !== null && (
             <Stack space="space.100">
               <Text>{LABEL_BRIEF}</Text>
-              <Text>{brief}</Text>
+              <CodeBlock text={brief} language="text" />
             </Stack>
           )}
         </>
       )}
-
-      {brief !== null && (
-        <Inline space="space.100">
-          <Button isDisabled={copying} onClick={() => void copy()}>
-            {BUTTON_COPY_BRIEF}
-          </Button>
-        </Inline>
-      )}
-
-      {copying && (
-        <Inline space="space.100">
-          <Spinner size="small" />
-          <Text>{REASON_BRIEF_COPYING}</Text>
-        </Inline>
-      )}
-
-      {copied !== null && <Text>{copied}</Text>}
     </Stack>
   );
 };

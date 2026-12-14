@@ -131,26 +131,8 @@ export const REASON_PAGE_NOT_READABLE =
 export const REASON_PAGE_UNKNOWN =
   'The Confluence page this ticket links to could not be named.';
 
-/** The button that takes the brief to the clipboard. */
-export const BUTTON_COPY_BRIEF = 'Copy PR Criteria Brief';
-
 /** The label of the text the panel shows above the brief. */
 export const LABEL_BRIEF = 'The brief of this ticket';
-
-/**
- * The sentence the panel shows while the brief is being copied.
- */
-export const REASON_BRIEF_COPYING = 'Copying the brief…';
-
-/** The clipboard took the brief. */
-export const REASON_BRIEF_COPIED = 'Copied to the clipboard.';
-
-/**
- * The clipboard was not reachable.
- *
- * The brief is on the screen either way, so the person can take it by hand.
- */
-export const REASON_BRIEF_COPY_FAILED = "Couldn't reach the clipboard — copy the text above.";
 
 /**
  * The sentence the panel shows when the answer did not come.

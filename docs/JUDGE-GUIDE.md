@@ -111,7 +111,7 @@ The Check module reads the acceptance criteria out of the **description of
 the pull request**, in one of two ways.
 
 **The envelope the site app compiles** — open the Jira issue, open the
-**Pranata Brief** panel, press **Copy PR Criteria Brief**, and paste the whole envelope into
+**Pranata Brief** panel, copy the envelope out of its code block, and paste the whole envelope into
 the description of the pull request, unchanged, including the two markers
 that open and close it:
 

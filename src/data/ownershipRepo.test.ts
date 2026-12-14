@@ -1093,6 +1093,42 @@ describe('readBugHistory', () => {
     await expect(repo.readBugHistory(['src/a.ts'])).rejects.toMatchObject({ code: 'invalid' });
   });
 
+  it('answers one pull request once, however many files it touched', async () => {
+    // A pull request that touched twelve files came back twelve times, and
+    // the ten rows the limit allows were one pull request: the ranking saw
+    // a fraction of the candidates that existed. The statement groups the
+    // rows by the pull request, and the answer is read again so that a row
+    // that names a pull request already in the list is not a second one.
+    const row = {
+      pr_key: PR_KEY,
+      author_id: 'author-1',
+      reviewer_id: null,
+      jira_keys: 'PROJ-114',
+      merged_at: '2026-11-30 08:00:00',
+      summary: 'Adds the timezone handling.',
+    };
+    const other = {
+      pr_key: 'repo-uuid-1:7',
+      author_id: 'author-2',
+      reviewer_id: null,
+      jira_keys: 'PROJ-120',
+      merged_at: '2026-11-29 08:00:00',
+      summary: 'Fixes the billing total.',
+    };
+    answer('JOIN pr_ownership', [row, ...Array.from({ length: 11 }, () => row), other]);
+    const repo = await import('./ownershipRepo');
+
+    const candidates = await repo.topBugAttribution({
+      paths: ['src/core/invoice.ts'],
+      modulePrefixes: [],
+    });
+
+    expect(candidates.map((candidate) => candidate.prKey)).toEqual([PR_KEY, 'repo-uuid-1:7']);
+
+    const statement = calls().find((call) => call.query.includes('JOIN pr_ownership'));
+    expect(statement?.query).toContain('GROUP BY o.pr_key');
+  });
+
   it('refuses a row whose date cannot be read, rather than repairing it', async () => {
     answer('FROM file_bug_history', [
       {
@@ -1780,6 +1816,20 @@ describe('the reads of the bug panel', () => {
     const attribution = await repo.readBugAttribution('PROJ-114');
 
     expect(attribution?.occurredAt).toBe('2026-12-01T09:00:00.000Z');
+  });
+
+  it('escapes the wildcards of the key of the bug in the pattern', async () => {
+    answer('BUG_ATTRIBUTED', []);
+    const repo = await import('./ownershipRepo');
+
+    await repo.readBugAttribution('PROJ%114_any');
+
+    // A `%` or a `_` of the key is a wildcard of `LIKE` unless it is
+    // escaped, and a wildcard that was not escaped matches a text that is
+    // not the bug that was asked about.
+    const statement = calls().find((call) => call.query.includes('BUG_ATTRIBUTED'));
+    expect(statement?.params[0]).toBe('%"issue":"PROJ\\%114\\_any"%');
+    expect(statement?.query).toContain("ESCAPE '\\\\'");
   });
 
   it('reads the ownership row of one pull request', async () => {

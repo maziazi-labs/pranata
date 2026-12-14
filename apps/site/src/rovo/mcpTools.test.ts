@@ -292,6 +292,19 @@ describe('the access check of the tool', () => {
     expect(said).not.toContain('The export names the tenant.');
   });
 
+  it('names no path of the repository when the caller may not see the ticket', async () => {
+    // The sentence a caller reads is read outside the app: a path of the
+    // repository is of no use to it, and it is a map of the app for whoever
+    // reads the answer.
+    fake.access = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    const answer = await compilePrBriefResult({ issueKey: 'PROJ-114' });
+
+    expect(REASON_MCP_FORBIDDEN).not.toContain('apps/');
+    expect(REASON_MCP_FORBIDDEN).not.toContain('.md');
+    expect(JSON.stringify(answer)).not.toContain('apps/');
+  });
+
   for (const code of ['refused', 'server', 'unreachable', 'unreadable'] as const) {
     it(`answers unknown when the check ended in ${code}`, async () => {
       fake.access = { ok: false, failure: { code, status: 500 } };

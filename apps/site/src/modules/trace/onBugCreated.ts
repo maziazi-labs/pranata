@@ -13,7 +13,8 @@
  * 2. the **filter**: only a bug or an incident is attributed, because a
  *    story and a task are not bugs;
  * 3. the **cache**: a bug that has already been attributed is not asked
- *    about again;
+ *    about again — the log is asked for the decisions that name this bug,
+ *    and not for its last few hundred rows;
  * 4. the **trail**: the ownership of a merged pull request, carried into
  *    the ticket by a person, is written into this app's own database as a
  *    candidate — the pull request app may not be read from here, so the
@@ -60,8 +61,8 @@ import { readTextField } from '../../api/adf';
 import {
   MAX_ATTRIBUTION_ITEMS,
   MAX_OWNERSHIP_FILES,
+  readBugAttribution,
   readBugHistory,
-  readDeliveryEvents,
   recordDeliveryEvent,
   saveOwnership,
   topBugAttribution,
@@ -97,20 +98,6 @@ const BUG_ISSUE_TYPES = ['bug', 'incident'] as const;
  * than fit is written with the ones that fit, and the rest are left out.
  */
 const MAX_JIRA_KEYS = 8;
-
-/**
- * How many decisions of the delivery log the cache of the attribution reads.
- *
- * The cache is the delivery log itself: the log is the one thing this
- * handler can write that says a bug has already been attributed, and the
- * rows of the log are read newest first. The bound is what a busy app
- * writes in a while, and a bug that was attributed longer ago than that is
- * asked about again.
- */
-const CACHE_PAGES = 3;
-
-/** How many decisions one page of the cache holds. */
-const CACHE_PAGE_SIZE = 100;
 
 /**
  * The fields of the issue the handler reads.
@@ -494,9 +481,16 @@ async function recordBugHistory(
  * Whether the bug has already been attributed.
  *
  * The cache of the attribution is the delivery log: the log is the one
- * thing this handler writes that says a bug has been attributed, and its
- * rows are read newest first. The store does not hand out a write scope for
- * a Jira event, so the cache of the app cannot be used here.
+ * thing this handler writes that says a bug has been attributed. The store
+ * does not hand out a write scope for a Jira event, so the cache of the app
+ * cannot be used here.
+ *
+ * **The log is asked about the bug, and not about the last few hundred
+ * rows.** The read used to be a scan of three pages of the log, which
+ * answered about a bug that was traced a week ago as a bug that was never
+ * traced — and a bug that was traced again was counted twice. The log is
+ * now asked for the decisions that name this bug, and the engine looks for
+ * the key of the bug inside the detail.
  *
  * @param issueKey the key of the bug
  * @returns whether the bug has been attributed, or that the cache could not be read
@@ -504,44 +498,11 @@ async function recordBugHistory(
 async function readAttributionCache(
   issueKey: string,
 ): Promise<'miss' | 'hit' | 'unreadable'> {
-  let pages;
   try {
-    // The pages are independent reads, so they are made together.
-    pages = await Promise.all(
-      Array.from({ length: CACHE_PAGES }, (_unused, index) =>
-        readDeliveryEvents({ limit: CACHE_PAGE_SIZE, offset: index * CACHE_PAGE_SIZE }),
-      ),
-    );
+    const attribution = await readBugAttribution(issueKey);
+    return attribution === null ? 'miss' : 'hit';
   } catch {
     return 'unreadable';
-  }
-
-  for (const page of pages) {
-    for (const row of page.rows) {
-      if (row.eventType !== 'BUG_ATTRIBUTED') continue;
-      if (namesIssue(row.detail, issueKey)) return 'hit';
-    }
-  }
-  return 'miss';
-}
-
-/**
- * Whether a decision of the log is about a bug.
- *
- * @param detail the detail of the decision
- * @param issueKey the key of the bug
- * @returns whether the decision is about that bug
- */
-function namesIssue(detail: string, issueKey: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(detail);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
-    const issue = (parsed as Record<string, unknown>)['issue'];
-    return typeof issue === 'string' && issue === issueKey;
-  } catch {
-    // A detail that is not a JSON object is a detail this version cannot
-    // read, and it is not read as one.
-    return false;
   }
 }
 

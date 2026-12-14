@@ -1,15 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { clipboardOf, copyText, instructionsText } from './clipboard';
-import { REASON_PANEL_COPIED, REASON_PANEL_COPY_FAILED } from '../modules/check/reasons';
+import { instructionsText } from './clipboard';
 import type { PanelView } from '../../../../src/core/checkPanel';
 
 /**
- * The clipboard of the browser, and what a copy of the things to fix says.
+ * The text the clipboard carries.
  *
- * The copy is a helper and never a promise: the things to fix are on the
- * screen either way, so a clipboard that is out of reach costs the person
- * nothing — they take the text by hand.
+ * The things to fix are shown in a code block, and that block holds the text
+ * a person copies by hand. The page that renders natively has no clipboard
+ * of the browser of its own, so the text is decided here and shown as it is.
  */
 
 /** A view that holds two things to fix. */
@@ -33,72 +32,5 @@ describe('the text of the things to fix', () => {
 
   it('is empty when there is nothing to fix', () => {
     expect(instructionsText({ ...VIEW, failures: [] })).toBe('');
-  });
-
-  it('is the text that reaches the clipboard', async () => {
-    const written: string[] = [];
-
-    await copyText(instructionsText(VIEW), {
-      writeText: async (text: string) => {
-        written.push(text);
-      },
-    });
-
-    expect(written).toEqual([instructionsText(VIEW)]);
-  });
-});
-
-describe('the clipboard of the browser', () => {
-  it('is the clipboard of the browser, when it has one', () => {
-    const clipboard = { writeText: async (): Promise<void> => undefined };
-    vi.stubGlobal('navigator', { clipboard });
-
-    try {
-      expect(clipboardOf()).toBe(clipboard);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('is nothing when the browser has none', () => {
-    // The page runs in the frame of the platform, and the clipboard is not
-    // always there: a copy that has no clipboard says so, and the person
-    // takes the text by hand.
-    vi.stubGlobal('navigator', {});
-
-    try {
-      expect(clipboardOf()).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-});
-
-describe('copying the things to fix', () => {
-  it('says that the text reached the clipboard', async () => {
-    const written: string[] = [];
-
-    const notice = await copyText('No test file changed.', {
-      writeText: async (text: string) => {
-        written.push(text);
-      },
-    });
-
-    expect(written).toEqual(['No test file changed.']);
-    expect(notice).toBe(REASON_PANEL_COPIED);
-  });
-
-  it('says that the clipboard was out of reach when there is none', async () => {
-    expect(await copyText('No test file changed.', null)).toBe(REASON_PANEL_COPY_FAILED);
-  });
-
-  it('says that the clipboard was out of reach when the write throws', async () => {
-    const notice = await copyText('No test file changed.', {
-      writeText: async () => {
-        throw new Error('the clipboard refused the text');
-      },
-    });
-
-    expect(notice).toBe(REASON_PANEL_COPY_FAILED);
   });
 });

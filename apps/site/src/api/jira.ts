@@ -748,22 +748,42 @@ export interface JiraModuleMention {
  * read of the panel a developer is looking at, and it is made with their own
  * permissions.
  *
+ * **The bug that is being looked at is left out of the search.** The panel
+ * ranks the people whose issues name the module, and the bug itself is one
+ * of those issues: it names the module, and it is assigned to the person who
+ * reported it. Counting it would make the reporter the likely owner of
+ * their own bug.
+ *
  * A failure is never an empty list: a search that could not be read is a
  * failure, and an empty list is a list of issues nobody carries.
  *
  * @param prefix the module to search for, such as `src/core`
+ * @param excludeKey the key of the issue to leave out, such as `PROJ-114`
  * @returns the issues that mention it, or the reason there is no answer
  */
 export async function readIssuesMentioningModule(
   prefix: string,
+  excludeKey?: string,
 ): Promise<ApiResult<JiraModuleMention[]>> {
   const phrase = jqlPhrase(prefix);
   if (phrase === null) return { ok: false, failure: { code: 'unreadable', status: null } };
 
+  // The key of the bug is left out of the search, so that the bug itself
+  // does not make its own reporter the likely owner of it. A key that cannot
+  // be written is refused the same way a phrase that cannot be written is:
+  // the search that leaves the bug in would rank the wrong owner, and
+  // saying so is better than ranking the wrong owner quietly.
+  let exclusion = '';
+  if (excludeKey !== undefined) {
+    const key = jqlPhrase(excludeKey);
+    if (key === null) return { ok: false, failure: { code: 'unreadable', status: null } };
+    exclusion = ` AND key != "${key}"`;
+  }
+
   const query = new URLSearchParams({
     // The phrase goes into the query as a quoted text, and the quotes of the
     // phrase are escaped: the query reads `text ~ "\"src/core\""`.
-    jql: `text ~ "\\"${phrase}\\"" ORDER BY updated DESC`,
+    jql: `text ~ "\\"${phrase}\\""${exclusion} ORDER BY updated DESC`,
     fields: 'assignee,summary,updated',
     maxResults: String(MODULE_SEARCH_MAX_RESULTS),
   });
@@ -796,10 +816,8 @@ export async function readIssuesMentioningModule(
 /**
  * The phrase of a JQL string literal.
  *
- * The quote and the backslash are escaped, because a phrase goes into a
- * query as a text and a text that carries either of them would end the
- * phrase. A phrase that cannot be written at all is refused: there is no
- * query to send, and there is no list to return.
+ * A phrase that cannot be written at all is refused: there is no query to
+ * send, and there is no list to return.
  *
  * @param prefix the module to search for
  * @returns the phrase, or `null` when it cannot be written
@@ -807,18 +825,35 @@ export async function readIssuesMentioningModule(
 function jqlPhrase(prefix: string): string | null {
   if (prefix.length === 0 || prefix.length > 128) return null;
 
-  let phrase = '';
   for (const character of prefix) {
-    if (character === '"' || character === '\\') {
-      phrase += `\\${character}`;
-      continue;
-    }
     const code = character.codePointAt(0) ?? 0;
     if (code < 0x20 || code === 0x7f) return null;
-    phrase += character;
   }
 
-  return phrase;
+  return jqlText(prefix);
+}
+
+/**
+ * The text of a JQL string literal.
+ *
+ * The quote and the backslash are escaped, because a text goes into a query
+ * as a quoted text and a text that carries either of them would end it. The
+ * rule is one rule in this app: every text that goes into a JQL as a
+ * literal is escaped here.
+ *
+ * @param value the text to write
+ * @returns the text as the literal carries it
+ */
+export function jqlText(value: string): string {
+  let text = '';
+  for (const character of value) {
+    if (character === '"' || character === '\\') {
+      text += `\\${character}`;
+      continue;
+    }
+    text += character;
+  }
+  return text;
 }
 
 /**
@@ -881,10 +916,15 @@ async function writeJira(call: () => Promise<APIResponse>): Promise<ApiResult<nu
  * repository refuses, and the check is about the text, not about the
  * pattern.
  *
+ * The account id comes in more than one shape: the platform writes the
+ * modern one as `<digits>:<uuid>`, and the older Atlassian Cloud accounts
+ * carry a 24-character hexadecimal id. The check does not name a shape, so
+ * that an account of either shape is asked about.
+ *
  * @param accountId the account id to check
  * @returns whether it is one
  */
-function isAccountId(accountId: string): boolean {
+export function isAccountId(accountId: string): boolean {
   if (accountId.length === 0 || accountId.length > 128) return false;
   for (const character of accountId) {
     const code = character.codePointAt(0) ?? 0;

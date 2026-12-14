@@ -48,6 +48,7 @@ const fake = vi.hoisted(() => ({
   bug: null as ApiResult<JiraIssueRead> | null,
   mentions: new Map<string, ApiResult<JiraModuleMention[]>>(),
   searches: [] as string[],
+  excluded: [] as (string | undefined)[],
   workload: null as TwgOutcome<WorkloadItem[]> | null,
   assignment: [] as { issueKey: string; accountId: string }[],
   assignmentResult: null as ApiResult<null> | null,
@@ -55,8 +56,9 @@ const fake = vi.hoisted(() => ({
 
 vi.mock('../../api/jira', () => ({
   readJiraIssue: async () => fake.bug as ApiResult<JiraIssueRead>,
-  readIssuesMentioningModule: async (prefix: string) => {
+  readIssuesMentioningModule: async (prefix: string, excludeKey?: string) => {
     fake.searches.push(prefix);
+    fake.excluded.push(excludeKey);
     const answer = fake.mentions.get(prefix);
     if (answer === undefined) {
       return { ok: false, failure: { code: 'not_found', status: 404 } };
@@ -126,6 +128,7 @@ beforeEach(() => {
     ],
   ]);
   fake.searches = [];
+  fake.excluded = [];
   fake.workload = workloadFromGraph();
   fake.assignment = [];
   fake.assignmentResult = { ok: true, value: null, status: 204 };
@@ -205,6 +208,15 @@ describe('the panel of a bug', () => {
 
     expect(fake.searches).toHaveLength(3);
     expect(answer.view.modules).toHaveLength(3);
+  });
+
+  it('leaves the bug itself out of the search for the owner', async () => {
+    await readBugTrace('PROJ-114');
+
+    // The bug names the module and it is assigned to whoever reported it,
+    // so counting it would make the reporter the likely owner of their own
+    // bug.
+    expect(fake.excluded).toEqual(['PROJ-114']);
   });
 });
 
