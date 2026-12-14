@@ -1213,7 +1213,6 @@ async function noteOpenPr(
   }
 }
 
-
 /**
  * The check that could not be given.
  *
