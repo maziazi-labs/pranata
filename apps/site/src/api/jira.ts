@@ -816,10 +816,8 @@ export async function readIssuesMentioningModule(
 /**
  * The phrase of a JQL string literal.
  *
- * The quote and the backslash are escaped, because a phrase goes into a
- * query as a text and a text that carries either of them would end the
- * phrase. A phrase that cannot be written at all is refused: there is no
- * query to send, and there is no list to return.
+ * A phrase that cannot be written at all is refused: there is no query to
+ * send, and there is no list to return.
  *
  * @param prefix the module to search for
  * @returns the phrase, or `null` when it cannot be written
@@ -827,18 +825,35 @@ export async function readIssuesMentioningModule(
 function jqlPhrase(prefix: string): string | null {
   if (prefix.length === 0 || prefix.length > 128) return null;
 
-  let phrase = '';
   for (const character of prefix) {
-    if (character === '"' || character === '\\') {
-      phrase += `\\${character}`;
-      continue;
-    }
     const code = character.codePointAt(0) ?? 0;
     if (code < 0x20 || code === 0x7f) return null;
-    phrase += character;
   }
 
-  return phrase;
+  return jqlText(prefix);
+}
+
+/**
+ * The text of a JQL string literal.
+ *
+ * The quote and the backslash are escaped, because a text goes into a query
+ * as a quoted text and a text that carries either of them would end it. The
+ * rule is one rule in this app: every text that goes into a JQL as a
+ * literal is escaped here.
+ *
+ * @param value the text to write
+ * @returns the text as the literal carries it
+ */
+export function jqlText(value: string): string {
+  let text = '';
+  for (const character of value) {
+    if (character === '"' || character === '\\') {
+      text += `\\${character}`;
+      continue;
+    }
+    text += character;
+  }
+  return text;
 }
 
 /**

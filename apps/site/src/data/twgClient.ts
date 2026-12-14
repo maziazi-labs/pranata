@@ -40,7 +40,7 @@ import type { APIResponse, Route } from '@forge/api';
 import { failureOfStatus, isRecord, readArray, readRecord, readString } from '../../../../src/api/http';
 import type { ApiFailureCode } from '../../../../src/api/http';
 import type { Degradation } from '../../../../src/core/types';
-import { isAccountId } from '../api/jira';
+import { isAccountId, jqlText } from '../api/jira';
 
 /**
  * How many entries one read may return.
@@ -662,28 +662,5 @@ function boundedCount(first: number | undefined): number {
  */
 function safeAccountId(value: string): string | null {
   return isAccountId(value) ? value : null;
-}
-
-/**
- * The text of an account id as a JQL string literal carries it.
- *
- * The account id goes into the query of the fallback as a quoted text, and
- * a quote or a backslash would end that text: the two are escaped, so that
- * the id is read as one text and the query is not a query of somebody
- * else's making.
- *
- * @param value the account id
- * @returns the text the query carries
- */
-function jqlText(value: string): string {
-  let text = '';
-  for (const character of value) {
-    if (character === '"' || character === '\\') {
-      text += `\\${character}`;
-      continue;
-    }
-    text += character;
-  }
-  return text;
 }
 
