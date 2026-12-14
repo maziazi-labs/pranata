@@ -50,8 +50,8 @@ import type { JiraIssueRead, JiraRemoteLink } from '../../api/jira';
 import type { JiraCommentPayload } from '../../../../../src/core/contextSlice';
 import type { ApiResult } from '../../../../../src/api/http';
 import { readConfluencePage } from '../../api/confluence';
-import { contextDigest, diffHash } from '../../../../../src/core/diffHash';
-import { criteriaDigest, parsePrBrief } from '../../../../../src/core/pranataBrief';
+import { canonicalJson, contextDigest, diffHash } from '../../../../../src/core/diffHash';
+import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { PrBrief } from '../../../../../src/core/pranataBrief';
 import { filterCleanDiff } from '../../../../../src/core/filterCleanDiff';
 import type { FilteredFile } from '../../../../../src/core/filterCleanDiff';
@@ -101,6 +101,7 @@ import {
 import type { LlmClaim, WriteScope } from '../../../../../src/data/kvsStore';
 import { readBugHistory } from '../../../../../src/data/ownershipRepo';
 import { toAuditResult } from './audit';
+import { writeClearance } from './clearance';
 import { traceLine } from './trace';
 import type { AuditAnswer, CheckTrace, TraceDegradation } from './trace';
 import {
@@ -437,6 +438,38 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
     }
   }
 
+  // The clearance of the pull request: the one comment that says where the
+  // work stands, and the native tasks that carry what holds it.
+  //
+  // It is written **only** on a transition. A run that wrote the state the
+  // pull request already had wrote nothing, and a comment that says the same
+  // thing again is noise.
+  //
+  // Nothing here can change the verdict: the state is written before, and a
+  // clearance that could not be written costs a person the reading and
+  // nothing else. The panel never reaches this — a render is not an event
+  // and it writes no state.
+  if (written && status !== null) {
+    const blockers = verdictFindings(verdict).filter((finding) => finding.blocking);
+    await writeClearance(ref, prId, {
+      status,
+      blockers: blockers.map((finding) => ({
+        message: finding.message,
+        files: finding.changedFiles,
+      })),
+      criteria: audit.contract?.criteria ?? [],
+      coverage: audit.coverage,
+      rules: audit.contract?.rules ?? [],
+      bugHistory: (audit.contract?.history ?? []).map((entry) => ({
+        path: entry.path,
+        bugCount: entry.bugCount,
+      })),
+      degradations: [...verdictDegradations(verdict), ...ownDegradations].map(
+        (degradation) => degradation.reason,
+      ),
+    });
+  }
+
   if (changesAreWhole) {
     // The changed paths are what the Watch module reads, and they are worth
     // knowing even when the check held nothing.
@@ -523,6 +556,46 @@ interface AuditRun {
    * cannot count.
    */
   answer: AuditAnswer;
+  /**
+   * What the model answered about the criteria, when it answered.
+   *
+   * It is `null` when the audit did not answer, and the scorecard then shows
+   * the criteria without saying which of them the diff covers: a criterion
+   * that was not judged is not a criterion the diff failed to cover.
+   */
+  coverage: AuditCoverage | null;
+  /**
+   * The contract the diff was audited against, when there was one.
+   *
+   * The scorecard shows what the diff was checked against: the criteria, the
+   * decisions that were written down behind them, and the files that carried
+   * bugs before. It is `null` when the audit never reached a contract, and
+   * the scorecard then shows none of them.
+   */
+  contract: AuditContractSummary | null;
+}
+
+/**
+ * The contract the diff was audited against, in the shape the scorecard
+ * shows it in.
+ */
+export interface AuditContractSummary {
+  /** The acceptance criteria. */
+  criteria: string[];
+  /** The decisions that were written down behind them. */
+  rules: { title: string; rule: string }[];
+  /** The files that carried bugs before. */
+  history: BugHistoryEntry[];
+}
+
+/**
+ * What the model answered about the acceptance criteria.
+ */
+export interface AuditCoverage {
+  /** The criteria the diff addresses. */
+  covered: string[];
+  /** The criteria the diff does not address, and why. */
+  uncovered: { criterion: string; reason: string }[];
 }
 
 /** What the audit needs to know. */
@@ -585,15 +658,18 @@ interface AuditContract {
   criteria: string[];
   /** The decisions that were written down behind them. */
   writtenRules: WrittenRule[];
+  /** What the ticket says is out of scope. */
+  outOfScope: string[];
   /** The comments of the ticket that were added after the pull request. */
   comments: SlicedComment[];
   /**
    * The digest the answer of the audit is cached under.
    *
-   * With a brief it is the digest of the criteria of the brief, so the key
-   * of the cache is `audit:{diffHash}:{criteriaDigest}`: the same diff
-   * audited against different criteria is a different question, and it is
-   * answered again.
+   * With a brief it is the digest of the contract of the brief — the
+   * criteria, the decisions written down behind them and what the ticket
+   * says is out of scope — so the key of the cache is
+   * `audit:{diffHash}:{contextDigest}`: the same diff audited against a
+   * different contract is a different question, and it is answered again.
    */
   digest: string;
   /** The ticket the prompt names. */
@@ -618,11 +694,12 @@ type ContractSubject =
 /**
  * The contract the brief in the description carries.
  *
- * The brief holds the acceptance criteria and the architecture rules the
- * site app read from the ticket and from the pages behind it. The comments
- * are not in it — the brief is the contract, not the conversation — and the
- * history of the bugs is still read, because it ranks the files and says
- * nothing about the contract.
+ * The brief holds the acceptance criteria, the architecture rules the
+ * site app read from the ticket and from the pages behind it, and what the
+ * ticket says is out of scope. The comments are not in it — the brief is the
+ * contract, not the conversation — and the history of the bugs is still read,
+ * because it ranks the files and says nothing about the contract. The brief
+ * may carry a history of its own, and that one is read as well.
  *
  * @param input what the audit needs to know
  * @param brief the brief the description carries
@@ -631,21 +708,74 @@ type ContractSubject =
 async function contractOfBrief(input: AuditInput, brief: PrBrief): Promise<ContractSubject> {
   const history = await readHistoryOf(input.changedFiles);
   const criteria = brief.acceptanceCriteria;
+  const outOfScope = brief.outOfScope;
   return {
     kind: 'contract',
     contract: {
       criteria,
       writtenRules: brief.rules.map((rule) => ({ title: rule.title, rule: rule.text })),
+      outOfScope,
       comments: [],
-      // The digest of the criteria, and not the digest of the context of the
-      // ticket: the brief **is** the context of the ticket, and a criteria
-      // that changed is a question that has to be asked again.
-      digest: criteriaDigest(criteria),
+      // The digest of the **whole** contract of the brief: the criteria, the
+      // decisions that were written down behind them and what the ticket says
+      // is out of scope. The digest of the criteria alone would answer a
+      // question that has changed underneath it — a rule that was rewritten in
+      // Confluence, or a line that was added to what is out of scope, would be
+      // served from the cache of the answer to the older question.
+      digest: briefDigest(criteria, brief.rules, outOfScope),
       issueKey: brief.issueKey ?? input.issueKey ?? 'the ticket',
-      history: history.entries,
+      // The history of the bugs of the files the brief names and the history
+      // this app could read are **one** history: the same file that was
+      // blamed before is blamed before, and the ranking counts the bugs of
+      // both, so a file that carried bugs in the site app is ranked as a file
+      // that carried bugs here.
+      history: [...bugHistoryOfBrief(brief), ...history.entries],
       historyReadable: history.readable,
     },
   };
+}
+
+/**
+ * The digest of the contract a brief carries.
+ *
+ * The contract is the criteria, the decisions that were written down behind
+ * them and what the ticket says is out of scope. All three are part of the
+ * question the model is asked, so all three are part of the key its answer
+ * is cached under.
+ *
+ * @param criteria the acceptance criteria
+ * @param rules the decisions that were written down
+ * @param outOfScope what the ticket says is out of scope
+ * @returns the digest of the contract
+ */
+function briefDigest(
+  criteria: readonly string[],
+  rules: readonly { title: string; text: string }[],
+  outOfScope: readonly string[],
+): string {
+  return contextDigest(canonicalJson({ criteria, rules, outOfScope }));
+}
+
+/**
+ * The history of the bugs that the brief carries, when it carries one.
+ *
+ * The section of the historical bug risk is a hint: a brief that carries no
+ * such section is read as it always was, and a brief that carries one adds
+ * to what the database knows. Only the entries that name a file and count a
+ * bug are kept, because a weight over nothing weighs nothing.
+ *
+ * @param brief the brief the description carries
+ * @returns the entries of the history the brief carries
+ */
+function bugHistoryOfBrief(brief: PrBrief): BugHistoryEntry[] {
+  const carried = Array.isArray(brief.bugHistory) ? brief.bugHistory : [];
+  return carried.filter(
+    (entry) =>
+      typeof entry.path === 'string' &&
+      entry.path.length > 0 &&
+      Number.isFinite(entry.bugCount) &&
+      entry.bugCount > 0,
+  );
 }
 
 /**
@@ -767,6 +897,9 @@ async function contractOfTicket(input: AuditInput): Promise<ContractSubject> {
         title: section.heading,
         rule: section.body,
       })),
+      // The ticket itself names no out-of-scope items: the brief is where
+      // they are written down.
+      outOfScope: [],
       comments: slice.comments,
       // The cache is keyed by the diff and the context together, so the digest
       // of the context is computed here, from the slice.
@@ -876,6 +1009,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   const promptInput: AuditPromptInput = {
     issueKey: contract.issueKey,
     acceptanceCriteria: criteria,
+    outOfScope: contract.outOfScope,
     writtenRules,
     comments: contract.comments,
     changedFiles: [...input.changedFiles],
@@ -1016,6 +1150,18 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     result,
     degradations,
     answer: answer.fromCache ? 'from-cache' : 'from-model',
+    coverage: {
+      covered: answer.value.coveredCriteria.map((entry) => entry.criterion),
+      uncovered: answer.value.uncoveredCriteria.map((entry) => ({
+        criterion: entry.criterion,
+        reason: entry.reason,
+      })),
+    },
+    contract: {
+      criteria: contract.criteria,
+      rules: contract.writtenRules.map((rule) => ({ title: rule.title, rule: rule.rule })),
+      history: contract.history,
+    },
   };
 }
 
@@ -1107,6 +1253,8 @@ function unknownAudit(reason: string): AuditRun {
     },
     degradations: [],
     answer: 'none',
+    coverage: null,
+    contract: null,
   };
 }
 
@@ -1139,6 +1287,8 @@ function skippedAudit(reason: string): AuditRun {
     },
     degradations: [],
     answer: 'none',
+    coverage: null,
+    contract: null,
   };
 }
 

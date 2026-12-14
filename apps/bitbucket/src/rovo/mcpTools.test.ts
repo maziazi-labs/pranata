@@ -60,6 +60,8 @@ const fake = vi.hoisted(() => {
     sqlFails: false,
     chatCalls: 0,
     rows: [] as Record<string, unknown>[],
+    /** The rows of the files of a pull request. */
+    fileRows: [] as Record<string, unknown>[],
     permission,
     permissionCalls,
   };
@@ -180,6 +182,12 @@ vi.mock('@forge/sql', () => ({
         async execute() {
           if (fake.sqlFails) {
             throw new Error('the durable tables are not available on this install');
+          }
+          // The file list of a pull request is read by its own statement,
+          // and the attribution by another one: the stand-in answers each
+          // of them with the rows the test prepared for it.
+          if (query.includes('SELECT file_path')) {
+            return { rows: fake.fileRows };
           }
           return { rows: fake.rows };
         },
@@ -364,6 +372,7 @@ beforeEach(() => {
   fake.sqlFails = false;
   fake.chatCalls = 0;
   fake.rows = [];
+  fake.fileRows = [];
   fake.permission.status = 200;
   fake.permission.queue.length = 0;
   fake.permissionCalls.length = 0;
@@ -865,6 +874,56 @@ describe('the probable-cause tool', () => {
 
     const failure = failureOf(result);
     expect(failure.error.code).toBe('store_unreadable');
+  });
+
+  it('answers with the files of a merged pull request when the store forgot them', async () => {
+    // The store forgets the file list when the check of a pull request is
+    // done with it, and the ownership table still holds the files of a pull
+    // request that landed.
+    fake.fileRows = [{ file_path: 'src/billing/invoice.ts' }];
+    fake.rows = [
+      {
+        pr_key: 'repo-uuid:41',
+        author_id: 'account-author',
+        reviewer_id: null,
+        jira_keys: 'PROJ-114',
+        merged_at: '2026-11-20 10:00:00',
+        summary: 'PROJ-114: the export writes one file per invoice',
+      },
+    ];
+
+    const result = await probableCauseResult(request());
+    if (!result.ok) throw new Error('the tool did not answer');
+
+    expect(result.data.paths).toEqual(['src/billing/invoice.ts']);
+    expect(result.data.candidateCount).toBe(1);
+  });
+
+  it('leaves the pull request itself out of the candidates', async () => {
+    storeFiles(['src/billing/invoice.ts']);
+    fake.rows = [
+      {
+        pr_key: `${REPO_UUID}:${PR_ID}`,
+        author_id: 'account-author',
+        reviewer_id: null,
+        jira_keys: 'PROJ-114',
+        merged_at: '2026-11-20 10:00:00',
+        summary: 'the pull request itself',
+      },
+      {
+        pr_key: 'repo-uuid:41',
+        author_id: 'account-author',
+        reviewer_id: null,
+        jira_keys: 'PROJ-114',
+        merged_at: '2026-11-19 10:00:00',
+        summary: 'PROJ-114: the export writes one file per invoice',
+      },
+    ];
+
+    const result = await probableCauseResult(request());
+    if (!result.ok) throw new Error('the tool did not answer');
+
+    expect(result.data.candidates.map((candidate) => candidate.prKey)).toEqual(['repo-uuid:41']);
   });
 
   it('answers with an empty list when nothing touched the same files', async () => {

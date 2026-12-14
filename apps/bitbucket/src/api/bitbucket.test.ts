@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   approvePullRequest,
+  createPullRequestTask,
   listRepositoryPaths,
   postPullRequestComment,
   readForgetRights,
@@ -11,7 +12,9 @@ import {
   readPullRequestDiff,
   readPullRequestDiffstat,
   readPullRequestOwnership,
+  readPullRequestTasks,
   resolveRepository,
+  setPullRequestTaskState,
 } from './bitbucket';
 import { repositoryRefOfEvent } from './repositoryRef';
 import type { RepositoryRef } from './bitbucket';
@@ -2070,5 +2073,88 @@ describe('the rights of the person asking to forget', () => {
     const rights = await readForgetRights(repository);
 
     expect(rights).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+  });
+});
+
+describe('the tasks of a pull request', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+    fake.handlers.clear();
+  });
+
+  it('reads the tasks of the pull request', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { id: 3, state: 'UNRESOLVED', content: { raw: '[Pranata] A blocker.' } },
+          { id: 4, state: 'RESOLVED', content: { raw: 'A task of a person.' } },
+        ],
+        pagelen: 100,
+        page: 1,
+      }),
+    );
+
+    const answer = await readPullRequestTasks(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toEqual([
+      { id: 3, state: 'UNRESOLVED', body: '[Pranata] A blocker.' },
+      { id: 4, state: 'RESOLVED', body: 'A task of a person.' },
+    ]);
+    expect(fake.calls[0]?.url).toContain('/pullrequests/7/tasks');
+  });
+
+  it('leaves out a task it cannot read', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ id: 3, content: { raw: '[Pranata] A blocker.' } }, { id: 4 }],
+        pagelen: 100,
+        page: 1,
+      }),
+    );
+
+    const answer = await readPullRequestTasks(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toEqual([{ id: 3, state: 'UNRESOLVED', body: '[Pranata] A blocker.' }]);
+  });
+
+  it('creates a task and reads back its id', async () => {
+    queue('bitbucket', 201, JSON.stringify({ id: 9, state: 'UNRESOLVED' }));
+
+    const answer = await createPullRequestTask(repository, 7, '[Pranata] A blocker.');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toBe(9);
+    expect(fake.calls[0]?.init?.method).toBe('POST');
+    expect(fake.calls[0]?.init?.body).toBe(
+      JSON.stringify({ content: { raw: '[Pranata] A blocker.' } }),
+    );
+  });
+
+  it('sets the state of a task', async () => {
+    queue('bitbucket', 200, JSON.stringify({ id: 9, state: 'RESOLVED' }));
+
+    const answer = await setPullRequestTaskState(repository, 7, 9, 'RESOLVED');
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[0]?.init?.method).toBe('PUT');
+    expect(fake.calls[0]?.init?.body).toBe(JSON.stringify({ state: 'RESOLVED' }));
+    expect(fake.calls[0]?.url).toContain('/pullrequests/7/tasks/9');
+  });
+
+  it('refuses a task that has no id', async () => {
+    const answer = await setPullRequestTaskState(repository, 7, 0, 'RESOLVED');
+
+    expect(answer.ok).toBe(false);
+    expect(fake.calls).toHaveLength(0);
   });
 });

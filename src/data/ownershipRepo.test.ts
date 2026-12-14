@@ -1019,6 +1019,31 @@ describe('upsertFileBugHistory', () => {
   });
 });
 
+describe('readOwnershipFilesByPrKey', () => {
+  it('reads the files of the pull request by its key', async () => {
+    answer('SELECT file_path', [
+      { file_path: 'src/core/invoice.ts' },
+      { file_path: 'src/core/ledger.ts' },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const files = await repo.readOwnershipFilesByPrKey('repo-uuid:41', 10);
+
+    expect(files).toEqual(['src/core/invoice.ts', 'src/core/ledger.ts']);
+    const statement = calls().find((call) => call.query.includes('SELECT file_path'));
+    expect(statement?.query).toContain('FROM pr_ownership_file');
+    expect(statement?.query).toContain('WHERE pr_key = ?');
+    expect(statement?.params).toEqual(['repo-uuid:41', 10]);
+  });
+
+  it('is empty for a pull request that was never recorded', async () => {
+    answer('SELECT file_path', []);
+    const repo = await import('./ownershipRepo');
+
+    expect(await repo.readOwnershipFilesByPrKey('repo-uuid:41', 10)).toEqual([]);
+  });
+});
+
 describe('readBugHistory', () => {
   it('reads the history of the files it is given', async () => {
     answer('FROM file_bug_history', [
