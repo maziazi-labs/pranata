@@ -72,6 +72,7 @@ import {
   verdictFindings,
   verdictOutcome,
 } from '../../../../../src/core/checkVerdict';
+import { addressOf } from '../../../../../src/core/address';
 import { rankByRisk } from '../../../../../src/core/riskRank';
 import type { BugHistoryEntry, RankedFile } from '../../../../../src/core/riskRank';
 import type {
@@ -81,6 +82,7 @@ import type {
   HeuristicResult,
   PullRequestStatus,
   PrRef,
+  RepositoryAddress,
 } from '../../../../../src/core/types';
 import { auditDiff, readCachedAudit } from '../../../../../src/llm/audit';
 import type { LlmOutcome } from '../../../../../src/llm/client';
@@ -93,6 +95,7 @@ import {
   completeLlmRun,
   savePrFiles,
   savePrState,
+  saveRepositoryAddress,
   upsertOpenPr,
 } from '../../../../../src/data/kvsStore';
 import type { LlmClaim, WriteScope } from '../../../../../src/data/kvsStore';
@@ -211,32 +214,38 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   // would lose the rest of it.
   const ownDegradations: Degradation[] = [];
 
+  // The repository first: every other read is addressed to it. The spelling
+  // of its path is resolved once here, and the reads below carry it.
+  const repository = await resolveRepository(input.repository);
+  if (!repository.ok) {
+    // The repository could not be addressed, so the pull request cannot be
+    // read. The index of the open pull requests is written all the same: it
+    // says that the pull request is open, and that is true whatever the
+    // check finds or fails to find.
+    await noteOpenPr(input, prId, now, addressOf(input.repository), ownDegradations);
+    return undecided(input.pr, REASON_REPOSITORY_UNREADABLE, ownDegradations);
+  }
+  const ref = repository.value;
+
+  // The address of the repository is remembered: the platform answers a
+  // repository under its workspace and its slug and never under the
+  // repository alone, and a caller that comes later — a tool of the model,
+  // a panel that asks — holds the uuid of the repository and nothing else.
+  await rememberAddress(input.scope, ref.uuid, addressOf(ref), ownDegradations);
+
   // The index of the open pull requests is written **first**, and on every
   // event: it says that the pull request is open, and that is true whatever
   // the check finds or fails to find. The Watch module reads it, and a
   // pull request the check could not read is still an open pull request.
   // Only an event may write it: a panel that renders is not an event.
-  if (input.scope.kind === 'event') {
-    // The uuid is unwrapped once, at the boundary of the handler, so the
-    // index and the state are written under the same spelling of the
-    // repository.
-    try {
-      await upsertOpenPr(input.scope, input.pr.repoUuid, prId, now);
-    } catch {
-      // The store refused the write. The pull request is open whatever the
-      // store says, and the run says that the app could not write down what
-      // it remembers: a refused store is `unknown`, never a pass.
-      ownDegradations.push(storeUnreadable());
-    }
-  }
+  //
+  // The entry carries the address the platform answered with — the
+  // workspace and the slug of the repository — because a watcher that runs
+  // later holds the uuid of the repository and nothing else, and the
+  // platform answers a repository under its workspace and its slug and never
+  // under the repository alone.
+  await noteOpenPr(input, prId, now, addressOf(ref), ownDegradations);
 
-  // The repository first: every other read is addressed to it. The spelling
-  // of its path is resolved once here, and the reads below carry it.
-  const repository = await resolveRepository(input.repository);
-  if (!repository.ok) {
-    return undecided(input.pr, REASON_REPOSITORY_UNREADABLE, ownDegradations);
-  }
-  const ref = repository.value;
   const pr: PrRef = { repoUuid: ref.uuid, prId };
 
   // The pull request: its title names the ticket, and its head commit is the
@@ -417,6 +426,7 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
         commitSha: pull.headCommit,
         decidedAt: new Date(now).toISOString(),
         failures: failures.map((finding) => finding.message),
+        ...addressOf(ref),
       });
       written = state.written;
     } catch {
@@ -1142,6 +1152,65 @@ function skippedAudit(reason: string): AuditRun {
  */
 function storeUnreadable(): Degradation {
   return { status: 'unknown', reason: REASON_STORE_UNREADABLE };
+}
+
+/**
+ * Remember where a repository lives, when the run may write.
+ *
+ * A store that refuses the write is a degradation the run carries: the app
+ * could not write down what it knows, and a refused store is `unknown`,
+ * never a pass.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository the run read
+ * @param address where the repository lives, as far as the app knows it
+ * @param own the degradations the run carries on its own
+ */
+async function rememberAddress(
+  scope: WriteScope,
+  repoUuid: string,
+  address: RepositoryAddress,
+  own: Degradation[],
+): Promise<void> {
+  try {
+    await saveRepositoryAddress(scope, repoUuid, address);
+  } catch {
+    own.push(storeUnreadable());
+  }
+}
+
+/**
+ * Note that a pull request is open, when the run is an event.
+ *
+ * Only an event may write the index: a panel that renders is not an event.
+ * A store that refuses the write is a degradation the run carries — a
+ * refused store is `unknown`, never a pass.
+ *
+ * @param input the pull request, the scope and the moment to judge from
+ * @param prId the pull request's number
+ * @param now the moment the run judges from
+ * @param address where the repository lives, as far as the app knows it
+ * @param own the degradations the run carries on its own
+ */
+async function noteOpenPr(
+  input: CheckRunInput,
+  prId: number,
+  now: number,
+  address: RepositoryAddress,
+  own: Degradation[],
+): Promise<void> {
+  if (input.scope.kind !== 'event') return;
+  // The uuid is unwrapped once, at the boundary of the handler, so the
+  // index and the state are written under the same spelling of the
+  // repository.
+  try {
+    await upsertOpenPr(input.scope, input.pr.repoUuid, prId, now, address);
+  } catch {
+    // The store refused the write. The pull request is open whatever the
+    // store says, and the run says that the app could not write down what
+    // it remembers: a refused store is `unknown`, never a pass.
+    own.push(storeUnreadable());
+  }
 }
 
 /**

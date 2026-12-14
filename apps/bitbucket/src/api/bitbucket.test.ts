@@ -29,6 +29,14 @@ import type { RepositoryRef } from './bitbucket';
  * change the path is refused — by throwing, as the real one does. A test
  * therefore sees the path the platform would see, and a client that sends an
  * unsafe path fails its own test.
+ *
+ * The real `route` (`@forge/api`'s `safeUrl.js`) writes a **path** parameter
+ * into the path **as it is** — only a **query** parameter is encoded — so a
+ * segment that goes into a path is encoded by the caller that writes it. A
+ * stand-in that encoded the path as well would encode what the client had
+ * already encoded: the path would carry `%257B` where the platform expects
+ * `%7B`, and the test would pass while the platform answered a path nobody
+ * asked for.
  */
 const fake = vi.hoisted(() => {
   const calls: {
@@ -50,6 +58,17 @@ vi.mock('@forge/api', () => {
     return typeof candidate.value === 'string' ? { value: candidate.value } : null;
   };
 
+  // The three lists the real `route` refuses a path parameter with. They are
+  // the real ones, item for item: the real one refuses `.%2e` as well as
+  // `..`, and a stand-in that refused less would let a path through that the
+  // platform refuses.
+  const DOUBLE_DOT = ['..', '.%2e', '%2e.', '%2e%2e', '.%2E', '.%2E.', '%2E%2e'];
+  const DIRECTORY_PATH = ['/', '\\'];
+  const ENDS_PATH = ['?', '#'];
+
+  const containsOneOf = (needles: readonly string[], haystack: string): boolean =>
+    needles.some((needle) => haystack.includes(needle));
+
   const buildRoute = (
     template: TemplateStringsArray,
     ...parameters: unknown[]
@@ -58,19 +77,21 @@ vi.mock('@forge/api', () => {
     let result = '';
     for (let index = 0; index < template.length; index += 1) {
       const fragment = template[index] ?? '';
-      if (fragment.includes('?') || fragment.includes('#')) mode = 'query';
+      if (containsOneOf(ENDS_PATH, fragment)) mode = 'query';
       result += fragment;
       if (index >= parameters.length) break;
 
       const parameter = parameters[index];
-      if (parameter instanceof URLSearchParams) {
-        result += parameter.toString();
-        continue;
-      }
-
       const route = asRoute(parameter);
       if (mode === 'query') {
-        result += encodeURIComponent(route === null ? String(parameter) : route.value);
+        // The query is written encoded — and only the query is.
+        if (route !== null) {
+          result += encodeURIComponent(route.value);
+        } else if (parameter instanceof URLSearchParams) {
+          result += parameter.toString();
+        } else {
+          result += encodeURIComponent(String(parameter));
+        }
         continue;
       }
       if (route !== null) {
@@ -78,8 +99,16 @@ vi.mock('@forge/api', () => {
         continue;
       }
 
+      // The path is written as it is: the real `route` does not encode a
+      // path parameter, so the caller has to write a segment it can go
+      // into. A parameter that would change the path is refused — by
+      // throwing, as the real one does.
       const text = String(parameter);
-      if (/[/?#\\]/.test(text) || text.includes('..')) {
+      if (
+        containsOneOf(DOUBLE_DOT, text) ||
+        containsOneOf(ENDS_PATH, text) ||
+        containsOneOf(DIRECTORY_PATH, text)
+      ) {
         throw new Error('Disallowing path manipulation attempt.');
       }
       result += text;
@@ -290,6 +319,22 @@ describe('the Bitbucket client', () => {
     expect(fake.calls[0]?.url).toBe(
       '/2.0/repositories/%7Bworkspace-uuid-1%7D/%7Brepo-uuid-1%7D/pullrequests/7',
     );
+  });
+
+  it('writes the braces of the uuid into the path encoded exactly once', async () => {
+    queue('bitbucket', 200, pullRequestBody());
+
+    await readPullRequest({ uuid: 'repo-uuid-1', workspace: '{workspace-uuid-1}' }, 7);
+
+    const url = fake.calls[0]?.url ?? '';
+    // The braces are encoded **once**: `%7B` and `%7D`, and never `%25` —
+    // which is what the encoding of an encoding looks like. A path that
+    // carried `%257B` would name nothing the platform knows.
+    expect(url).toContain('%7Bworkspace-uuid-1%7D');
+    expect(url).toContain('%7Brepo-uuid-1%7D');
+    expect(url).not.toContain('%25');
+    expect(url).not.toContain('{');
+    expect(url).not.toContain('}');
   });
 
   it('refuses a repository whose uuid cannot go into a path', async () => {
@@ -904,15 +949,46 @@ describe('the Bitbucket client', () => {
   });
 
   it('says the listing is a part of the tree when the tree is deeper than the bound', async () => {
-    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'one', type: 'commit_directory' }] }));
-    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'two', type: 'commit_directory' }] }));
-    queue('bitbucket', 200, JSON.stringify({ values: [{ path: 'three', type: 'commit_directory' }] }));
+    // The bound of the walk is ten levels, so a tree of eleven levels is
+    // deeper than the walk may go.
+    for (let level = 0; level <= 10; level += 1) {
+      queue(
+        'bitbucket',
+        200,
+        JSON.stringify({ values: [{ path: `level-${level}`, type: 'commit_directory' }] }),
+      );
+    }
 
     const answer = await listRepositoryPaths(repository, 'abc123');
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(false);
+  });
+
+  it('walks a tree that is nested deeper than three levels', async () => {
+    // The repository of this app is nested deeper than three levels: the
+    // walk has to reach the fourth one, or the test-evidence check is asked
+    // about a tree that was never whole.
+    for (let level = 1; level <= 3; level += 1) {
+      queue(
+        'bitbucket',
+        200,
+        JSON.stringify({ values: [{ path: `level-${level}`, type: 'commit_directory' }] }),
+      );
+    }
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'index.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.paths).toEqual(['level-1/level-2/level-3/index.ts']);
   });
 
   it('says the listing is a part of the tree when a directory cannot go into a path', async () => {
@@ -1324,19 +1400,16 @@ describe('the Bitbucket client', () => {
   });
 
   it('names the directory the walk never reached', async () => {
-    // Three levels of directories and a walk of three rounds: the directory
-    // of the third level is never read.
+    // The walk is bound to ten rounds, so the directory of the tenth level
+    // is never read — and it is named.
     fake.handlers.set('bitbucket', (url: string) => {
       const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
       const path = match === null ? '' : decodeURIComponent(match[1] ?? '');
       const depth = path === '' ? 0 : path.split('/').length;
-      if (depth === 0) {
-        return { status: 200, body: JSON.stringify({ values: [{ path: 'one', type: 'commit_directory' }] }) };
-      }
-      if (depth === 1) {
-        return { status: 200, body: JSON.stringify({ values: [{ path: 'two', type: 'commit_directory' }] }) };
-      }
-      return { status: 200, body: JSON.stringify({ values: [{ path: 'three', type: 'commit_directory' }] }) };
+      return {
+        status: 200,
+        body: JSON.stringify({ values: [{ path: `level-${depth}`, type: 'commit_directory' }] }),
+      };
     });
 
     const answer = await listRepositoryPaths(repository, 'abc123');
@@ -1344,7 +1417,9 @@ describe('the Bitbucket client', () => {
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(false);
-    expect(answer.value.unreadDirectories).toEqual(['one/two/three']);
+    expect(answer.value.unreadDirectories).toEqual([
+      'level-0/level-1/level-2/level-3/level-4/level-5/level-6/level-7/level-8/level-9',
+    ]);
   });
 
   it('says the list is a part of one when a page came back full and named no next page', async () => {

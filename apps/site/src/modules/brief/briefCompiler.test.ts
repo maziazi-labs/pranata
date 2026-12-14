@@ -9,6 +9,7 @@ import {
   REASON_COMMENTS_NOT_READABLE,
   REASON_COMMENTS_PARTIAL,
   REASON_COMMENTS_UNREADABLE,
+  REASON_BUG_HISTORY_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
   REASON_PAGE_NOT_READABLE,
   REASON_PAGE_UNREADABLE,
@@ -23,6 +24,8 @@ import {
 import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src/core/contextSlice';
 import type { JiraIssueRead } from '../../api/jira';
+import type { BugHistoryEntry } from '../../../../../src/core/riskRank';
+import { adfToText } from '../../api/adf';
 
 /**
  * The answer of a read, as the stand-ins of the clients give it.
@@ -44,6 +47,8 @@ const fake = vi.hoisted(() => ({
   comments: null as StandIn<{ comments: readonly unknown[]; complete: boolean }> | null,
   links: null as StandIn<{ links: readonly { url: string }[]; complete: boolean }> | null,
   page: null as StandIn<ConfluencePagePayload> | null,
+  history: [] as BugHistoryEntry[],
+  historyFailure: false,
 }));
 
 vi.mock('../../api/jira', () => ({
@@ -59,6 +64,41 @@ vi.mock('../../api/confluence', () => ({
   readConfluencePage: async () =>
     fake.page ?? { ok: false, failure: { code: 'unreachable', status: null } },
 }));
+
+// The compiler reads the bug history out of the database of this app, and
+// the scope of the bug is read by the helper of the attribution, which talks
+// to the model and to the store. They are stood in for, so that the rules of
+// the brief are read without a Forge runtime.
+vi.mock('@forge/sql', () => ({
+  sql: {},
+  default: {},
+}));
+
+vi.mock('@forge/llm', () => ({
+  chat: async () => ({}),
+  list: async () => [],
+}));
+
+vi.mock('../../../../../src/data/ownershipRepo', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>(
+    '../../../../../src/data/ownershipRepo',
+  );
+  return {
+    ...actual,
+    readBugHistory: async () => {
+      if (fake.historyFailure) throw new Error('the store could not answer');
+      return fake.history;
+    },
+    readBugHistoryByPrefix: async () => {
+      if (fake.historyFailure) throw new Error('the store could not answer');
+      return [];
+    },
+    readTopBugHistory: async () => {
+      if (fake.historyFailure) throw new Error('the store could not answer');
+      return fake.history;
+    },
+  };
+});
 
 /**
  * A ticket that carries its criteria in the field the app reads.
@@ -92,6 +132,7 @@ function inputsOf(over: Partial<BriefInput> = {}): BriefInput {
     linksReadable: true,
     page: null,
     pageKnown: true,
+    pageLinked: false,
     pageReadable: false,
     compiledAt: '2026-12-05T09:00:00.000Z',
     ...over,
@@ -140,6 +181,8 @@ describe('compiling the brief of a ticket', () => {
     fake.comments = null;
     fake.links = null;
     fake.page = null;
+    fake.history = [];
+    fake.historyFailure = false;
   });
 
   it('compiles the acceptance criteria of the ticket into the envelope', () => {
@@ -387,11 +430,123 @@ describe('compiling the brief of a ticket', () => {
   });
 
   it('says that the page of the ticket could not be read when the read failed', () => {
-    const answer = compileBrief(inputsOf({ pageKnown: true, pageReadable: false }));
+    // The ticket links to a page, and the page could not be read: the words
+    // of it are missing, and the panel says so.
+    const answer = compileBrief(
+      inputsOf({ pageKnown: true, pageLinked: true, pageReadable: false }),
+    );
 
     expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_PAGE_UNREADABLE,
     );
+  });
+
+  it('says nothing about a page when the ticket links to no page', () => {
+    // A ticket that links to no Confluence page has no page to read: there is
+    // nothing that was missed, and a warning about a page that was never
+    // there is a warning about nothing.
+    const answer = compileBrief(
+      inputsOf({ pageKnown: true, pageLinked: false, pageReadable: false }),
+    );
+
+    expect(answer.degradations).toEqual([]);
+    expect(answer.view.state).toBe('compiled');
+  });
+
+  it('says nothing about a page when a ticket without a page link is read', async () => {
+    // The links were read and they name no page: the ticket links to no
+    // Confluence page, and the brief compiles without a warning about a page
+    // that does not exist.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.comments = { ok: true, value: { comments: [], complete: true } };
+    fake.links = { ok: true, value: { links: [], complete: true } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.degradations).toEqual([]);
+  });
+
+  it('says that the page could not be read when the ticket links to one', async () => {
+    // The links name a page and the page could not be read: the warning is
+    // about a page that is really there.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.links = {
+      ok: true,
+      value: {
+        links: [{ url: 'https://example.atlassian.net/wiki/pages/42' }],
+        complete: true,
+      },
+    };
+    fake.page = { ok: false, failure: { code: 'unreachable', status: null } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_PAGE_UNREADABLE,
+    );
+  });
+
+  it('reads the criteria of a description that was written in rich text', () => {
+    // A ticket that keeps its criteria in a rich-text description: the
+    // criteria are written as bullets and as a checklist, and the text that
+    // reaches the compiler carries the marks of both.
+    const description = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'heading',
+          attrs: { level: 2 },
+          content: [{ type: 'text', text: 'Acceptance Criteria' }],
+        },
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'The summary names the tenant.' }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'taskList',
+          content: [
+            {
+              type: 'taskItem',
+              attrs: { state: 'DONE' },
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'The export runs in the timezone of the request.' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: { summary: 'Export the invoices', description },
+        },
+        criteriaField: null,
+      }),
+    );
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.view.criteriaCount).toBe(2);
+    expect(answer.view.brief).toContain('The summary names the tenant.');
+    expect(answer.view.brief).toContain('The export runs in the timezone of the request.');
+    // A ticket that links to no page carries no warning about a page.
+    expect(answer.degradations).toEqual([]);
   });
 
   it('calls no model and writes nothing', () => {
@@ -399,5 +554,59 @@ describe('compiling the brief of a ticket', () => {
 
     expect(answer.view.brief).not.toBeNull();
     expect(Object.keys(answer)).toEqual(['view', 'degradations']);
+  });
+});
+
+describe('the historical bug risk in the brief', () => {
+  it('carries the files that carried the most bugs', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: {
+            summary: 'The export of src/core/billing.ts is wrong',
+            description: 'The export runs in the timezone of the request.',
+            customfield_10111: ['The export names the tenant.'],
+          },
+        },
+        bugHistory: [
+          { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
+        ],
+      }),
+    );
+
+    expect(answer.view.brief).toContain('## Historical Bug Risk');
+    expect(answer.view.brief).toContain(
+      '- `src/core/billing.ts` | bugs=3 | last=2026-11-30T09:00:00.000Z',
+    );
+  });
+
+  it('carries no section when the history holds nothing', () => {
+    const answer = compileBrief(inputsOf());
+
+    expect(answer.view.brief).not.toContain('## Historical Bug Risk');
+  });
+
+  it('reads the history of the files of the ticket out of the database of the app', async () => {
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.history = [
+      { path: 'src/core/billing.ts', bugCount: 2, lastBugAt: '2026-11-30T09:00:00.000Z' },
+    ];
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.brief).toContain('- `src/core/billing.ts` | bugs=2');
+  });
+
+  it('says that it could not read the history when the store could not answer', async () => {
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.historyFailure = true;
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.brief).not.toContain('## Historical Bug Risk');
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_BUG_HISTORY_UNREADABLE,
+    );
   });
 });

@@ -10,9 +10,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fake = vi.hoisted(() => {
   const store = new Map<string, unknown>();
   const counters = { reads: 0, writes: 0 };
+  /** Every key the store was asked for. */
+  const readKeys: string[] = [];
   const kvs = {
     async get<T>(key: string): Promise<T | undefined> {
       counters.reads += 1;
+      readKeys.push(key);
       if (fake.fails) {
         throw new Error('the store could not be reached');
       }
@@ -51,6 +54,7 @@ const fake = vi.hoisted(() => {
   return {
     store,
     counters,
+    readKeys,
     kvs,
     fails: false,
     sqlFails: false,
@@ -232,7 +236,7 @@ import {
   EXPECTED_MCP_STORE,
 } from './mcpTools';
 import type { McpToolFailure, McpToolResult } from './mcpTools';
-import { prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
+import { PR_KEY_PREFIX, prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
 
 /** The repository of the pull request of the tests. */
 const REPO_UUID = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
@@ -413,13 +417,17 @@ describe('the permission of the caller', () => {
     for (const tool of tools) {
       fake.counters.reads = 0;
       fake.counters.writes = 0;
+      fake.readKeys.length = 0;
       const result = await tool.run();
 
       const failure = failureOf(result);
       expect(failure.error.code, tool.name).toBe('forbidden');
       expect(failure.error.message, tool.name).toBe(REASON_MCP_FORBIDDEN);
       // Nothing of the pull request was read: the check is before the read.
-      expect(fake.counters.reads, tool.name).toBe(0);
+      // The one read is the address of the repository, which is where the
+      // check itself is addressed to — the address is held under the
+      // repository and not under the pull request.
+      expect(fake.readKeys.filter((key) => key.startsWith(PR_KEY_PREFIX)), tool.name).toEqual([]);
       expect(fake.counters.writes, tool.name).toBe(0);
     }
   });

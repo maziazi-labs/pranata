@@ -118,7 +118,7 @@ Open a Jira issue and the Pranata Brief panel compiles the acceptance criteria, 
 179 characters (limit 220).
 
 **Screenshot** — cropped 580×330: the **Pranata Brief** panel on a Jira issue,
-with the *Copy PR Criteria Brief* button visible.
+with the compiled envelope in a code block.
 
 **2. Title**
 
@@ -167,9 +167,9 @@ Pranata is one product in two apps, because the Atlassian platform does not let 
 
 What this app does
 
-The Pranata Brief panel compiles a Jira ticket into the acceptance-criteria envelope that the pull request app checks a change against: the criteria, the rules the ticket states, and what the ticket puts out of scope. Press *Copy PR Criteria Brief* and paste the envelope into the description of the pull request. The envelope carries markers, so the pull request app reads it as a contract and not as prose.
+The Pranata Brief panel compiles a Jira ticket into the acceptance-criteria envelope that the pull request app checks a change against: the criteria, the rules the ticket states, and what the ticket puts out of scope. Copy the envelope out of the code block of the panel and paste it into the description of the pull request. The envelope carries markers, so the pull request app reads it as a contract and not as prose.
 
-The Pranata Trace panel answers a different question: when a bug arrives, who should look at it? It reads the module the report names, finds the people who carry the Jira issues about that module, shows their workload, and offers one click that assigns the bug to them. The assignment is made as the person who pressed it. The panel names no pull request — this app may not read one.
+The Pranata Trace panel answers a different question: when a bug arrives, who should look at it? It reads the module the report names, finds the people who carry the Jira issues about that module, shows their workload, and offers one click that assigns the bug to them. The assignment is made as the person who pressed it. The panel names a pull request only when this app traced the bug to one — it reads no pull request of the pull request app, which this app may not read.
 
 Behind the panel, the app attributes a bug to the pull request that probably caused it. The pull request app leaves the trail of a merged pull request in one comment on the pull request; copy that trail into the description of the ticket and this app writes its own copy of the ownership, ranks the candidates and records the pull request that probably caused the bug. The copy lives only where you put it: a bug whose lookup finds no candidate is not attributed to a guess, and the answer is ‘unknown’.
 
@@ -195,7 +195,7 @@ characters. The same frames work as the three 580×330 highlight crops.
 
 | # | Frame | Caption |
 |---|---|---|
-| 1 | The Pranata Brief panel on a Jira issue, the compiled envelope visible, the *Copy PR Criteria Brief* button visible | "The ticket, compiled into the acceptance-criteria envelope. Press Copy and paste it into the description of the pull request." (125 characters) |
+| 1 | The Pranata Brief panel on a Jira issue, the compiled envelope visible in a code block | "The ticket, compiled into the acceptance-criteria envelope. Copy it and paste it into the description of the pull request." (122 characters) |
 | 2 | A Jira Bug issue with the Pranata Trace panel open, the likely owner named with their workload | "The Pranata Trace panel names the likely owner of a bug: the people who carry the Jira issues about the module the report names." (128 characters) |
 | 3 | The Pranata Trace panel with *Assign to the owner* visible | "One click assigns the bug to that person, as the person who pressed it." (71 characters) |
 | 4 | The panel reporting that a Confluence page is unreadable, with the reason | "When a dependency is unavailable the app says so, with the reason. It never reports a pass it could not prove." (110 characters) |
@@ -210,7 +210,7 @@ that is not on the screen.
 | Second | Frame | On-screen |
 |---|---|---|
 | 0–6 | A Jira issue, the Pranata Brief panel opening | the ticket's acceptance criteria compile into the envelope |
-| 6–12 | the *Copy PR Criteria Brief* button pressed, then a pull request description carrying the envelope | the brief is pasted into the pull request |
+| 6–12 | the envelope copied out of the code block, then a pull request description carrying it | the brief is pasted into the pull request |
 | 12–19 | a Jira Bug with the Pranata Trace panel open | the likely owner is named, with their workload |
 | 19–25 | *Assign to the owner* pressed | the bug is assigned |
 | 25–30 | the Pranata Check panel of the other app, showing a check that reports what it could not read | the degradation, said out loud |
@@ -744,7 +744,7 @@ Then:
 3. An Org Admin must approve the granular Teamwork Graph scopes read:graph:issue:jira and read:graph:user:atlassian. If they are declined, the app falls back to the Jira REST and says where the workload came from — everything else works.
 4. Seed the data: a Jira ticket with explicit acceptance criteria, a Confluence page that matches the module keywords, and a Bitbucket repository with a tests/ directory.
 5. Enable the merge check: Workspace settings -> Workflow -> Custom merge checks -> Enable (this is the workspace-level control), and then Repository settings -> add the check for a target branch (this repository-level step is what actually runs it). Custom merge checks need a plan that has them; on a plan without them Bitbucket answers "upgrade to Premium to add check" and the gate never runs.
-6. Stage the brief in the pull request: open the Jira issue, open the Pranata Brief panel, press Copy PR Criteria Brief, and paste the envelope into the description of the pull request, markers included. A plain section works as well:
+6. Stage the brief in the pull request: open the Jira issue, open the Pranata Brief panel, copy the envelope out of the code block of the panel, and paste it into the description of the pull request, markers included. A plain section works as well:
    ## Acceptance Criteria (PROJ-114)
    - [ ] [AC-1] Exported invoice timestamps must use the requesting user timezone, not hardcoded UTC.
    - [ ] [AC-2] Currency conversion logic must remain in src/billing/.

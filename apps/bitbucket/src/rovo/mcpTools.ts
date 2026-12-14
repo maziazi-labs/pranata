@@ -43,6 +43,7 @@ import {
   readLastLlmRun,
   readPrFiles,
   readPrState,
+  readRepositoryAddress,
 } from '../../../../src/data/kvsStore';
 import type { CacheRead, LlmRunRead } from '../../../../src/data/kvsStore';
 import { SqlDataError, modulePrefixOf, topBugAttribution } from '../../../../src/data/ownershipRepo';
@@ -55,6 +56,7 @@ import {
   REASON_MERGE_STATE_UNREADABLE,
 } from '../modules/check/reasons';
 import { canReadPullRequest } from '../api/bitbucket';
+import { repositoryRefOf } from '../api/repositoryRef';
 import { toPanelView } from '../modules/check/panel';
 import {
   cachedReadingGuideParser,
@@ -365,6 +367,14 @@ function readTarget(
  * person's own read of the pull request, answered as the failure the tool
  * already has. `undefined` means the caller may read it.
  *
+ * The read is addressed to the workspace of the repository when the store
+ * knows it: the tool carries the uuid of the repository and nothing else,
+ * and the platform answers a repository under its workspace and its slug and
+ * never under the repository alone. The address is the one the check wrote
+ * down for the repository — under the repository, and not under the pull
+ * request: a read of the pull request's own record before the permission is
+ * checked is a read of the thing the permission is about.
+ *
  * @param repoUuid the repository the pull request is in
  * @param prId the pull request's number
  * @returns the failure to answer with, or `undefined` when the read may go on
@@ -373,7 +383,8 @@ async function callerMayNotRead(
   repoUuid: string,
   prId: number,
 ): Promise<McpToolError | undefined> {
-  const access = await canReadPullRequest({ uuid: repoUuid }, prId);
+  const address = await readRepositoryAddress(repoUuid);
+  const access = await canReadPullRequest(repositoryRefOf(repoUuid, address ?? {}), prId);
   if (access.ok) return undefined;
 
   if (access.failure.code === 'forbidden' || access.failure.code === 'not_found') {

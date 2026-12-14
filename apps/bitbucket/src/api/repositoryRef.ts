@@ -28,6 +28,7 @@
 
 import { unwrapUuid } from '../../../../src/core/uuid';
 import { readRecord, readString } from '../../../../src/api/http';
+import type { RepositoryAddress } from '../../../../src/core/types';
 
 /**
  * The repository a read is about.
@@ -63,6 +64,25 @@ export interface RepositoryRef {
    * path is written from the text here, where it is checked.
    */
   root?: string;
+}
+
+/**
+ * The repository a read is about, with the address it was given.
+ *
+ * The address is carried **only where it is known**: a field that is not
+ * known is absent, and a field that is present and empty is a name the
+ * platform does not know — which is worse than a name that is missing.
+ *
+ * @param uuid the uuid of the repository
+ * @param address where the repository lives, as far as the caller knows it
+ * @returns the reference the API is asked with
+ */
+export function repositoryRefOf(uuid: string, address: RepositoryAddress = {}): RepositoryRef {
+  const ref: RepositoryRef = { uuid };
+  if (address.workspace !== undefined) ref.workspace = address.workspace;
+  if (address.slug !== undefined) ref.slug = address.slug;
+  if (address.root !== undefined) ref.root = address.root;
+  return ref;
 }
 
 /**

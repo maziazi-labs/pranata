@@ -131,26 +131,18 @@ export const REASON_PAGE_NOT_READABLE =
 export const REASON_PAGE_UNKNOWN =
   'The Confluence page this ticket links to could not be named.';
 
-/** The button that takes the brief to the clipboard. */
-export const BUTTON_COPY_BRIEF = 'Copy PR Criteria Brief';
-
 /** The label of the text the panel shows above the brief. */
 export const LABEL_BRIEF = 'The brief of this ticket';
 
 /**
- * The sentence the panel shows while the brief is being copied.
- */
-export const REASON_BRIEF_COPYING = 'Copying the brief…';
-
-/** The clipboard took the brief. */
-export const REASON_BRIEF_COPIED = 'Copied to the clipboard.';
-
-/**
- * The clipboard was not reachable.
+ * The bug history of the files of the ticket could not be read.
  *
- * The brief is on the screen either way, so the person can take it by hand.
+ * The brief carries a section of the files that carried bugs before, and the
+ * section is read out of the database of this app. A history that could not
+ * be read is not a history of no bugs: the brief says that it does not know.
  */
-export const REASON_BRIEF_COPY_FAILED = "Couldn't reach the clipboard — copy the text above.";
+export const REASON_BUG_HISTORY_UNREADABLE =
+  "Couldn't read the bug history of the files — the brief carries no historical risk.";
 
 /**
  * The sentence the panel shows when the answer did not come.

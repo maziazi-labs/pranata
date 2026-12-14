@@ -27,6 +27,7 @@
  */
 
 import { upsertPullRequestComment } from '../../api/bitbucket';
+import { repositoryRefOf } from '../../api/repositoryRef';
 import { normalizePath } from '../../../../../src/core/pathOrder';
 import {
   markOutdatedWithMain,
@@ -672,7 +673,7 @@ async function writeComment(
       };
     }
     try {
-      return await writeCommentUnderClaim(repoUuid, prId, body, remembered, claim);
+      return await writeCommentUnderClaim(repoUuid, prId, body, remembered, claim, merged);
     } finally {
       if (claim.kind === 'taken') {
         // The claim is given back, so the next run of this pull request can
@@ -697,6 +698,7 @@ async function writeComment(
  * @param body the text of the comment
  * @param remembered the record of the comment, as it was read before the claim
  * @param claim what taking the claim came to
+ * @param merged the pull request that landed, with the address of its repository
  * @returns what was written, and the part that has to be said out loud
  */
 async function writeCommentUnderClaim(
@@ -705,6 +707,7 @@ async function writeCommentUnderClaim(
   body: string,
   remembered: OverlapCommentRead,
   claim: OverlapClaimOutcome,
+  merged: MergedPullRequest,
 ): Promise<CommentWrite> {
   // Under the claim, the record is read again: the run that holds the claim
   // may have written the very same words in the meantime, and a comment that
@@ -731,7 +734,12 @@ async function writeCommentUnderClaim(
   // one, so the log names what actually failed.
   const unread = current.kind === 'unreadable' || current.kind === 'unavailable';
   const existingId = current.kind === 'found' ? current.record.commentId : null;
-  const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existingId);
+  const written = await upsertPullRequestComment(
+    repositoryRefOf(repoUuid, merged),
+    prId,
+    body,
+    existingId,
+  );
   if (!written.ok) {
     return { ok: false, reason: written.failure.code };
   }

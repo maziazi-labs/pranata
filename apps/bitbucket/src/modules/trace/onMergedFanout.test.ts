@@ -452,6 +452,10 @@ describe('the fan-out of the merge event', () => {
         repoUuid: REPO_UUID,
         prId: PR_ID,
         files: ['src/export/report.ts', 'src/export/report.test.ts'],
+        // The address of the repository comes with the pull request that
+        // landed: the platform answers a repository under its workspace and
+        // its slug and never under the repository alone.
+        root: 'ws/repo',
       },
     ]);
   });
@@ -606,6 +610,28 @@ describe('the fan-out of the merge event', () => {
       record?.summary,
     ].join(' ');
     expect(new TextEncoder().encode(row).length).toBeLessThanOrEqual(MAX_OWNERSHIP_BYTES);
+  });
+
+  it('writes no summary when the other parts of the row leave no room for one', async () => {
+    // The row is bound to a number of bytes, and the other parts of it are
+    // longer than the row: there is no room for a summary at all. A summary
+    // that is cut to a room of no bytes is cut for ever, and the handler
+    // spins until the platform kills it.
+    clients.ownership = ownership({
+      value: {
+        authorId: 'a'.repeat(MAX_OWNERSHIP_BYTES + 1),
+        reviewerId: null,
+        title: 'PROJ-114: the export writes one file per invoice',
+        description: '',
+        updatedOn: '2026-12-01T10:00:00.000Z',
+      },
+    });
+
+    await onMergedFanout(event());
+
+    const record = writtenOwnership()[0];
+    expect(record).toBeDefined();
+    expect(record?.summary).toBe('');
   });
 
   it('names no author when the platform says none', async () => {

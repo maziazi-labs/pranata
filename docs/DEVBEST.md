@@ -89,9 +89,10 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 - The interface names the file, the Jira key and the page, and says what to
   do next — including on the **first** run, when the app has never seen the
   repository.
-- The copy button copies **the things to fix** and **the brief**, and it is a
-  helper and never a promise: a clipboard that is out of reach costs the
-  person nothing.
+- The things to fix and the brief are shown in code blocks: a page that
+  renders natively has no clipboard of the browser of its own, and a button
+  that always fails is worse than no button at all — the text is on the
+  screen, and a person takes it by hand.
 - The wording is written down once, in the `reasons.ts` of each module, and
   the codes travel beside the sentences so a cause is in the logs without
   being a sentence of its own.
@@ -169,9 +170,10 @@ and where a piece of it is not in production, this write-up says so.**
   pull requests holds no site scope at all, and the app that reads the site
   holds no pull request scope.
 - **A judge can check the claim of honesty itself:** the **Pranata Trace**
-  panel of a Jira issue **names no pull request**, and says nothing about
-  one — the site app may not read Bitbucket at all. It answers the question
-  it *can* answer: who likely owns this bug.
+  panel of a Jira issue names **no pull request of the pull request app** —
+  the site app may not read Bitbucket at all. It names only the pull request
+  **this app traced the bug to**, out of its own database, and it answers the
+  question it *can* answer: who likely owns this bug.
 
 ## 6. Presentation (20%)
 

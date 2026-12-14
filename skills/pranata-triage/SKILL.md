@@ -184,8 +184,9 @@ trigger and writes into the app's own database. The **Bug Trace panel** of
 the Jira issue is where the app answers a person — it shows the modules the
 report names, the likely owner of the bug, their live workload (read from
 Teamwork Graph as the person who is looking, with an honest fallback to Jira
-REST), and the **Assign** button. The page names **no pull request**: the
-pull request that caused the bug is not what the panel shows.
+REST), and the **Assign** button. The page names a pull request **only when this
+app traced the bug to one**, out of its own database: it reads no pull
+request of the pull request app.
 
 **You never press the Assign button.** The assignment is made by a person,
 with the permissions of the person who pressed it. The same holds for every

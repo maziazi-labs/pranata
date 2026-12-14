@@ -147,7 +147,7 @@ export const EXPECTED_MCP_DETAIL_LEVEL = "detailLevel is 'compact' or 'full'.";
  * for the app — so that the answer never says whether the ticket is there.
  */
 export const REASON_MCP_FORBIDDEN =
-  "Couldn't compile the brief — the caller has no permission on this ticket, or the app was given no consent to read it; see apps/site/src/rovo/README.md.";
+  "Couldn't compile the brief — the caller has no permission on this ticket, or the app was given no consent to read it.";
 
 /** The sentence that says the access to the ticket could not be checked. */
 export const REASON_MCP_ACCESS_UNKNOWN =
