@@ -10,11 +10,17 @@
  *   the panel's own rules (`toPanelView`). The agent decides nothing of its
  *   own about a pull request, and it never re-implements a key, a digest or
  *   a verdict shape: the store and the core own those.
- * - **The check runs only on a miss.** A pull request the app has already
- *   checked is answered out of the store: no model, no token, no call. A
- *   pull request nobody has checked is checked — the way the panel's button
- *   checks it, with the same reader and the same pipeline — and the answer
- *   is what that check produced.
+ * - **The agent reads; it never runs the check.** A pull request the app has
+ *   already checked is answered out of the store: no model, no token, no
+ *   call. A pull request nobody has checked is **not** checked here: the
+ *   action the agent calls is a read (`actionVerb: GET`), and a read does
+ *   not spend a credit and does not write what the check found. The answer
+ *   is the panel's own "not checked" answer, with the place where the check
+ *   is run beside it.
+ * - **The person is asked before anything is read.** The app holds the site's
+ *   own read permission, so a read made as the app would answer "yes" to
+ *   everybody. The platform's read of the pull request, made **as the
+ *   person**, is the only proof of permission there is (ECOHELP-195876).
  * - **A thing that could not be told is `unknown`.** A store that could not
  *   be read, a request that named no pull request, a check that could not
  *   run and a run that fell over are all `unknown` with the reason named.
@@ -37,25 +43,20 @@
  */
 
 import type { PanelAnswer, PanelStateRead } from '../../../../src/core/checkPanel';
-import { verdictFindings } from '../../../../src/core/checkVerdict';
 import { issueKeyIn } from '../../../../src/core/issueKey';
 import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../src/core/panelContext';
 import type { CheckOutcome, Degradation, PullRequestStatus, PrRef } from '../../../../src/core/types';
 import { unwrapUuid } from '../../../../src/core/uuid';
 import {
-  actionScope,
-  eventScope,
-  pressScope,
   readAuditCache,
   readLastLlmRun,
   readPrState,
 } from '../../../../src/data/kvsStore';
-import type { CacheRead, LlmRunRead, WriteScope } from '../../../../src/data/kvsStore';
+import type { CacheRead, LlmRunRead } from '../../../../src/data/kvsStore';
 import { cachedAuditParser } from '../../../../src/llm/schemas';
 import type { CachedAudit, PrAudit } from '../../../../src/llm/schemas';
 import { toPanelView } from '../modules/check/panel';
-import { runCheck } from '../modules/check/pipeline';
-import type { CheckRunResult } from '../modules/check/pipeline';
+import { readAccessOf } from '../modules/readAccess';
 
 /**
  * The state-mutating actions the agent refuses to carry out.
@@ -72,10 +73,9 @@ export type MutatingAction = (typeof MUTATING_ACTIONS)[number];
  * Where the answer came from.
  *
  * - `cache` — the store already held the verdict; nothing was run.
- * - `check` — the check ran, because the store held nothing.
  * - `none` — no verdict could be read at all.
  */
-export type AnswerSource = 'cache' | 'check' | 'none';
+export type AnswerSource = 'cache' | 'none';
 
 /** The request of the agent, as it was read. */
 export interface AgentRequest {
@@ -119,11 +119,39 @@ export interface AgentAnswer {
 export const REASON_AGENT_NO_TARGET =
   "Couldn't check this one — the agent could not tell which pull request this is about.";
 
-export const REASON_AGENT_NO_SCOPE =
-  "Couldn't check this one — the check could not be run from this chat, because the request carried no action marker.";
+/**
+ * The person may not read this pull request.
+ *
+ * The agent reads the app's own cache, and the app holds the site's own read
+ * permission — so the platform is asked **as the person** before anything is
+ * read. The sentence names neither the pull request nor the cause of the
+ * refusal: a pull request that is not there and a pull request the person
+ * may not see are the same answer.
+ */
+export const REASON_AGENT_REFUSED =
+  "Couldn't check this one — this pull request is not available to you.";
 
-export const REASON_AGENT_RUN_FAILED =
-  "Couldn't check this one — the check could not be run.";
+/**
+ * The app could not check whether the person may read this pull request.
+ *
+ * The platform did not answer, so nothing is known about this person's
+ * permission. It is not a refusal: the agent says that the check did not
+ * happen rather than pretending the person was turned away.
+ */
+export const REASON_AGENT_UNVERIFIED =
+  "Couldn't check this one — the app could not check your access to this pull request.";
+
+/**
+ * The check has not run for this pull request.
+ *
+ * The action the agent calls is a **read**: it reads the app's own cache
+ * (`actionVerb: GET`). It does not run the check — a run spends a credit and
+ * writes down what the check found, and an action that reads may do neither.
+ * So a pull request nobody checked is answered with the panel's own "not
+ * checked" answer and with the place where the check is run.
+ */
+export const REASON_AGENT_NOT_CHECKED =
+  "The check has not run for this pull request yet — run it from the pull request panel; this agent only reads what the check already decided.";
 
 export const REASON_AGENT_FAILED =
   "Couldn't check this one — the app could not answer.";
@@ -290,6 +318,20 @@ async function answer(input: unknown): Promise<AgentAnswer> {
   }
 
   const target = request.pr;
+
+  // The person is asked before anything is read. The app holds the site's
+  // own read permission, so a read made as the app would answer "yes" to
+  // everybody — the platform's read of the pull request, made **as the
+  // person**, is the only proof of permission there is
+  // (ECOHELP-195876).
+  const access = await readAccessOf(target.repoUuid, target.prId);
+  if (access !== 'allowed') {
+    return unknownAnswer(
+      target,
+      access === 'refused' ? REASON_AGENT_REFUSED : REASON_AGENT_UNVERIFIED,
+    );
+  }
+
   const read = await readPrState(target.repoUuid, target.prId);
 
   if (read.kind === 'found') {
@@ -307,69 +349,19 @@ async function answer(input: unknown): Promise<AgentAnswer> {
     return answerFrom(panelAnswerOf(read, []), EMPTY_GROUNDING, 'none', target, []);
   }
 
-  // **The cache miss.** Nobody has checked this pull request, so the check
-  // runs — the way the panel's button runs it: the same reader, the same
-  // pipeline, the cooldown of the burst of pushes ignored.
-  const scope = scopeOf(input);
-  if (scope === null) {
-    // The app hands out three scopes and only three, and a request that
-    // carries none of their markers is not a request the app may write for.
-    // The agent says so rather than writing without one.
-    return unknownAnswer(target, REASON_AGENT_NO_SCOPE);
-  }
-
-  let result: CheckRunResult;
-  try {
-    result = await runCheck({
-      repository: { uuid: target.repoUuid },
-      pr: { repoUuid: target.repoUuid, prId: target.prId },
-      scope,
-      bypassCooldown: true,
-    });
-  } catch (error) {
-    console.warn(`pranata: the rovo agent could not run the check: ${messageOf(error)}`);
-    const after = await readPrState(target.repoUuid, target.prId);
-    return answerFrom(
-      panelAnswerOf(after, []),
-      EMPTY_GROUNDING,
-      'check',
-      target,
-      [{ status: 'unknown', reason: REASON_AGENT_RUN_FAILED }],
-    );
-  }
-
-  // The state is read again, because the run may have written it: the answer
-  // is what the store holds now, not what it held before.
-  const after = await readPrState(target.repoUuid, target.prId);
-  const grounding = await readGrounding(target);
+  // **The cache miss.** Nobody has checked this pull request. The action the
+  // agent calls is a **read** — it reads the app's own cache, and it reads
+  // nothing else. It does not run the check: a run spends a credit and
+  // writes down what the check found, and an action that reads may do
+  // neither. So the answer is the panel's own "not checked" answer, with the
+  // place where the check is run beside it.
   return answerFrom(
-    panelAnswerOf(after, result.degradations),
-    withVerdictKeys(grounding, result),
-    'check',
+    panelAnswerOf(read, []),
+    EMPTY_GROUNDING,
+    'none',
     target,
-    result.degradations,
+    [{ status: 'unknown', reason: REASON_AGENT_NOT_CHECKED }],
   );
-}
-
-/**
- * The grounding of a run, with the tickets the run's own verdict names.
- *
- * The findings of the check carry the key of the ticket they are about, so
- * the key is exact here: the run read the ticket, and the key it found is
- * the one the answer names.
- *
- * @param grounding what the cached verdict is about
- * @param result what the run concluded
- * @returns the grounding, with the tickets of the run
- */
-function withVerdictKeys(grounding: Grounding, result: CheckRunResult): Grounding {
-  const keys: string[] = [...grounding.jiraKeys];
-  for (const finding of verdictFindings(result.verdict)) {
-    if (finding.issueKey !== undefined) {
-      keys.push(finding.issueKey);
-    }
-  }
-  return { ...grounding, jiraKeys: unique(keys) };
 }
 
 /**
@@ -417,6 +409,28 @@ async function refusal(request: AgentRequest): Promise<AgentAnswer> {
       status: null,
       failures: [],
       pr: null,
+      source: 'none',
+      files: [],
+      jiraKeys: [],
+      confluenceTitles: [],
+      degradations: [],
+      panel: null,
+    };
+  }
+
+  // The person is asked before the verdict is read: the app holds the site's
+  // own read permission, so a read made as the app would answer "yes" to
+  // everybody — the platform's read of the pull request, made **as the
+  // person**, is the only proof of permission there is (ECOHELP-195876).
+  const access = await readAccessOf(request.pr.repoUuid, request.pr.prId);
+  if (access !== 'allowed') {
+    const refusal = `${reason}\n${access === 'refused' ? REASON_AGENT_REFUSED : REASON_AGENT_UNVERIFIED}`;
+    return {
+      answer: refusal,
+      outcome: 'unknown',
+      status: null,
+      failures: [],
+      pr: request.pr,
       source: 'none',
       files: [],
       jiraKeys: [],
@@ -672,74 +686,6 @@ function groundingLines(grounding: Grounding): string[] {
     lines.push(`- Confluence pages: ${grounding.confluenceTitles.join(', ')}`);
   }
   return lines;
-}
-
-/**
- * The scope the check runs under, when the request carries one.
- *
- * The app hands out three scopes and only three: the scope of an event, the
- * scope of an action and the scope of a press. The agent is not an event
- * handler and it is not the panel, so the scope it may take is the one of
- * an action — a person asked in chat and the platform marked the request as
- * one — or the one of a press, when the request names the panel's own
- * button. A request that carries no marker of its own gets no scope, and
- * the agent says that it could not run the check rather than writing
- * without one.
- *
- * @param input what the platform delivered
- * @returns the scope, or `null` when the request carries none
- */
-function scopeOf(input: unknown): WriteScope | null {
-  const root = record(input);
-  const payload = root === null ? {} : (record(root['payload']) ?? root);
-
-  try {
-    return pressScope({ payload });
-  } catch {
-    // The request names no button of the panel.
-  }
-
-  const marker = actionMarkerOf(payload);
-  if (marker !== null) {
-    try {
-      return actionScope({ payload: { actionId: marker } });
-    } catch {
-      // The store refused the scope.
-    }
-  }
-
-  try {
-    return eventScope(payload);
-  } catch {
-    // The request is not a pull request event.
-  }
-
-  return null;
-}
-
-/**
- * The marker of an action, wherever the request carries it.
- *
- * The platform marks the request it delivered, and the marker may sit at
- * the top of the payload or under `extension`. Only a marker the request
- * actually carries is read: the agent never writes one of its own, because
- * a marker is the platform's word for "a person asked".
- *
- * @param payload what the request carries
- * @returns the marker, or `null` when the request carries none
- */
-function actionMarkerOf(payload: Record<string, unknown>): string | null {
-  const extension = record(payload['extension']);
-  for (const field of ['actionId', 'actionToken', 'actionVerb']) {
-    for (const source of [payload, extension]) {
-      if (source === null) continue;
-      const value = source[field];
-      if (typeof value === 'string' && value.length > 0) {
-        return value;
-      }
-    }
-  }
-  return null;
 }
 
 /**

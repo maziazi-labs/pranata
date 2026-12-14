@@ -327,6 +327,31 @@ export const REASON_PANEL_NO_TARGET =
 export const REASON_PANEL_RUN_FAILED = "Couldn't run the check — the app could not answer.";
 
 /**
+ * The person may not read this pull request.
+ *
+ * The panel answers about a pull request, and it answers it to a person. The
+ * app holds the site's own read permission, so a read made as the app would
+ * say yes to everybody — the panel asks the platform as the **person**
+ * instead, and a pull request that person may not see is one sentence.
+ *
+ * The sentence says nothing about the pull request: a pull request that is
+ * not there and a pull request the person may not see are the same answer,
+ * so the panel does not tell a caller which of the two it was.
+ */
+export const REASON_PANEL_REFUSED =
+  "Couldn't check this one — this pull request is not available to you.";
+
+/**
+ * The app could not check whether the person may read this pull request.
+ *
+ * The platform did not answer, so nothing is known about this person's
+ * permission. It is not a refusal: the panel says that the check did not
+ * happen rather than pretending the person was turned away.
+ */
+export const REASON_PANEL_UNVERIFIED =
+  "Couldn't check this one — the app could not check your access to this pull request.";
+
+/**
  * The list of the open pull requests could not be read whole.
  *
  * The Watch module compares the open pull requests with each other — the

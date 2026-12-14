@@ -142,13 +142,30 @@ vi.mock('../modules/check/pipeline', () => ({
   },
 }));
 
+/**
+ * The access guard, stood in for.
+ *
+ * The guard asks the platform — **as the person** — whether the person may
+ * read the pull request. The stand-in answers what the test arranged, so
+ * the agent's own rule (ask before anything is read) is what is under test
+ * here.
+ */
+const access = vi.hoisted(() => ({
+  result: 'allowed' as 'allowed' | 'refused' | 'unverified',
+}));
+
+vi.mock('../modules/readAccess', () => ({
+  readAccessOf: async () => access.result,
+}));
+
 import {
   answerAgent,
   handler,
   readAgentRequest,
-  REASON_AGENT_NO_SCOPE,
+  REASON_AGENT_NOT_CHECKED,
   REASON_AGENT_NO_TARGET,
-  REASON_AGENT_RUN_FAILED,
+  REASON_AGENT_REFUSED,
+  REASON_AGENT_UNVERIFIED,
 } from './agent';
 import { readPanelAnswer } from '../modules/check/panel';
 import { prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
@@ -256,6 +273,7 @@ beforeEach(() => {
   pipeline.throws = false;
   pipeline.writes = true;
   pipeline.findings.length = 0;
+  access.result = 'allowed';
 });
 
 describe('a pull request the app has already checked', () => {
@@ -340,55 +358,60 @@ describe('the grounding of the answer', () => {
 });
 
 describe('a pull request nobody has checked', () => {
-  it('is checked, and the answer is what the check produced', async () => {
+  it('is not checked by the agent, and says where the check is run', async () => {
+    // The action the agent calls is a read: it reads the app's own cache and
+    // nothing else. A run spends a credit and writes down what the check
+    // found, and a read may do neither.
     const answer = await answerAgent(request('Audit PR #7'));
 
-    expect(pipeline.calls).toHaveLength(1);
-    const call = pipeline.calls[0] as {
-      repository: { uuid: string };
-      pr: { repoUuid: string; prId: number };
-      scope: { kind: string };
-      bypassCooldown?: boolean;
-    };
-    expect(call.repository).toEqual({ uuid: REPO_UUID });
-    expect(call.pr).toEqual(TARGET);
-    expect(call.bypassCooldown).toBe(true);
-    expect(call.scope.kind).toBe('action');
-
-    expect(answer.source).toBe('check');
-    expect(answer.outcome).toBe('fail');
-    expect(answer.failures).toEqual([
-      'No test file changed alongside `src/billing/invoice.ts`.',
+    expect(pipeline.calls).toHaveLength(0);
+    expect(fake.chatCalls).toHaveLength(0);
+    expect(fake.counters.writes).toBe(0);
+    expect(answer.source).toBe('none');
+    expect(answer.outcome).toBe('unknown');
+    expect(answer.degradations).toEqual([
+      { status: 'unknown', reason: REASON_AGENT_NOT_CHECKED },
     ]);
+    expect(answer.answer).toContain(REASON_AGENT_NOT_CHECKED);
   });
 
   it('says what the check could not tell', async () => {
-    pipeline.degradations.push({ status: 'unknown', reason: "Couldn't check this one — the model could not be reached." });
-
     const answer = await answerAgent(request('Audit PR #7'));
 
     expect(answer.degradations).toHaveLength(1);
-    expect(answer.answer).toContain("Couldn't check this one — the model could not be reached.");
+    expect(answer.answer).toContain(REASON_AGENT_NOT_CHECKED);
   });
 
-  it('names the ticket the check found, exactly', async () => {
-    pipeline.findings.push({ issueKey: 'PROJ-114' });
+  it('names no ticket of a check that never ran', async () => {
+    const answer = await answerAgent(request('Audit PR #7'));
+
+    expect(answer.jiraKeys).toEqual([]);
+  });
+});
+
+describe('the permission of the person', () => {
+  it('is asked before the verdict is read', async () => {
+    access.result = 'refused';
+    storeState(7, state());
 
     const answer = await answerAgent(request('Audit PR #7'));
 
-    expect(answer.jiraKeys).toEqual(['PROJ-114']);
+    // The state of a pull request the person may not see is not read for
+    // them, and the answer names neither the pull request nor the cause.
+    expect(fake.counters.reads).toBe(0);
+    expect(answer.outcome).toBe('unknown');
+    expect(answer.answer).toBe(REASON_AGENT_REFUSED);
   });
 
-  it('is not checked when the request carries no action marker', async () => {
-    const answer = await answerAgent({
-      payload: { message: 'Audit PR #7' },
-      context: context(),
-    });
+  it('says that the app could not check the access when it could not', async () => {
+    access.result = 'unverified';
+    storeState(7, state());
 
-    expect(pipeline.calls).toHaveLength(0);
+    const answer = await answerAgent(request('Audit PR #7'));
+
+    expect(fake.counters.reads).toBe(0);
     expect(answer.outcome).toBe('unknown');
-    expect(answer.answer).toBe(REASON_AGENT_NO_SCOPE);
-    expect(answer.degradations).toEqual([{ status: 'unknown', reason: REASON_AGENT_NO_SCOPE }]);
+    expect(answer.answer).toBe(REASON_AGENT_UNVERIFIED);
   });
 });
 
@@ -410,9 +433,11 @@ describe('a failure that cannot be resolved', () => {
 
     const answer = await answerAgent(request('Audit PR #7'));
 
-    expect(pipeline.calls).toHaveLength(1);
+    // The agent does not run the check at all, so a check that would fall
+    // over is not a path the agent walks.
+    expect(pipeline.calls).toHaveLength(0);
     expect(answer.outcome).toBe('unknown');
-    expect(answer.answer).toContain(REASON_AGENT_RUN_FAILED);
+    expect(answer.answer).toContain(REASON_AGENT_NOT_CHECKED);
     expect(answer.answer).not.toContain('Cleared');
   });
 

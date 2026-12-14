@@ -26,6 +26,11 @@
  * - **A step that failed is named, and the steps that landed are named
  *   too.** A pull request that was approved and whose comment did not post
  *   is a partial outcome, and it is reported as one — never as a success.
+ * - **The writes run as the Lead.** The approval and the comment are made
+ *   under the name of the person who confirmed them, so the platform
+ *   attributes them to that person and refuses them when that person may not
+ *   approve (ECOHELP-195876). A decision nobody made is not made as the
+ *   app.
  * - **The split is proposed, not created.** This app is the Bitbucket app:
  *   one manifest cannot carry the Bitbucket scopes together with the Jira
  *   ones, so the app approves the pull request and posts the proposed
@@ -438,7 +443,7 @@ async function carryOutSplit(
   input: ConfirmLeadDecisionInput,
   steps: LeadStep[],
 ): Promise<LeadDecisionResult> {
-  const approved = await approvePullRequest(input.repository, input.proposal.pr.prId);
+  const approved = await approvePullRequest(input.repository, input.proposal.pr.prId, 'user');
   if (!approved.ok) {
     steps.push({ step: 'approve', ok: false, reason: REASON_LEAD_APPROVE_FAILED });
     return { outcome: 'unknown', steps, status: null, comment: null };
@@ -446,7 +451,12 @@ async function carryOutSplit(
   steps.push({ step: 'approve', ok: true, reason: null });
 
   const comment = input.proposal.plan.comment;
-  const posted = await postPullRequestComment(input.repository, input.proposal.pr.prId, comment);
+  const posted = await postPullRequestComment(
+    input.repository,
+    input.proposal.pr.prId,
+    comment,
+    'user',
+  );
   if (!posted.ok) {
     steps.push({ step: 'comment', ok: false, reason: REASON_LEAD_COMMENT_FAILED });
     return { outcome: 'approved-and-split', steps, status: null, comment: null };
@@ -497,7 +507,12 @@ async function carryOutFix(
   steps.push({ step: 'state', ok: true, reason: null });
 
   const comment = input.proposal.plan.comment;
-  const posted = await postPullRequestComment(input.repository, input.proposal.pr.prId, comment);
+  const posted = await postPullRequestComment(
+    input.repository,
+    input.proposal.pr.prId,
+    comment,
+    'user',
+  );
   if (!posted.ok) {
     steps.push({ step: 'comment', ok: false, reason: REASON_LEAD_COMMENT_FAILED });
     return { outcome: 'sent-back', steps, status: 'RETURNED_FOR_FIX', comment: null };

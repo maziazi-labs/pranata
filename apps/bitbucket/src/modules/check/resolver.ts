@@ -20,10 +20,14 @@
  * careful one:
  *
  * - **The pull request comes from the server's own context.** The words of
- *   the page are a fallback for the **read**: a page that cannot read its
- *   context may still ask about a pull request. A write is different — it
- *   spends a credit and it writes down what the check found — so it is only
- *   made for a pull request the server itself knows.
+ *   the page are **not** a fallback, for the read as well as for the write:
+ *   the page is not trusted to name a pull request, and a pull request named
+ *   by the page would be one the app reads for a person who may not read it
+ *   (ECOHELP-195876).
+ * - **The person is asked before anything is read.** The app holds the
+ *   site's own read permission, so a read made as the app would answer
+ *   "yes" to everybody. The platform's own read of the pull request, made
+ *   **as the person**, is the only proof of permission there is.
  * - **The action that was pressed has to be the panel's own.** A request
  *   that names another action is refused: the page names the action it
  *   pressed, and a name the app does not know is not a press of its button.
@@ -57,15 +61,17 @@ import {
   readPanelContextTarget,
 } from '../../../../../src/core/panelContext';
 import type { PanelPayload } from '../../../../../src/core/panelContext';
+import { readAccessOf } from '../readAccess';
+import type { PullRequestAccess } from '../readAccess';
 import {
   failedPressWithoutTarget,
   failedRunAnswer,
   noTargetAnswer,
-  panelTargetOf,
   pressScopeOf,
   readPanelAnswer,
   runCheckNow,
 } from './panel';
+import { PANEL_BADGE_UNKNOWN, REASON_PANEL_REFUSED, REASON_PANEL_RUN_FAILED, REASON_PANEL_UNVERIFIED } from './reasons';
 import { defineForgetSurface } from '../trace/resolver';
 
 const resolver = new Resolver();
@@ -74,17 +80,27 @@ const resolver = new Resolver();
  * Reads what the check wrote about a pull request.
  *
  * The pull request is the one the **server** knows: the context of the
- * platform names the pull request the panel was opened for, and the words
- * of the page are only a fallback.
+ * platform names the pull request the panel was opened for. The words of the
+ * page are **not** a fallback here — the page is not trusted to name a pull
+ * request, and a target that came from it would be a target the app reads
+ * for a person who may not read it (ECOHELP-195876).
  *
- * The read is held by the module: a store that fell over is a read that
- * could not be made, and the module answers with the sentence that says the
+ * The person is asked before anything is read: the app holds the site's own
+ * read permission, so only the platform's read **as the person** says whether
+ * this person may see this pull request.
+ *
+ * The read is held by the module: a store that fell over is a read that could
+ * not be made, and the module answers with the sentence that says the
  * app could not read what it remembers.
  */
-resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ payload, context }) => {
-  const target = panelTargetOf(payload, context);
+resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ context }) => {
+  const target = readPanelContextTarget(context);
   if (target === null) {
     return noTargetAnswer();
+  }
+  const access = await readAccessOf(target.repoUuid, target.prId);
+  if (access !== 'allowed') {
+    return refusedAnswer(access);
   }
   return readPanelAnswer(target);
 });
@@ -115,7 +131,7 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
     // The request names no action of the panel: nothing was pressed, and
     // the run is not made. The state the pull request has is still the
     // state it has.
-    return failedPressAnswer(request.payload, request.context);
+    return failedPressAnswer(request.context);
   }
   // The write path names the pull request from the server's own context.
   // The words of the page may name another pull request, and a write is
@@ -127,7 +143,14 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
     // showing is still the state the pull request has — it is read again
     // through the same target the read path used — and the sentence that
     // says the run did not happen is said beside it.
-    return failedPressAnswer(request.payload, request.context);
+    return failedPressAnswer(request.context);
+  }
+  // The person is asked before the run: a run spends a credit and writes
+  // down what the check found, and it is made for a pull request the person
+  // who pressed the button may read.
+  const access = await readAccessOf(target.repoUuid, target.prId);
+  if (access !== 'allowed') {
+    return refusedAnswer(access, true);
   }
   const scope = pressScopeOf(request);
   return runCheckNow(target, scope);
@@ -151,20 +174,18 @@ export const handler = resolver.getDefinitions();
 /**
  * What the panel shows when a press did not happen.
  *
- * The state the panel was showing is still the state the pull request has:
- * it is read again through the **same target the read path used** — the
- * server's own context first, the words of the page as a fallback — and the
- * sentence that says the run did not happen is said beside it. A press that
- * could not be made never takes the state of the pull request with it: the
- * panel keeps what it had, and says that the run they asked for did not
- * happen.
+ * The state the pull request was showing is still the state the pull request
+ * has: it is read again through the **same target the read path used** — the
+ * server's own context — and the sentence that says the run did not happen
+ * is said beside it. A press that could not be made never takes the state of
+ * the pull request with it: the panel keeps what it had, and says that the
+ * run they asked for did not happen.
  *
- * @param payload what the page sent
  * @param context the context the platform delivered
  * @returns what the panel shows, and what the run could not tell
  */
-async function failedPressAnswer(payload: unknown, context: unknown): Promise<PanelAnswer> {
-  const target = panelTargetOf(payload, context);
+async function failedPressAnswer(context: unknown): Promise<PanelAnswer> {
+  const target = readPanelContextTarget(context);
   if (target === null) {
     // Nothing names a pull request at all: there is no state to keep, and the
     // panel says both things — that it could not tell which pull
@@ -172,4 +193,36 @@ async function failedPressAnswer(payload: unknown, context: unknown): Promise<Pa
     return failedPressWithoutTarget();
   }
   return failedRunAnswer(target);
+}
+
+/**
+ * What the panel shows when the person may not read the pull request.
+ *
+ * The pull request is not read at all: the state of a pull request the person
+ * may not see is not read for them, and the answer says why in one sentence
+ * that names neither the pull request nor the cause of the refusal.
+ *
+ * @param access what the app could learn about the person's access
+ * @param pressed whether a button was pressed, and the run did not happen
+ * @returns what the panel shows
+ */
+function refusedAnswer(access: PullRequestAccess, pressed: boolean = false): PanelAnswer {
+  const reason = access === 'refused' ? REASON_PANEL_REFUSED : REASON_PANEL_UNVERIFIED;
+  const degradations = pressed
+    ? [
+        { status: 'unknown' as const, reason },
+        { status: 'unknown' as const, reason: REASON_PANEL_RUN_FAILED },
+      ]
+    : [{ status: 'unknown' as const, reason }];
+  return {
+    view: {
+      outcome: 'unknown',
+      badge: PANEL_BADGE_UNKNOWN,
+      headline: reason,
+      failures: [],
+      checkedAt: null,
+      status: null,
+    },
+    degradations,
+  };
 }

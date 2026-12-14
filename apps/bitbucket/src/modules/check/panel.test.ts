@@ -4,7 +4,6 @@ import {
   failedPressWithoutTarget,
   failedRunAnswer,
   noTargetAnswer,
-  panelTargetOf,
   pressScopeOf,
   readPanelAnswer,
   runCheckNow,
@@ -188,11 +187,6 @@ function storeState(prId: number, value: Record<string, unknown>): void {
   fake.store.set(prStateKey(BARE_REPO_UUID, prId), value);
 }
 
-/** A context that names the pull request of the tests. */
-function context(prId: number = 7, uuid: string = `{${BARE_REPO_UUID}}`): unknown {
-  return { extension: { pullRequest: { id: prId }, repository: { uuid } } };
-}
-
 beforeEach(() => {
   fake.store.clear();
   fake.counters.reads = 0;
@@ -207,38 +201,6 @@ beforeEach(() => {
   pipeline.throws = false;
   pipeline.thrown = 'the pipeline fell over in a way nobody planned for';
   pipeline.writes = true;
-});
-
-describe('the pull request the panel is about', () => {
-  it('is the one the server knows', () => {
-    // What the platform delivered wins over the words of the page: the page
-    // may be stale, and the server is the one that addresses the store.
-    const target = panelTargetOf(
-      { repositoryUuid: '{99999999-9999-4999-8999-999999999999}', prId: 3 },
-      context(7),
-    );
-    expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 7 });
-  });
-
-  it('falls back to the words of the page', () => {
-    const target = panelTargetOf({ repositoryUuid: `{${BARE_REPO_UUID}}`, prId: 3 }, {});
-    expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 3 });
-  });
-
-  it('falls back to the words of the page when the context names no repository', () => {
-    // The context names the pull request but no repository: a spelling that
-    // names nothing is not the end of the search, and the words of the page
-    // may still name the repository.
-    const target = panelTargetOf(
-      { repositoryUuid: `{${BARE_REPO_UUID}}`, prId: 3 },
-      { extension: { pullRequest: { id: 7 } } },
-    );
-    expect(target).toEqual({ repoUuid: BARE_REPO_UUID, prId: 3 });
-  });
-
-  it('is nothing when neither names one', () => {
-    expect(panelTargetOf({}, {})).toBeNull();
-  });
 });
 
 describe('reading the panel', () => {

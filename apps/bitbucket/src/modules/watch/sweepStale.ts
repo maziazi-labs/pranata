@@ -308,6 +308,9 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
           { uuid: claim.candidate.repoUuid },
           claim.candidate.prId,
           staleReminderBody(claim.candidate.idleMs),
+          // The sweep is the app's own work: it runs on a schedule, and no
+          // person is behind it.
+          'app',
         );
         return { claim, posted: answer.ok };
       }),

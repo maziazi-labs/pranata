@@ -128,13 +128,13 @@ flowchart LR
 
 | Surface | What it answers from |
 |---|---|
-| Rovo agent, `Pranata Check` | the stored verdict (`readPrState`). When the store holds none, it **runs the check once**, the way the panel's button does — which is the only path here that can reach the model |
+| Rovo agent, `Pranata Check` | the stored verdict (`readPrState`). It **reads** — the action it calls is a read (`actionVerb: GET`), so when the store holds none it says the check has not run yet, and the check is run from the pull request panel |
 | `get-pr-clearance` | the stored verdict (`readPrState`) |
 | `get-reading-guide` | the reading-guide cache the Decide module wrote, keyed by the diff hash (`readLastLlmRun`, `readGuideCache`) |
 | `find-probable-cause` | the ownership table, through the same attribution query the site's bug-created trigger uses (`topBugAttribution`) |
 | `compile-pr-brief` | **compiles the ticket when it is called** — a live compile over Jira and Confluence, because a brief is about an issue rather than a pull request. It calls no model |
 
-The three MCP tools and the brief compile call no model at all: a verdict is a conclusion the check already reached, a guide and an attribution are evidence read fresh from storage, and a brief is a compile over records. The agent is the one surface that may spend a model call, and only on a pull request nobody checked yet — which is what makes it useful on a fresh installation and what makes its cost bounded by the same cache the panel uses.
+The three MCP tools and the brief compile call no model at all: a verdict is a conclusion the check already reached, a guide and an attribution are evidence read fresh from storage, and a brief is a compile over records. The agent reads too — its action is a read, so it reaches the model never, and a pull request nobody checked yet is reported as not checked, with the place where the check is run beside it.
 
 ## Tech Stack
 

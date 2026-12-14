@@ -32,12 +32,13 @@ The rest of this file is the Chat agent. **The MCP tools are below**, under
 | --- | --- |
 | `MUTATING_ACTIONS` | The closed set of the actions the agent refuses to carry out: `approve`, `merge`, `assign`, `send-back`, `split`. |
 | `MutatingAction` | One of the actions of that set. |
-| `AnswerSource` | Where an answer came from: `cache`, `check` or `none`. |
+| `AnswerSource` | Where an answer came from: `cache` or `none`. |
 | `AgentRequest` | The request as it was read: `pr`, `question`, `confirmed`, `mutation`. |
 | `AgentAnswer` | The answer: `answer`, `outcome`, `status`, `failures`, `pr`, `source`, `files`, `jiraKeys`, `confluenceTitles`, `degradations`, `panel`. |
 | `REASON_AGENT_NO_TARGET` | The sentence said when the request named no pull request. |
-| `REASON_AGENT_NO_SCOPE` | The sentence said when the request carried no action marker, so the check could not be run. |
-| `REASON_AGENT_RUN_FAILED` | The sentence said when the check fell over. |
+| `REASON_AGENT_REFUSED` | The sentence said when the person may not read the pull request. |
+| `REASON_AGENT_UNVERIFIED` | The sentence said when the app could not check whether the person may read the pull request. |
+| `REASON_AGENT_NOT_CHECKED` | The sentence said when nobody has checked the pull request yet. |
 | `REASON_AGENT_FAILED` | The sentence said when the app could not answer at all. |
 | `readAgentRequest(input)` | Reads the request tolerantly and returns an `AgentRequest`. Never throws. |
 | `answerAgent(input)` | Answers the request and returns an `AgentAnswer`. Never throws. |
@@ -63,22 +64,33 @@ the answer names is one that was read; nothing is invented.
 
 ### On a cache miss
 
-Nobody has checked the pull request, so the check runs — the same pipeline
-the panel's button runs (`runCheck`), with the same reader, the same store and
-the cooldown of the burst of pushes ignored (`bypassCooldown: true`). The
-state is read again afterwards, because the run may have written it, and the
-answer is what the store holds now.
+Nobody has checked the pull request. The action the agent calls is a **read**
+(`actionVerb: GET`): it reads the app's own cache and nothing else, and a
+read may not run the check — a run spends a credit and writes down what the
+check found. So the answer is the panel's own "not checked" answer, with the
+place where the check is run beside it (`REASON_AGENT_NOT_CHECKED`), and the
+outcome is `unknown`. The check is run from the pull request panel, where a
+person presses the button and the app holds a scope for the press.
 
-The run needs a **write scope**, and the app hands out three: the scope of an
-event, the scope of an action and the scope of a press. The agent takes one
-only from a marker the request actually carries (a press marker, an action
-marker, or a pull request event). A request that carries none gets no scope:
-the agent says that it could not run the check (`REASON_AGENT_NO_SCOPE`) and
-writes nothing. It never invents a marker.
+Whatever the agent could not tell is reported as a degradation (`unknown` or
+`skipped`), and an `unknown` degradation makes the outcome `unknown` — a
+thing that could not be told is never a pass.
 
-Whatever the run could not tell is reported as a degradation (`unknown` or
-`skipped`), and an `unknown` degradation makes the outcome `unknown` — a run
-that fell over is never a pass.
+### On a person who may not read the pull request
+
+Before anything is read, the platform is asked **as the person** whether that
+person may read the pull request (`readAccessOf()`, which runs
+`canReadPullRequest()` — an `asUser()` read, on purpose). The app holds the
+site's own read permission, so a read made as the app would answer "yes" to
+everybody and guard nothing.
+
+A person who may not read the pull request is refused with one sentence
+(`REASON_AGENT_REFUSED`), and the sentence names neither the pull request nor
+the cause: a pull request that comes back 403 and one that comes back 404 are
+one refusal, because an answer that named the cause would tell the caller
+whether a pull request they cannot see exists. When the check itself could
+not be carried out, the answer is `REASON_AGENT_UNVERIFIED` — a platform that
+did not answer has said nothing about this person's permission.
 
 ### On a failure
 
@@ -88,8 +100,9 @@ Nothing here throws; every failure is an answer that says so:
 | --- | --- |
 | The request names no pull request | `REASON_AGENT_NO_TARGET` — the outcome is `unknown`. |
 | The store could not be read | The panel's own `unknown` view for that read, with the outcome `unknown`. |
-| The request carries no scope | `REASON_AGENT_NO_SCOPE` — the outcome is `unknown`. |
-| The check fell over | The state the pull request still has, plus `REASON_AGENT_RUN_FAILED` — the outcome is `unknown`. |
+| The person may not read the pull request | `REASON_AGENT_REFUSED` — the outcome is `unknown`, and the pull request is not read at all. |
+| The app could not check the access | `REASON_AGENT_UNVERIFIED` — the outcome is `unknown`, and the pull request is not read at all. |
+| Nobody has checked the pull request | The panel's own "not checked" answer, with `REASON_AGENT_NOT_CHECKED` — the outcome is `unknown`. |
 | The app fell over | `REASON_AGENT_FAILED` — the outcome is `unknown`. |
 
 ### On a request to change something
@@ -119,14 +132,30 @@ changed:
     - key: pranata-rovo-agent
       handler: rovo/agent.handler
 
+  action:
+    - key: pranata-rovo-action
+      function: pranata-rovo-agent
+      actionVerb: GET
+      name: Pranata Check
+      description: …
+      inputs:
+        repoUuid: { title: Repository UUID, type: string, required: true }
+        prId: { title: Pull request id, type: integer, required: true }
+
   rovo:agent:
     - key: pranata-rovo-agent-definition
       name: Pranata Check
       description: ...
       prompt: ...
       actions:
-        - pranata-rovo-agent
+        - pranata-rovo-action
 ```
+
+The `actions` list names the **action** key (`pranata-rovo-action`), not the
+function key: the platform's processor resolves an action of the agent to the
+action module a caller may invoke. `repoUuid` and `prId` are **required**
+inputs of every Bitbucket action, so a call that leaves one of them out is
+not a call the platform makes.
 
 The `rovo:agent` module carries the instructions the agent follows: it reads
 the verdict of the Check module, it grounds every file, ticket and page in
@@ -158,10 +187,9 @@ rather than guessed at in the code:
    sentence.
 3. **How a Rovo action is marked inside the payload.** The action scope the
    store hands out needs a marker, and the field that carries it is not
-   documented. The agent accepts `actionId`, `actionToken` and `actionVerb`,
-   at the top of the payload or under `extension`, and takes **no** scope
-   when the request carries none of them. The consequence is deliberate: on a
-   cache miss, a request that is not marked cannot run the check, and says so.
+   documented. The consequence of the agent no longer running the check is
+   that the marker is no longer needed: the agent reads, and a read writes
+   nothing, so it takes no scope at all.
 4. **`action:` modules versus `function` modules.** The `rovo:agent` schema in
    `@forge/manifest` declares `actions` as "the key for an action extension in
    your descriptor / manifest". The manifest therefore declares an `action:`
