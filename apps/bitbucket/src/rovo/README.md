@@ -92,6 +92,13 @@ whether a pull request they cannot see exists. When the check itself could
 not be carried out, the answer is `REASON_AGENT_UNVERIFIED` — a platform that
 did not answer has said nothing about this person's permission.
 
+The question is asked **under the address of the site**: the platform answers
+a repository under its workspace and its slug and never under the repository
+alone, so the agent asks with the workspace the context of the platform names.
+An address the platform does not know is not a verdict about the person — a
+read under it comes back 404 whatever the person's permissions are — so the
+answer there is `REASON_AGENT_UNVERIFIED` as well, never a refusal.
+
 ### On a failure
 
 Nothing here throws; every failure is an answer that says so:

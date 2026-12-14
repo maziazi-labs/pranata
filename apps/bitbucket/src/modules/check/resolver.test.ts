@@ -41,6 +41,15 @@ const fake = vi.hoisted(() => ({
   },
 }));
 
+/**
+ * The workspace of the site, as the context of the platform spells it.
+ *
+ * The context of a panel carries the workspace under `workspaceId` — the uuid
+ * of the workspace, spelled with the braces the platform spells it with
+ * (measured on the development site on 2026-12-01).
+ */
+const WORKSPACE = vi.hoisted(() => '{11111111-2222-4333-8444-555555555555}');
+
 vi.mock('@forge/kvs', () => ({
   kvs: fake.kvs,
   WhereConditions: {
@@ -73,10 +82,15 @@ vi.mock('./pipeline', () => ({
  */
 const access = vi.hoisted(() => ({
   result: 'allowed' as 'allowed' | 'refused' | 'unverified',
+  workspace: undefined as string | undefined,
 }));
 
 vi.mock('../readAccess', () => ({
-  readAccessOf: async () => access.result,
+  readAccessOf: async (_repoUuid: string, _prId: number, workspace?: string) => {
+    access.workspace = workspace;
+    return access.result;
+  },
+  workspaceOfContext: () => WORKSPACE,
 }));
 
 /** The panel module, stood in for. */
@@ -172,6 +186,7 @@ beforeEach(() => {
   panelModule.reads.length = 0;
   panelModule.runs.length = 0;
   access.result = 'allowed';
+  access.workspace = undefined;
 });
 
 describe('reading the state of a pull request', () => {
@@ -298,6 +313,31 @@ describe('the permission of the person', () => {
       REASON_PANEL_REFUSED,
       REASON_PANEL_RUN_FAILED,
     ]);
+  });
+
+  it('keeps the state from being read when the person may not read the pull request', async () => {
+    // A request that names no button is a panel that renders, and the panel
+    // answers with the state the pull request has. That state is the state
+    // of a pull request the person may not read, and it is not read for them:
+    // the person is asked before **anything** is read, and a press that could
+    // not be made is not a way around the question.
+    access.result = 'refused';
+
+    const answer = await answerOf('runCheckNow', {}, context());
+
+    expect(panelModule.reads).toHaveLength(0);
+    expect(panelModule.runs).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_PANEL_REFUSED);
+  });
+
+  it('asks the platform under the address of the site', async () => {
+    // The platform answers a repository under its workspace and its slug and
+    // never under the repository alone, so the guard is asked under the
+    // address the context of the platform names.
+    await answerOf('getCheckStatus', {}, context());
+
+    expect(access.workspace).toBe(WORKSPACE);
   });
 });
 

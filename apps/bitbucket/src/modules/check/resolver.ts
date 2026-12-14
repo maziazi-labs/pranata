@@ -61,7 +61,7 @@ import {
   readPanelContextTarget,
 } from '../../../../../src/core/panelContext';
 import type { PanelPayload } from '../../../../../src/core/panelContext';
-import { readAccessOf } from '../readAccess';
+import { readAccessOf, workspaceOfContext } from '../readAccess';
 import type { PullRequestAccess } from '../readAccess';
 import {
   failedPressWithoutTarget,
@@ -98,7 +98,7 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ context })
   if (target === null) {
     return noTargetAnswer();
   }
-  const access = await readAccessOf(target.repoUuid, target.prId);
+  const access = await readAccessOf(target.repoUuid, target.prId, workspaceOfContext(context));
   if (access !== 'allowed') {
     return refusedAnswer(access);
   }
@@ -122,17 +122,6 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ context })
  * nobody planned for is said beside the state the pull request still has.
  */
 resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
-  // The action that was pressed has to be one of the panel's own buttons,
-  // and the closed set of them lives in the core — the store that hands out
-  // the scope of a press reads the same set, so the two cannot drift apart:
-  // a button that was added to the set is accepted here as well.
-  const action = readPanelAction(request.payload);
-  if (action === null || !isPanelPressAction(action)) {
-    // The request names no action of the panel: nothing was pressed, and
-    // the run is not made. The state the pull request has is still the
-    // state it has.
-    return failedPressAnswer(request.context);
-  }
   // The write path names the pull request from the server's own context.
   // The words of the page may name another pull request, and a write is
   // not made for a pull request the server does not know.
@@ -145,12 +134,23 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
     // says the run did not happen is said beside it.
     return failedPressAnswer(request.context);
   }
-  // The person is asked before the run: a run spends a credit and writes
-  // down what the check found, and it is made for a pull request the person
-  // who pressed the button may read.
-  const access = await readAccessOf(target.repoUuid, target.prId);
+  // The person is asked before anything is read and before the run: a run
+  // spends a credit and writes down what the check found, and the state of
+  // a pull request the person may not read is not read for them at all.
+  const access = await readAccessOf(target.repoUuid, target.prId, workspaceOfContext(request.context));
   if (access !== 'allowed') {
     return refusedAnswer(access, true);
+  }
+  // The action that was pressed has to be one of the panel's own buttons,
+  // and the closed set of them lives in the core — the store that hands out
+  // the scope of a press reads the same set, so the two cannot drift apart:
+  // a button that was added to the set is accepted here as well.
+  const action = readPanelAction(request.payload);
+  if (action === null || !isPanelPressAction(action)) {
+    // The request names no action of the panel: nothing was pressed, and
+    // the run is not made. The state the pull request has is still the
+    // state it has.
+    return failedPressAnswer(request.context);
   }
   const scope = pressScopeOf(request);
   return runCheckNow(target, scope);
@@ -180,6 +180,10 @@ export const handler = resolver.getDefinitions();
  * is said beside it. A press that could not be made never takes the state of
  * the pull request with it: the panel keeps what it had, and says that the
  * run they asked for did not happen.
+ *
+ * The state is read here only after the person was asked whether they may
+ * read the pull request: the caller asks first, and a press that could not be
+ * made is answered beside the state of a pull request the person may read.
  *
  * @param context the context the platform delivered
  * @returns what the panel shows, and what the run could not tell

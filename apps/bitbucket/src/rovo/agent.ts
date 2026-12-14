@@ -56,7 +56,7 @@ import type { CacheRead, LlmRunRead } from '../../../../src/data/kvsStore';
 import { cachedAuditParser } from '../../../../src/llm/schemas';
 import type { CachedAudit, PrAudit } from '../../../../src/llm/schemas';
 import { toPanelView } from '../modules/check/panel';
-import { readAccessOf } from '../modules/readAccess';
+import { readAccessOf, workspaceOfContext } from '../modules/readAccess';
 
 /**
  * The state-mutating actions the agent refuses to carry out.
@@ -87,6 +87,15 @@ export interface AgentRequest {
   readonly confirmed: boolean;
   /** The state-mutating action the request asks for, when it asks for one. */
   readonly mutation: MutatingAction | null;
+  /**
+   * The workspace the repository of the pull request lives in, when the
+   * context names one.
+   *
+   * The address of the repository decides what the platform's answer about
+   * the person's access is about, and the context of the platform is where
+   * the app learns it.
+   */
+  readonly workspace?: string | undefined;
 }
 
 /** What the agent answers. */
@@ -245,8 +254,9 @@ export function readAgentRequest(input: unknown): AgentRequest {
   const pr = targetOf(payload, context, text);
   const confirmed = isConfirmed(payload, text);
   const mutation = mutationOf(payload, text);
+  const workspace = workspaceOfContext(context);
 
-  return { pr, question: text, confirmed, mutation };
+  return { pr, question: text, confirmed, mutation, workspace };
 }
 
 /**
@@ -324,7 +334,7 @@ async function answer(input: unknown): Promise<AgentAnswer> {
   // everybody — the platform's read of the pull request, made **as the
   // person**, is the only proof of permission there is
   // (ECOHELP-195876).
-  const access = await readAccessOf(target.repoUuid, target.prId);
+  const access = await readAccessOf(target.repoUuid, target.prId, request.workspace);
   if (access !== 'allowed') {
     return unknownAnswer(
       target,
@@ -422,7 +432,7 @@ async function refusal(request: AgentRequest): Promise<AgentAnswer> {
   // own read permission, so a read made as the app would answer "yes" to
   // everybody — the platform's read of the pull request, made **as the
   // person**, is the only proof of permission there is (ECOHELP-195876).
-  const access = await readAccessOf(request.pr.repoUuid, request.pr.prId);
+  const access = await readAccessOf(request.pr.repoUuid, request.pr.prId, request.workspace);
   if (access !== 'allowed') {
     const refusal = `${reason}\n${access === 'refused' ? REASON_AGENT_REFUSED : REASON_AGENT_UNVERIFIED}`;
     return {

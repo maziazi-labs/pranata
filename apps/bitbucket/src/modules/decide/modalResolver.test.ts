@@ -45,10 +45,20 @@ vi.mock('@forge/kvs', () => ({
  */
 const access = vi.hoisted(() => ({
   result: 'allowed' as 'allowed' | 'refused' | 'unverified',
+  workspace: undefined as string | undefined,
 }));
 
+/**
+ * The workspace of the site, as the context of the platform spells it.
+ */
+const WORKSPACE = vi.hoisted(() => '{11111111-2222-4333-8444-555555555555}');
+
 vi.mock('../readAccess', () => ({
-  readAccessOf: async () => access.result,
+  readAccessOf: async (_repoUuid: string, _prId: number, workspace?: string) => {
+    access.workspace = workspace;
+    return access.result;
+  },
+  workspaceOfContext: () => WORKSPACE,
 }));
 
 const modal = vi.hoisted(() => ({

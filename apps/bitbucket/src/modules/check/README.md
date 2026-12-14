@@ -332,6 +332,14 @@ cause: a pull request that comes back 403 and one that comes back 404 are one
 refusal, because an answer that named the cause would tell the caller whether
 a pull request they cannot see exists (ECOHELP-195876).
 
+The question is asked **under the address of the site**: the platform answers
+a repository under its workspace and its slug and never under the repository
+alone, so the panel asks with the workspace the context of the platform names.
+An address the platform does not know is not a verdict about the person — a
+read under it comes back 404 whatever the person's permissions are — so the
+answer there is that the app could not check (`REASON_PANEL_UNVERIFIED`),
+never that the person may not read.
+
 **The panel also says what the Watch module could not do.** The Watch module
 compares the open pull requests with each other — the rebase radar and the
 stale watchdog — and both of them need the whole list of them. When that

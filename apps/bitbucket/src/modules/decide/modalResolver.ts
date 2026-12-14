@@ -61,7 +61,7 @@ import {
 import type { LeadModalPayload, LeadModalView } from '../../../../../src/core/decideModal';
 import { readPanelContextTarget } from '../../../../../src/core/panelContext';
 import { leadPressScope } from '../../../../../src/data/kvsStore';
-import { readAccessOf } from '../readAccess';
+import { readAccessOf, workspaceOfContext } from '../readAccess';
 import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
 import type { LeadModalTarget } from './modal';
 
@@ -255,7 +255,7 @@ async function answerOf(context: unknown): Promise<TargetAnswer> {
   if (target === null) {
     return { ok: false, view: emptyView() };
   }
-  const access = await readAccessOf(target.pr.repoUuid, target.pr.prId);
+  const access = await readAccessOf(target.pr.repoUuid, target.pr.prId, workspaceOfContext(context));
   if (access !== 'allowed') {
     return {
       ok: false,

@@ -224,6 +224,24 @@ describe('the reads of a person', () => {
     }
   });
 
+  it('ask the platform under the address of the site, which the context names', () => {
+    // The platform answers a repository under its workspace and its slug and
+    // never under the repository alone, so a question asked under the
+    // repository alone is a question about a repository that is not there.
+    for (const file of [
+      'modules/decide/modalResolver.ts',
+      'modules/check/resolver.ts',
+      'rovo/agent.ts',
+    ]) {
+      const source = sourceOf(file);
+      const names: string[] = [];
+      for (const node of nodesOf(source)) {
+        if (ts.isIdentifier(node)) names.push(node.text);
+      }
+      expect(names, file).toContain('workspaceOfContext');
+    }
+  });
+
   it('read the pull request with the person\'s own grant', () => {
     // The guard itself is the one place the pull request is read as the
     // person: `canReadPullRequest()` runs `asUser()` on purpose, and the
@@ -248,8 +266,20 @@ describe('the reads of a person', () => {
     expect(text).toContain("'forbidden'");
     expect(text).toContain("'not_found'");
     // Both causes are the one refusal.
-    const refusals = (text.match(/return 'refused';/g) ?? []).length;
+    const refusals = (text.match(/return [^;]*'refused'/g) ?? []).length;
     expect(refusals).toBe(1);
+  });
+
+  it('does not turn an address the platform does not know into an accusation', () => {
+    // The platform answers a repository under its workspace and its slug and
+    // never under the repository alone, so a read that names the repository
+    // alone asks about a repository that is not there, and the answer the
+    // platform gives says nothing about the person. The app says that it
+    // could not check; it does not say that the person may not read.
+    const source = sourceOf('modules/readAccess.ts');
+    const text = source.getFullText();
+
+    expect(text).toContain("workspace === undefined ? 'unverified' : 'refused'");
   });
 });
 
