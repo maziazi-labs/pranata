@@ -17,11 +17,12 @@
  */
 
 import { overlappingFiles } from '../../../../../src/core/overlap';
-import type { WatchState } from '../../../../../src/core/types';
+import { addressOf } from '../../../../../src/core/address';
+import type { RepositoryAddress, WatchState } from '../../../../../src/core/types';
 import { readOpenPrIndex, readPrFiles } from '../../../../../src/data/kvsStore';
 
 /** The pull request that landed. */
-export interface MergedPullRequest {
+export interface MergedPullRequest extends RepositoryAddress {
   /** The repository it landed in, unwrapped. */
   repoUuid: string;
   /** Its number. */
@@ -31,7 +32,7 @@ export interface MergedPullRequest {
 }
 
 /** One open pull request that changes a file the merged pull request changed. */
-export interface OverlapCollision {
+export interface OverlapCollision extends RepositoryAddress {
   /** The open pull request, as `{repoUuid}:{prId}`. */
   prKey: string;
   /** The open pull request's number. */
@@ -98,6 +99,11 @@ export async function findOverlaps(merged: MergedPullRequest): Promise<OverlapRe
       prKey: `${read.entry.repoUuid}:${read.entry.prId}`,
       prId: read.entry.prId,
       files: shared,
+      // The address of the repository comes with the entry: the run holds
+      // the uuid of the repository and nothing else, and the platform
+      // answers a repository under its workspace and its slug and never
+      // under the repository alone.
+      ...addressOf(read.entry),
     });
   }
 

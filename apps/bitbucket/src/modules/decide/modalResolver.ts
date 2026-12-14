@@ -51,8 +51,13 @@ import {
   REASON_MODAL_NO_TARGET,
 } from '../../../../../src/core/decideModal';
 import type { LeadModalPayload, LeadModalView } from '../../../../../src/core/decideModal';
-import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../../src/core/panelContext';
+import {
+  readPanelContextTarget,
+  readPanelPayloadTarget,
+  readPanelWorkspace,
+} from '../../../../../src/core/panelContext';
 import { leadPressScope } from '../../../../../src/data/kvsStore';
+import { repositoryRefOf } from '../../api/repositoryRef';
 import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
 import type { LeadModalTarget } from './modal';
 
@@ -204,23 +209,31 @@ export const handler = resolver.getDefinitions();
  * The server's own context first, the words of the page as a fallback — the
  * same order the Check panel reads them in.
  *
+ * The repository carries the **workspace** whenever the context names one:
+ * the platform answers a repository under its workspace and its slug and
+ * never under the repository alone, and the workspace of the site is in the
+ * context whether the pull request was named there or in the payload.
+ *
  * @param payload what the page sent
  * @param context the context the platform delivered
  * @returns the pull request, or `null` when none is named
  */
 function targetOf(payload: unknown, context: unknown): LeadModalTarget | null {
+  const workspace = readPanelWorkspace(context);
   const fromContext = readPanelContextTarget(context);
   if (fromContext !== null) {
     return {
       pr: { repoUuid: fromContext.repoUuid, prId: fromContext.prId },
-      repository: { uuid: fromContext.repoUuid },
+      repository: repositoryRefOf(fromContext.repoUuid, {
+        workspace: fromContext.workspace ?? workspace ?? undefined,
+      }),
     };
   }
   const fromPayload = readPanelPayloadTarget(payload);
   if (fromPayload === null) return null;
   return {
     pr: { repoUuid: fromPayload.repoUuid, prId: fromPayload.prId },
-    repository: { uuid: fromPayload.repoUuid },
+    repository: repositoryRefOf(fromPayload.repoUuid, { workspace: workspace ?? undefined }),
   };
 }
 

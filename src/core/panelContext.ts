@@ -19,7 +19,7 @@
  */
 
 import type { PrRef } from './types';
-import { unwrapUuid } from './uuid';
+import { isUuidShape, unwrapUuid, wrapUuid } from './uuid';
 
 /**
  * The pull request a panel is about.
@@ -141,6 +141,8 @@ export function readPanelContextTarget(context: unknown): PanelTarget | null {
     return null;
   }
 
+  const workspace = workspaceOf(root, extension);
+
   for (const uuid of [uuidOf(extension.repository), uuidOf(root.repository)]) {
     const spelled = stringOf(uuid);
     if (spelled === null) {
@@ -148,10 +150,80 @@ export function readPanelContextTarget(context: unknown): PanelTarget | null {
     }
     const target = targetOf(spelled, prId);
     if (target !== null) {
-      return target;
+      return workspace === null ? target : { ...target, workspace };
     }
   }
   return null;
+}
+
+/**
+ * The workspace the context names.
+ *
+ * The context of a panel carries the workspace under `workspaceId` — the
+ * uuid of the workspace, spelled with the braces the platform spells it
+ * with (measured on the development site on 2026-12-01) — and the trigger
+ * context carries the same id under `cloudId`, unbraced. The extension may
+ * carry the workspace as an object of its own. The first spelling that names
+ * one wins, and a context that names none names no workspace: a panel that
+ * knows only the repository is still a panel that knows its pull request.
+ *
+ * The name is **canonicalised** before it is handed back: a uuid that lost
+ * its braces is put back into them, because the platform answers a path
+ * under the slug of a workspace and under the uuid of one under two
+ * different paths, and a uuid that is read as a slug is a read of a
+ * repository that is not there.
+ *
+ * @param root the context the platform delivered
+ * @param extension the extension of the context
+ * @returns the workspace, or `null` when the context names none
+ */
+function workspaceOf(root: Record<string, unknown>, extension: Record<string, unknown>): string | null {
+  const candidates = [
+    stringOf(root.workspaceId),
+    stringOf(root.cloudId),
+    stringOf(uuidOf(extension.workspace)),
+    stringOf(uuidOf(root.workspace)),
+    stringOf(root.workspace),
+  ];
+  for (const candidate of candidates) {
+    if (candidate === null) continue;
+    const trimmed = candidate.trim();
+    if (trimmed.length === 0) continue;
+    return canonicalWorkspace(trimmed);
+  }
+  return null;
+}
+
+/**
+ * The workspace, in the spelling the platform answers a path under.
+ *
+ * A uuid is spelled with the braces the platform spells it with, and a slug
+ * is left alone.
+ *
+ * @param workspace the name of the workspace
+ * @returns the name in the spelling a path is written from
+ */
+function canonicalWorkspace(workspace: string): string {
+  if (workspace.startsWith('{') && workspace.endsWith('}')) return workspace;
+  if (isUuidShape(workspace)) return wrapUuid(workspace);
+  return workspace;
+}
+
+/**
+ * The workspace the context names, on its own.
+ *
+ * A context names the workspace even when it names no pull request: the
+ * workspace is a property of the site the panel is on, and a caller that
+ * knows the pull request from somewhere else still needs the workspace to
+ * address the repository.
+ *
+ * @param context the context the platform delivered
+ * @returns the workspace, or `null` when the context names none
+ */
+export function readPanelWorkspace(context: unknown): string | null {
+  const root = isRecord(context) ? context : {};
+  const extension = isRecord(root.extension) ? root.extension : {};
+  return workspaceOf(root, extension);
 }
 
 /**

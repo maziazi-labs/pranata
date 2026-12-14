@@ -39,7 +39,12 @@
 import type { PanelAnswer, PanelStateRead } from '../../../../src/core/checkPanel';
 import { verdictFindings } from '../../../../src/core/checkVerdict';
 import { issueKeyIn } from '../../../../src/core/issueKey';
-import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../src/core/panelContext';
+import {
+  readPanelContextTarget,
+  readPanelPayloadTarget,
+  readPanelWorkspace,
+} from '../../../../src/core/panelContext';
+import { repositoryRefOf } from '../api/repositoryRef';
 import type { CheckOutcome, Degradation, PullRequestStatus, PrRef } from '../../../../src/core/types';
 import { unwrapUuid } from '../../../../src/core/uuid';
 import {
@@ -321,7 +326,10 @@ async function answer(input: unknown): Promise<AgentAnswer> {
   let result: CheckRunResult;
   try {
     result = await runCheck({
-      repository: { uuid: target.repoUuid },
+      // The workspace comes with the target: the platform answers a
+      // repository under its workspace and its slug and never under the
+      // repository alone.
+      repository: repositoryRefOf(target.repoUuid, { workspace: target.workspace }),
       pr: { repoUuid: target.repoUuid, prId: target.prId },
       scope,
       bypassCooldown: true,
@@ -764,9 +772,11 @@ function targetOf(
   if (fromContext !== null) {
     return fromContext;
   }
+  const workspace = readPanelWorkspace(context);
+
   const fromPayload = readPanelPayloadTarget(payload);
   if (fromPayload !== null) {
-    return fromPayload;
+    return workspace === null ? fromPayload : { ...fromPayload, workspace };
   }
 
   const repoUuid = repoOf(context) ?? repoOf(payload);
@@ -774,7 +784,7 @@ function targetOf(
   if (repoUuid === null || prId === null) {
     return null;
   }
-  return { repoUuid, prId };
+  return workspace === null ? { repoUuid, prId } : { repoUuid, prId, workspace };
 }
 
 /**
