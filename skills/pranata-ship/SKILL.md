@@ -118,17 +118,22 @@ and hold it against the four things the brief carries:
    written on). A diff that contradicts a written rule is a gap too. Quote the
    rule and name the page when you report it — a finding that names a rule
    has to name the page the rule lives on.
-3. **The out-of-scope items** (`outOfScope`). Anything the diff does that the
-   ticket says is out of scope is a gap: the contract says a diff that broke
-   it is not done.
+3. **The out-of-scope items** (`outOfScope`). The check audits the diff
+   against the **criteria** and the **written rules** — the out-of-scope items
+   are not part of that audit, so nothing will tell you that the diff broke
+   them. Honour them yourself: the diff must not do what the ticket says is
+   out of scope.
 4. **The historical bug risk** — the risk that this change touches code that
    a past bug came from. The pull request app answers the **code** half of
    that question: `find-probable-cause` names the merged pull requests that
-   touched the same files, with the author, the tickets they carried and when
-   they landed. Read the **bug** half where the bug history is — the Bug
-   Trace panel of the site app, or the Jira issues themselves — and say
-   plainly when you could not read it. Never guess that a file is clean
-   because nothing was found: an empty answer is an answer, not a clearance.
+   touched the same files, with the author, the tickets they carried and
+   when they landed. The **bug** half is the site app's own attribution: when
+   it attributes a bug it counts the bugs the files carried before and uses
+   that count when it ranks the candidates. That count is not exposed by a
+   tool, so read the bugs where the bugs are — the Jira issues that name
+   those files — and say plainly when you could not read them. Never guess
+   that a file is clean because nothing was found: an empty answer is an
+   answer, not a clearance.
 
 If the brief could not be compiled (`outcome` is `empty` or `unknown`), stop
 and say so. A pull request that carries no contract is audited against
@@ -168,8 +173,10 @@ Two facts about the format that are worth keeping:
   well — but it carries no digest and no rules, so the envelope is the
   better contract. Prefer the envelope.
 
-When the description changes, the check answers again: the pull request app
-runs the check when a pull request is opened **and** when it is pushed to.
+The pull request app runs the check when a pull request is opened **and** when
+it is pushed to. A change to the description alone is not a push: when the
+verdict you read is older than the envelope you just staged, push again — or
+ask a person to press **Run check** in the panel.
 
 ## Step 4 — Read the verdict
 

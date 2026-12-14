@@ -177,22 +177,18 @@ before it is filed.
 half-envelope, and a half-written envelope is read as nothing at all — not as
 something else. The bug is then attributed to nobody, and nothing says why.
 
-## Step 4 — Read what the attribution found
+## Step 4 — What the attribution does, and what the panel shows
 
 The attribution of the site app is **not** an MCP tool: it runs in the
-trigger, writes into the app's own database, and is read on the **Bug Trace
-panel** of the Jira issue — the panel that shows:
+trigger and writes into the app's own database. The **Bug Trace panel** of
+the Jira issue is where the app answers a person — it shows the modules the
+report names, the likely owner of the bug, their live workload (read from
+Teamwork Graph as the person who is looking, with an honest fallback to Jira
+REST), and the **Assign** button. The page names **no pull request**: the
+pull request that caused the bug is not what the panel shows.
 
-- the **modules** the report names;
-- the **likely owner** of the bug, taken from the issues that mention those
-  modules;
-- their **live workload**, read from Teamwork Graph as the person who is
-  looking, with an honest fallback to Jira REST when the graph cannot be
-  read;
-- the **Assign** button, which assigns the bug to that person.
-
-**You never press it.** The assignment is made by a person, with the
-permissions of the person who pressed the button. The same holds for every
+**You never press the Assign button.** The assignment is made by a person,
+with the permissions of the person who pressed it. The same holds for every
 other write in Atlassian: the agent may stage the trail, the person decides.
 
 If you cannot see the panel, say what you know instead: the likely cause, its
