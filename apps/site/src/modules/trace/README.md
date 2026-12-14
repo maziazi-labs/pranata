@@ -8,12 +8,15 @@ and writes the bug down in the history of those files.
 It also holds the **panel of a bug**: the surface a Jira issue carries,
 which names the **likely owner** of the bug.
 
-**The panel of this app names no pull request, and it says so.** The pull
-requests themselves live in the **other** app of Pranata — the one that
-reads Bitbucket — and this app may not read Bitbucket at all. A panel that
-named a pull request it cannot see would be claiming something it does not
-know, so the panel answers a different question: **who likely owns this
-bug?**
+**The panel of this app names no pull request of the other app, and it says
+so.** The pull requests themselves live in the **other** app of Pranata — the
+one that reads Bitbucket — and this app may not read Bitbucket at all. A
+panel that named a pull request it cannot see would be claiming something it
+does not know. The one pull request the panel names is the one **this app
+traced the bug to**: the attribution is a decision this app wrote into its
+own database, and the panel reads it back from there. The panel answers two
+questions: **who likely owns this bug**, and **which pull request it was
+attributed to**.
 
 The **attribution** does reach a pull request, and it reaches it as text a
 person carried: the other app leaves the trail of a merged pull request in
@@ -41,10 +44,10 @@ The likely owner is **measured, not guessed**:
 - The **assignment** is the one click that gives the bug to that owner,
   made as the person who pressed it.
 
-**The panel reads no pull request and names no pull request.** The design
-rules and the reasons behind them are in the header of each file; this file
-is the contract a reviewer checks a caller against, in the repository rather
-than in a plan document.
+**The panel reads no pull request of the other app, and names only the one
+this app traced the bug to.** The design rules and the reasons behind them
+are in the header of each file; this file is the contract a reviewer checks a
+caller against, in the repository rather than in a plan document.
 
 ## The files
 
@@ -272,7 +275,9 @@ while the platform names one.
 | The panel says `unknown` when the bug could not be read | A bug that is reported as unowned when the app only failed to look |
 | The panel says `unknown` when the issues that mention the module could not be read | An owner that is named from a part of the modules only |
 | The panel looks for at most three modules | A read of one panel that grows with the length of the report |
-| The panel names no pull request | A claim about a pull request this app may not read |
+| The panel names the pull request only when this app traced the bug to one | A claim about a pull request this app may not read |
+| The panel keeps the three best candidates and reads the workload of each of them at once | A triage that weighs one person while the panel shows three |
+| A workload that could not be read is not an empty workload, and the panel does not say that the person is not overloaded | A panel that claims a person carries nothing when the app does not know |
 | A workload that could not be read is not an empty workload | An owner shown as carrying nothing when the app does not know |
 | The panel shows the workload of Jira when the graph did not answer | A workload that is lost when the graph is refused |
 | The panel names the owner and offers the button | A panel that shows nothing when the app knows something |

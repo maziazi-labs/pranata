@@ -135,6 +135,16 @@ export const REASON_PAGE_UNKNOWN =
 export const LABEL_BRIEF = 'The brief of this ticket';
 
 /**
+ * The bug history of the files of the ticket could not be read.
+ *
+ * The brief carries a section of the files that carried bugs before, and the
+ * section is read out of the database of this app. A history that could not
+ * be read is not a history of no bugs: the brief says that it does not know.
+ */
+export const REASON_BUG_HISTORY_UNREADABLE =
+  "Couldn't read the bug history of the files — the brief carries no historical risk.";
+
+/**
  * The sentence the panel shows when the answer did not come.
  *
  * The panel could not ask, or the answer was not one the panel knows how to

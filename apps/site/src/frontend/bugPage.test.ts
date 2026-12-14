@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { bugAssignAnswerOf, bugTraceAnswerOf } from './bugAnswer';
 import {
   appearanceOf,
+  assignLabelOf,
+  candidateText,
   degradationsToShow,
   loadAnswer,
   noticeOf,
+  recommendationText,
   slotsAfter,
   stageOf,
   workloadSourceLabel,
@@ -35,6 +38,9 @@ function answerOf(): BugTraceAnswer {
         source: 'teamwork-graph',
         complete: true,
       },
+      attribution: null,
+      candidates: [],
+      recommendation: null,
       assignable: true,
       issueKey: 'PROJ-114',
     },
@@ -236,5 +242,91 @@ describe('the caption of the workload', () => {
 
   it('says nothing when there is no workload to show', () => {
     expect(workloadSourceLabel(null)).toBeNull();
+  });
+});
+
+describe('the candidates of the triage', () => {
+  it('names the person, why they are a candidate and what they carry', () => {
+    const text = candidateText({
+      owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee', mentions: 2 },
+      workload: null,
+      activeCount: 3,
+      overloaded: false,
+    });
+
+    expect(text).toContain('Sam Lee');
+    expect(text).toContain('2 issues mention the module');
+    expect(text).toContain('3 assigned items');
+  });
+
+  it('says that the workload could not be read when it could not be read', () => {
+    const text = candidateText({
+      owner: { accountId: '5b10a2844c20165700ede21g', displayName: null, mentions: 1 },
+      workload: null,
+      activeCount: null,
+      overloaded: false,
+    });
+
+    expect(text).toContain('5b10a2844c20165700ede21g');
+    expect(text).toContain('1 issue mention the module');
+    expect(text).toContain('the workload could not be read');
+  });
+});
+
+describe('the recommendation of the triage', () => {
+  it('is nothing when the panel recommends nobody', () => {
+    expect(recommendationText(answerOf().view)).toBeNull();
+  });
+
+  it('says that it does not know when the workload could not be read', () => {
+    const answer = answerOf();
+    const text = recommendationText({
+      ...answer.view,
+      recommendation: {
+        owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee', mentions: 2 },
+        reason: 'top-candidate',
+        activeCount: null,
+      },
+    });
+
+    // A workload that could not be read is not a workload of nothing: the
+    // panel does not say that the likely owner is not overloaded.
+    expect(text).toContain('could not be read');
+    expect(text).not.toContain('they are not carrying');
+  });
+
+  it('names the person the panel recommends', () => {
+    const answer = answerOf();
+    const text = recommendationText({
+      ...answer.view,
+      recommendation: {
+        owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee', mentions: 2 },
+        reason: 'balanced',
+        activeCount: 2,
+      },
+    });
+
+    expect(text).toContain('Sam Lee');
+    expect(text).toContain('this person carries less');
+  });
+});
+
+describe('the label of the button that assigns the bug', () => {
+  it('names the person the panel recommends', () => {
+    const answer = answerOf();
+    const label = assignLabelOf({
+      ...answer.view,
+      recommendation: {
+        owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee', mentions: 2 },
+        reason: 'balanced',
+        activeCount: 2,
+      },
+    });
+
+    expect(label).toBe('Assign to Sam Lee');
+  });
+
+  it('names no person when the panel recommends nobody', () => {
+    expect(assignLabelOf(answerOf().view)).toBe('Assign to the owner');
   });
 });

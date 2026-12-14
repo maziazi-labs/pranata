@@ -5,6 +5,7 @@ import {
   PANEL_BADGE_NO_OWNER,
   PANEL_BADGE_OWNER_NAMED,
   PANEL_BADGE_UNKNOWN,
+  REASON_ATTRIBUTION_UNREADABLE,
   REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
   REASON_MODULE_SEARCH_NOT_READABLE,
@@ -21,13 +22,18 @@ import type { BugAssignAnswer, BugTraceAnswer } from '../../../../../src/core/bu
 import type { ApiResult } from '../../../../../src/api/http';
 import type { JiraIssueRead, JiraModuleMention } from '../../api/jira';
 import type { TwgOutcome, WorkloadItem } from '../../data/twgClient';
+import type { BugHistoryEntry } from '../../../../../src/core/riskRank';
+import type {
+  BugAttributionRecord,
+  OwnershipRecordRead,
+} from '../../../../../src/data/ownershipRepo';
 
 /**
  * The panel of a bug.
  *
- * The panel names the likely owner of a bug, and it names no pull request:
- * the pull request that caused a bug lives in the other app of Pranata, and
- * this app may not read it.
+ * The panel names the likely owner of a bug, the pull request the bug was
+ * attributed to when this app traced it, and the people who could take the
+ * bug. It reads no pull request of the other app of Pranata: it may not.
  */
 
 // The scope of the report is read by the attribution, and the attribution
@@ -50,8 +56,14 @@ const fake = vi.hoisted(() => ({
   searches: [] as string[],
   excluded: [] as (string | undefined)[],
   workload: null as TwgOutcome<WorkloadItem[]> | null,
+  workloads: new Map<string, TwgOutcome<WorkloadItem[]>>(),
   assignment: [] as { issueKey: string; accountId: string }[],
   assignmentResult: null as ApiResult<null> | null,
+  attribution: null as BugAttributionRecord | null,
+  attributionFailure: false,
+  history: [] as BugHistoryEntry[],
+  ownership: null as OwnershipRecordRead | null,
+  files: [] as string[],
 }));
 
 vi.mock('../../api/jira', () => ({
@@ -72,8 +84,31 @@ vi.mock('../../api/jira', () => ({
 }));
 
 vi.mock('../../data/twgClient', () => ({
-  readAssignedWorkItems: async () => fake.workload as TwgOutcome<WorkloadItem[]>,
+  readAssignedWorkItems: async ({ accountId }: { accountId: string }) => {
+    const answer = fake.workloads.get(accountId);
+    if (answer !== undefined) return answer;
+    return fake.workload as TwgOutcome<WorkloadItem[]>;
+  },
 }));
+
+// The attribution and the history of the files are read out of the database
+// of this app. The store is stood in for, so that the panel can be read
+// without a Forge runtime.
+vi.mock('../../../../../src/data/ownershipRepo', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>(
+    '../../../../../src/data/ownershipRepo',
+  );
+  return {
+    ...actual,
+    readBugAttribution: async () => {
+      if (fake.attributionFailure) throw new Error('the store could not answer');
+      return fake.attribution;
+    },
+    readBugHistory: async () => fake.history,
+    readOwnershipByPrKey: async () => fake.ownership,
+    readOwnershipFilesByPrKey: async () => fake.files,
+  };
+});
 
 /** A bug whose report names the files it is about. */
 function bugOf(summary: string): ApiResult<JiraIssueRead> {
@@ -111,6 +146,23 @@ function workloadFromGraph(): TwgOutcome<WorkloadItem[]> {
   };
 }
 
+/** A workload that holds a number of work items. */
+function workloadOfItems(count: number): TwgOutcome<WorkloadItem[]> {
+  const items: WorkloadItem[] = [];
+  for (let index = 0; index < count; index += 1) {
+    items.push({ key: `PROJ-${index + 1}`, summary: `Work item ${index + 1}`, webUrl: null });
+  }
+
+  return {
+    ok: true,
+    value: items,
+    source: 'teamwork-graph',
+    failure: null,
+    complete: true,
+    degradations: [],
+  };
+}
+
 beforeEach(() => {
   fake.bug = bugOf('The export of src/core/billing.ts is wrong');
   fake.mentions = new Map([
@@ -130,8 +182,14 @@ beforeEach(() => {
   fake.searches = [];
   fake.excluded = [];
   fake.workload = workloadFromGraph();
+  fake.workloads = new Map();
   fake.assignment = [];
   fake.assignmentResult = { ok: true, value: null, status: 204 };
+  fake.attribution = null;
+  fake.attributionFailure = false;
+  fake.history = [];
+  fake.ownership = null;
+  fake.files = [];
 });
 
 describe('the panel of a bug', () => {
@@ -179,21 +237,26 @@ describe('the panel of a bug', () => {
     );
   });
 
-  it('names no pull request at all', async () => {
+  it('names the pull request only when this app traced the bug to one', async () => {
     const answer = await readBugTrace('PROJ-114');
 
-    // The view carries the owner and the modules, and nothing that names
-    // where the bug came from: this app may not read the pull request.
+    // The view carries the owner, the modules and the triage — and the
+    // attribution this app made, which is empty for a bug that was never
+    // traced. The pull request of the other app is not read at all.
     expect(Object.keys(answer.view).sort()).toEqual([
       'assignable',
+      'attribution',
       'badge',
+      'candidates',
       'headline',
       'issueKey',
       'modules',
       'owner',
+      'recommendation',
       'state',
       'workload',
     ]);
+    expect(answer.view.attribution).toBeNull();
   });
 
   it('looks for at most three modules', async () => {
@@ -434,5 +497,164 @@ describe('the shape of the answer of the panel', () => {
     const answer: BugTraceAnswer = await readBugTrace('PROJ-114');
 
     expect(Object.keys(answer).sort()).toEqual(['degradations', 'view']);
+  });
+});
+
+describe('the card of the attribution of the bug', () => {
+  it('names the pull request this app traced the bug to', async () => {
+    fake.attribution = {
+      prKey: 'repo-uuid-1:42',
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      source: 'model',
+    };
+    fake.ownership = {
+      prKey: 'repo-uuid-1:42',
+      authorId: '5b10a2844c20165700ede21g',
+      reviewerId: null,
+      jiraKeys: [],
+      mergedAt: null,
+      summary: 'Fix the export of the billing',
+    };
+    fake.files = ['src/core/billing.ts'];
+    fake.history = [
+      { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
+    ];
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.attribution).toEqual({
+      prKey: 'repo-uuid-1:42',
+      prNumber: '42',
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      source: 'model',
+      summary: 'Fix the export of the billing',
+      files: ['src/core/billing.ts'],
+      priorBugCount: 3,
+    });
+    expect(answer.degradations).toEqual([]);
+  });
+
+  it('says that it could not tell when the attribution could not be read', async () => {
+    // A decision that could not be read is not a decision that was never
+    // made: the panel says that it does not know.
+    fake.attributionFailure = true;
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.attribution).toBeNull();
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_ATTRIBUTION_UNREADABLE,
+    );
+  });
+
+  it('shows no card when the bug was never traced', async () => {
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.attribution).toBeNull();
+    expect(answer.degradations).toEqual([]);
+  });
+});
+
+describe('the triage of the candidates', () => {
+  it('keeps the three best candidates and what each of them carries', async () => {
+    fake.mentions = new Map([
+      [
+        'src/core',
+        {
+          ok: true,
+          value: [
+            mentionOf('5b10a2844c20165700ede21g', '2026-11-30T09:00:00.000Z'),
+            mentionOf('5b10a2844c20165700ede21g', '2026-12-01T09:00:00.000Z'),
+            mentionOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', '2026-11-20T09:00:00.000Z'),
+            mentionOf('7a1b2c3d:9f8e7d6c-5b4a-4392-8271-6a5b4c3d2e1f', '2026-11-19T09:00:00.000Z'),
+          ],
+          status: 200,
+        } as ApiResult<JiraModuleMention[]>,
+      ],
+    ]);
+    fake.workloads.set('5b10a2844c20165700ede21g', workloadOfItems(2));
+    fake.workloads.set('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', workloadOfItems(1));
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.candidates).toHaveLength(3);
+    expect(answer.view.candidates[0]?.owner.accountId).toBe('5b10a2844c20165700ede21g');
+    expect(answer.view.candidates[0]?.owner.mentions).toBe(2);
+    expect(answer.view.candidates[0]?.activeCount).toBe(2);
+    expect(answer.view.candidates[1]?.activeCount).toBe(1);
+    expect(answer.view.candidates[2]?.activeCount).toBe(1);
+  });
+
+  it('recommends the person who carries less when the likely owner is overloaded', async () => {
+    fake.mentions = new Map([
+      [
+        'src/core',
+        {
+          ok: true,
+          value: [
+            mentionOf('5b10a2844c20165700ede21g', '2026-11-30T09:00:00.000Z'),
+            mentionOf('5b10a2844c20165700ede21g', '2026-12-01T09:00:00.000Z'),
+            mentionOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', '2026-11-20T09:00:00.000Z'),
+          ],
+          status: 200,
+        } as ApiResult<JiraModuleMention[]>,
+      ],
+    ]);
+    fake.workloads.set('5b10a2844c20165700ede21g', workloadOfItems(9));
+    fake.workloads.set('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', workloadOfItems(2));
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.candidates[0]?.overloaded).toBe(true);
+    expect(answer.view.recommendation?.owner.accountId).toBe(
+      '602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8',
+    );
+    expect(answer.view.recommendation?.reason).toBe('balanced');
+  });
+
+  it('does not read a workload that could not be read as an empty one', async () => {
+    fake.workloads.set('5b10a2844c20165700ede21g', {
+      ok: false,
+      value: null,
+      source: null,
+      failure: { code: 'forbidden', status: 403, reason: REASON_WORKLOAD_UNREADABLE },
+      complete: false,
+      degradations: [],
+    });
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.candidates[0]?.activeCount).toBeNull();
+    expect(answer.view.candidates[0]?.overloaded).toBe(false);
+    // The likely owner is not said to be overloaded: the app does not know
+    // what they carry.
+    expect(answer.view.recommendation?.owner.accountId).toBe('5b10a2844c20165700ede21g');
+    expect(answer.view.recommendation?.reason).toBe('top-candidate');
+  });
+
+  it('gives the bug to the person the panel recommends', async () => {
+    fake.mentions = new Map([
+      [
+        'src/core',
+        {
+          ok: true,
+          value: [
+            mentionOf('5b10a2844c20165700ede21g', '2026-11-30T09:00:00.000Z'),
+            mentionOf('5b10a2844c20165700ede21g', '2026-12-01T09:00:00.000Z'),
+            mentionOf('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', '2026-11-20T09:00:00.000Z'),
+          ],
+          status: 200,
+        } as ApiResult<JiraModuleMention[]>,
+      ],
+    ]);
+    fake.workloads.set('5b10a2844c20165700ede21g', workloadOfItems(9));
+    fake.workloads.set('602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8', workloadOfItems(2));
+
+    const answer = await assignBugToAuthor('PROJ-114');
+
+    expect(answer.result).toBe('assigned');
+    expect(fake.assignment).toEqual([
+      { issueKey: 'PROJ-114', accountId: '602587423:1f2a3b4c-5d6e-4f70-8192-a3b4c5d6e7f8' },
+    ]);
   });
 });

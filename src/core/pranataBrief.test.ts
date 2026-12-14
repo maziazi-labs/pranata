@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BRIEF_END_TAG,
   BRIEF_TAG,
+  MAX_BUG_HISTORY_ENTRIES,
   criteriaDigest,
   formatPrBrief,
   parsePrBrief,
@@ -224,6 +225,108 @@ describe('reading a brief out of a description', () => {
     expect(brief?.digest).toBeNull();
     expect(brief?.issueKey).toBe('KAN-1');
     expect(brief?.acceptanceCriteria).toHaveLength(2);
+  });
+});
+
+describe('the section of the historical bug risk', () => {
+  it('is left out when the brief carries no history', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-9',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    expect(brief).not.toContain('## Historical Bug Risk');
+  });
+
+  it('writes the path, the number of bugs and the date of the last of them', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-10',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [],
+      bugHistory: [
+        { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
+      ],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    expect(brief).toContain('## Historical Bug Risk');
+    expect(brief).toContain('- `src/core/billing.ts` | bugs=3 | last=2026-11-30T09:00:00.000Z');
+  });
+
+  it('says that the history of a file is not dated when it is not', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-11',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [],
+      bugHistory: [{ path: 'src/core/billing.ts', bugCount: 1, lastBugAt: null }],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    expect(brief).toContain('- `src/core/billing.ts` | bugs=1 | last=unknown');
+  });
+
+  it('carries at most ten entries', () => {
+    const history = [];
+    for (let index = 0; index < 14; index += 1) {
+      history.push({
+        path: `src/core/file-${index}.ts`,
+        bugCount: index + 1,
+        lastBugAt: '2026-11-30T09:00:00.000Z',
+      });
+    }
+
+    const brief = formatPrBrief({
+      issueKey: 'KAN-12',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [],
+      bugHistory: history,
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    expect(brief.match(/^- `/gm)).toHaveLength(MAX_BUG_HISTORY_ENTRIES);
+  });
+
+  it('is read back by the parser of the envelope', () => {
+    const brief = formatPrBrief({
+      issueKey: 'KAN-13',
+      acceptanceCriteria: ['The summary names the tenant.'],
+      rules: [],
+      bugHistory: [
+        { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
+        { path: 'src/core/export.ts', bugCount: 1, lastBugAt: null },
+      ],
+      compiledAt: '2026-12-05T07:30:00.000Z',
+    });
+
+    const parsed = parsePrBrief(brief);
+
+    expect(parsed?.bugHistory).toEqual([
+      { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
+      { path: 'src/core/export.ts', bugCount: 1, lastBugAt: null },
+    ]);
+  });
+
+  it('is read back by the fallback reader of a description', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- [ ] The summary names the tenant.',
+      '',
+      '## Historical Bug Risk',
+      '- `src/core/billing.ts` | bugs=2 | last=2026-11-30T09:00:00.000Z',
+    ].join('\n');
+
+    const brief = parsePrBrief(description);
+
+    expect(brief?.source).toBe('fallback');
+    expect(brief?.bugHistory).toEqual([
+      { path: 'src/core/billing.ts', bugCount: 2, lastBugAt: '2026-11-30T09:00:00.000Z' },
+    ]);
+  });
+
+  it('is empty when the brief carries no history', () => {
+    expect(parsePrBrief(BRIEF)?.bugHistory).toEqual([]);
   });
 });
 

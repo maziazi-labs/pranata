@@ -9,6 +9,7 @@ import {
   REASON_COMMENTS_NOT_READABLE,
   REASON_COMMENTS_PARTIAL,
   REASON_COMMENTS_UNREADABLE,
+  REASON_BUG_HISTORY_UNREADABLE,
   REASON_CRITERIA_UNREADABLE,
   REASON_PAGE_NOT_READABLE,
   REASON_PAGE_UNREADABLE,
@@ -23,6 +24,7 @@ import {
 import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src/core/contextSlice';
 import type { JiraIssueRead } from '../../api/jira';
+import type { BugHistoryEntry } from '../../../../../src/core/riskRank';
 import { adfToText } from '../../api/adf';
 
 /**
@@ -45,6 +47,8 @@ const fake = vi.hoisted(() => ({
   comments: null as StandIn<{ comments: readonly unknown[]; complete: boolean }> | null,
   links: null as StandIn<{ links: readonly { url: string }[]; complete: boolean }> | null,
   page: null as StandIn<ConfluencePagePayload> | null,
+  history: [] as BugHistoryEntry[],
+  historyFailure: false,
 }));
 
 vi.mock('../../api/jira', () => ({
@@ -60,6 +64,41 @@ vi.mock('../../api/confluence', () => ({
   readConfluencePage: async () =>
     fake.page ?? { ok: false, failure: { code: 'unreachable', status: null } },
 }));
+
+// The compiler reads the bug history out of the database of this app, and
+// the scope of the bug is read by the helper of the attribution, which talks
+// to the model and to the store. They are stood in for, so that the rules of
+// the brief are read without a Forge runtime.
+vi.mock('@forge/sql', () => ({
+  sql: {},
+  default: {},
+}));
+
+vi.mock('@forge/llm', () => ({
+  chat: async () => ({}),
+  list: async () => [],
+}));
+
+vi.mock('../../../../../src/data/ownershipRepo', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>(
+    '../../../../../src/data/ownershipRepo',
+  );
+  return {
+    ...actual,
+    readBugHistory: async () => {
+      if (fake.historyFailure) throw new Error('the store could not answer');
+      return fake.history;
+    },
+    readBugHistoryByPrefix: async () => {
+      if (fake.historyFailure) throw new Error('the store could not answer');
+      return [];
+    },
+    readTopBugHistory: async () => {
+      if (fake.historyFailure) throw new Error('the store could not answer');
+      return fake.history;
+    },
+  };
+});
 
 /**
  * A ticket that carries its criteria in the field the app reads.
@@ -142,6 +181,8 @@ describe('compiling the brief of a ticket', () => {
     fake.comments = null;
     fake.links = null;
     fake.page = null;
+    fake.history = [];
+    fake.historyFailure = false;
   });
 
   it('compiles the acceptance criteria of the ticket into the envelope', () => {
@@ -513,5 +554,59 @@ describe('compiling the brief of a ticket', () => {
 
     expect(answer.view.brief).not.toBeNull();
     expect(Object.keys(answer)).toEqual(['view', 'degradations']);
+  });
+});
+
+describe('the historical bug risk in the brief', () => {
+  it('carries the files that carried the most bugs', () => {
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: {
+            summary: 'The export of src/core/billing.ts is wrong',
+            description: 'The export runs in the timezone of the request.',
+            customfield_10111: ['The export names the tenant.'],
+          },
+        },
+        bugHistory: [
+          { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
+        ],
+      }),
+    );
+
+    expect(answer.view.brief).toContain('## Historical Bug Risk');
+    expect(answer.view.brief).toContain(
+      '- `src/core/billing.ts` | bugs=3 | last=2026-11-30T09:00:00.000Z',
+    );
+  });
+
+  it('carries no section when the history holds nothing', () => {
+    const answer = compileBrief(inputsOf());
+
+    expect(answer.view.brief).not.toContain('## Historical Bug Risk');
+  });
+
+  it('reads the history of the files of the ticket out of the database of the app', async () => {
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.history = [
+      { path: 'src/core/billing.ts', bugCount: 2, lastBugAt: '2026-11-30T09:00:00.000Z' },
+    ];
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.brief).toContain('- `src/core/billing.ts` | bugs=2');
+  });
+
+  it('says that it could not read the history when the store could not answer', async () => {
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.historyFailure = true;
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.brief).not.toContain('## Historical Bug Risk');
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_BUG_HISTORY_UNREADABLE,
+    );
   });
 });
