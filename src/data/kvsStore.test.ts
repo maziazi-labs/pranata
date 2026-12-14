@@ -39,6 +39,8 @@ import {
   prLastLlmRunAtKey,
   prStateKey,
   prStaleReminderKey,
+  prOverlapClaimKey,
+  prOverlapCommentKey,
   prTakeoverKey,
   pressScope,
   readAuditCache,
@@ -56,6 +58,7 @@ import {
   savePrState,
   scheduledScope,
   spendForgetProposal,
+  takeOverlapClaim,
   upsertOpenPr,
   writeAuditCache,
   writeCutOffMarker,
@@ -63,6 +66,7 @@ import {
   writeForgetProposal,
   writeGuideCache,
   writeOpenPrIndexState,
+  writeOverlapComment,
   writeStaleReminder,
   type ActionScope,
   type CacheParser,
@@ -2271,6 +2275,25 @@ describe('kvsStore — the cleanup of a pull request', () => {
       [`pr:${BARE_REPO}:7:files`, `pr:${BARE_REPO}:7:state`].sort(),
     );
     expect(await readPrState(REPO, 7)).toEqual({ kind: 'missing' });
+  });
+
+  it('deletes the reminder and the overlap keys when the install has no query API', async () => {
+    // The fallback names the keys the module writes, so the keys the
+    // Watch module writes are cleaned too: the reminder of a stale pull
+    // request, the comment the radar posted and the claim the radar holds.
+    // Without the query API they are cleaned by name, and a name that is
+    // missing from the list is a key that survives the merge.
+    await writeStaleReminder(scheduledScope(), REPO, 7, 1_700_000_000_000);
+    await writeOverlapComment(REPO, 7, { commentId: 11, body: 'the same files' });
+    await takeOverlapClaim(eventScope(EVENT), REPO, 7, 1_700_000_000_000);
+    fake.switches.failQuery = true;
+
+    const result = await cleanupPullRequest(eventScope(EVENT), REPO, 7);
+
+    expect(result.listingComplete).toBe(false);
+    expect(result.deletedKeys.sort()).toEqual(
+      [prStaleReminderKey(REPO, 7), prOverlapCommentKey(REPO, 7), prOverlapClaimKey(REPO, 7)].sort(),
+    );
   });
 
   it('cleans up a pull request whose number came as a string', async () => {

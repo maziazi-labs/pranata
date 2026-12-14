@@ -34,6 +34,9 @@
  */
 
 import { postPullRequestComment } from '../../api/bitbucket';
+import { repositoryRefOf } from '../../api/repositoryRef';
+import { addressOf } from '../../../../../src/core/address';
+import type { RepositoryAddress } from '../../../../../src/core/types';
 import type { WatchState } from '../../../../../src/core/types';
 import {
   readOpenPrIndex,
@@ -75,7 +78,7 @@ const HOUR_MS = 60 * 60 * 1000;
 export type StaleTier = 'stale' | 'long-stale';
 
 /** One open pull request the watchdog has something to say about. */
-export interface StaleCandidate {
+export interface StaleCandidate extends RepositoryAddress {
   /** The repository the pull request lives in, unwrapped. */
   repoUuid: string;
   /** The pull request's number. */
@@ -269,6 +272,11 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
       tier,
       idleMs,
       remindedAt: null,
+      // The address of the repository comes with the entry: the watchdog
+      // holds the uuid of the repository and nothing else, and the platform
+      // answers a repository under its workspace and its slug and never
+      // under the repository alone.
+      ...addressOf(entry),
     });
   }
 
@@ -305,7 +313,7 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
       .filter((claim) => claim.claimed)
       .map(async (claim): Promise<ReminderPost> => {
         const answer = await postPullRequestComment(
-          { uuid: claim.candidate.repoUuid },
+          repositoryRefOf(claim.candidate.repoUuid, addressOf(claim.candidate)),
           claim.candidate.prId,
           staleReminderBody(claim.candidate.idleMs),
         );

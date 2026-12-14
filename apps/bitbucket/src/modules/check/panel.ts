@@ -19,6 +19,7 @@ import type { PanelAnswer, PanelDecision, PanelStateRead, PanelView } from '../.
 import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../../src/core/panelContext';
 import type { PanelTarget } from '../../../../../src/core/panelContext';
 import { pressScope, readOpenPrIndexState, readPrState } from '../../../../../src/data/kvsStore';
+import { repositoryRefOf } from '../../api/repositoryRef';
 import type { PressScope } from '../../../../../src/data/kvsStore';
 import { runCheck } from './pipeline';
 import type { CheckRunResult } from './pipeline';
@@ -181,7 +182,11 @@ export async function runCheckNow(
   let result: CheckRunResult;
   try {
     result = await runCheck({
-      repository: { uuid: target.repoUuid },
+      // The workspace comes with the target: the platform answers a
+      // repository under its workspace and its slug and never under the
+      // repository alone, and the panel knows the workspace of the site it
+      // is on.
+      repository: repositoryRefOf(target.repoUuid, { workspace: target.workspace }),
       pr: { repoUuid: target.repoUuid, prId: target.prId },
       scope,
       bypassCooldown: true,

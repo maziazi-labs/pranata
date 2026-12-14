@@ -230,7 +230,11 @@ describe('reading the state of a pull request', () => {
     );
 
     expect(panelModule.reads).toEqual([
-      { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
+      {
+        repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
+        prId: 7,
+        workspace: '{11111111-2222-4333-8444-555555555555}',
+      },
     ]);
     expect(answer.view.outcome).toBe('pass');
   });

@@ -32,7 +32,7 @@ import type { APIResponse, Route } from '@forge/api';
 
 import { toChangedFileStatus } from '../../../../src/core/guards';
 import type { ForgetAuthority } from '../../../../src/core/forgetSurface';
-import { unwrapUuid } from '../../../../src/core/uuid';
+import { isUuidShape, unwrapUuid } from '../../../../src/core/uuid';
 import type { ChangedFileStatus } from '../../../../src/core/types';
 import {
   failureOfStatus,
@@ -61,8 +61,21 @@ const MAX_PAGES = 20;
 /** How many directories of one round of the walk of the tree are read. */
 const MAX_DIRECTORIES = 16;
 
-/** How many rounds the walk of the repository tree is bound to. */
-const MAX_TREE_ROUNDS = 3;
+/**
+ * How many rounds the walk of the repository tree is bound to.
+ *
+ * A round reads one level of the tree, so the bound is the **depth** the
+ * walk reaches. Three levels were not enough: a repository whose sources
+ * live under `apps/bitbucket/src/modules/...` is deeper than that, and a
+ * walk that stopped at the third level left the test-evidence check
+ * without the files it has to look at — a tree that was not whole, and a
+ * check that concluded `unknown` where it had to conclude `missing`.
+ *
+ * Ten levels is the depth of the deepest repository this app knows of, and
+ * the calls of the listing (`MAX_TREE_CALLS`) are what stops a walk that
+ * outruns the time of the function.
+ */
+const MAX_TREE_ROUNDS = 10;
 
 /**
  * How many calls one listing of the tree may make.
@@ -1825,7 +1838,11 @@ function repositorySpellings(repository: RepositoryRef): RepositorySpelling[] {
  */
 function workspaceOf(workspace: string): { text: string; segment: string } | null {
   const slug = safeSegment(workspace);
-  if (slug !== null) return { text: slug, segment: slug };
+  // A uuid that lost its braces is a workspace and not a slug: the platform
+  // answers a path under the slug of a workspace and under the uuid of one
+  // under two different paths, and a uuid that is read as a slug is a path
+  // of a repository that is not there.
+  if (slug !== null && !isUuidShape(slug)) return { text: slug, segment: slug };
   const uuid = uuidOf(workspace);
   if (uuid === null) return null;
   return { text: `{${uuid}}`, segment: encodeURIComponent(`{${uuid}}`) };

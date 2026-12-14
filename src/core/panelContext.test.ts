@@ -24,6 +24,9 @@ const BRACED = '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}';
 /** The repository, as the store spells it. */
 const BARE = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
 
+/** The workspace of the site, as the platform spells it. */
+const WORKSPACE = '{11111111-2222-4333-8444-555555555555}';
+
 /** The context of a pull request panel, as the platform delivered it. */
 function context(prId: unknown = 7, uuid: unknown = BRACED): unknown {
   return {
@@ -32,14 +35,42 @@ function context(prId: unknown = 7, uuid: unknown = BRACED): unknown {
       repository: { uuid },
     },
     accountId: 'account-id-of-the-person-looking',
-    workspaceId: '{11111111-2222-4333-8444-555555555555}',
+    workspaceId: WORKSPACE,
     location: 'bitbucket.org',
   };
 }
 
 describe('the context of a panel', () => {
   it('names the pull request and takes the braces off the repository', () => {
-    expect(readPanelContextTarget(context())).toEqual({ repoUuid: BARE, prId: 7 });
+    expect(readPanelContextTarget(context())).toEqual({
+      repoUuid: BARE,
+      prId: 7,
+      workspace: WORKSPACE,
+    });
+  });
+
+  it('names the workspace of the site', () => {
+    // The platform answers a repository under its workspace and its slug and
+    // never under the repository alone, so a panel that knows only the
+    // repository cannot read it. The context names the workspace of the site.
+    expect(readPanelContextTarget(context())?.workspace).toBe(WORKSPACE);
+  });
+
+  it('puts the braces back on a workspace that lost them', () => {
+    // The trigger context carries the same id under the name of the cloud,
+    // without the braces. A uuid that is read as a slug is a path of a
+    // repository that is not there.
+    const withoutBraces = {
+      ...(context() as Record<string, unknown>),
+      cloudId: '11111111-2222-4333-8444-555555555555',
+    };
+    expect(readPanelContextTarget(withoutBraces)?.workspace).toBe(WORKSPACE);
+  });
+
+  it('names no workspace when the context names none', () => {
+    const bare = context() as Record<string, unknown>;
+    delete bare.workspaceId;
+    expect(readPanelContextTarget(bare)?.workspace).toBeUndefined();
   });
 
   it('takes the braces off only once', () => {
