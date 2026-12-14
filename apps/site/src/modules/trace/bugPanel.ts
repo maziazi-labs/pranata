@@ -209,7 +209,10 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
   }
 
   const searches = await Promise.all(
-    modules.map((module) => readIssuesMentioningModule(module)),
+    // The bug itself is left out of the search: it names the module and it
+    // is assigned to whoever reported it, so counting it would make the
+    // reporter the likely owner of their own bug.
+    modules.map((module) => readIssuesMentioningModule(module, issueKey)),
   );
 
   const mentions: JiraModuleMention[] = [];

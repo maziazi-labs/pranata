@@ -56,6 +56,7 @@ import {
   noticeOf,
   slotsAfter,
   stageOf,
+  workloadSourceLabel,
 } from './bugPage';
 import type { BugSlots } from './bugPage';
 
@@ -119,6 +120,9 @@ const App = () => {
   const stage = stageOf(answer, failed);
   const stageNotice = noticeOf(stage);
   const press = slots.press;
+  // The caption that says where the workload came from, when there is one
+  // to show.
+  const workloadCaption = view === null ? null : workloadSourceLabel(view.workload);
 
   return (
     <Stack space="space.200">
@@ -155,6 +159,15 @@ const App = () => {
           {view.workload !== null && (
             <Stack space="space.100">
               <Text>{LABEL_WORKLOAD}</Text>
+              {/*
+                The workload is read from the Teamwork Graph first and from
+                Jira REST when the graph does not answer. The caption says
+                which of the two answered, so that a person reading the
+                panel can see that the graph answered.
+              */}
+              {workloadCaption !== null && (
+                <Lozenge appearance="success">{workloadCaption}</Lozenge>
+              )}
               {view.workload.items.map((item) => (
                 <Text key={item.key}>
                   {item.key} — {item.summary}
