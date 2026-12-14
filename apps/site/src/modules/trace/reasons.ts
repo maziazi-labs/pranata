@@ -104,6 +104,15 @@ export const LABEL_MODULES = 'The modules this bug names';
 export const LABEL_WORKLOAD = 'What the likely owner is carrying';
 
 /**
+ * The caption that says the workload came from the Teamwork Graph.
+ *
+ * The workload is read from the graph first and from Jira REST when the
+ * graph does not answer, and the two are told apart by the caption: a
+ * person reading the panel can see which of them answered.
+ */
+export const LABEL_WORKLOAD_SOURCE_TWG = 'Source: Teamwork Graph';
+
+/**
  * The sentence that says the bug was assigned to its likely owner.
  *
  * @param issueKey the key of the bug, such as `PROJ-114`

@@ -40,6 +40,7 @@ import type { APIResponse, Route } from '@forge/api';
 import { failureOfStatus, isRecord, readArray, readRecord, readString } from '../../../../src/api/http';
 import type { ApiFailureCode } from '../../../../src/api/http';
 import type { Degradation } from '../../../../src/core/types';
+import { isAccountId } from '../api/jira';
 
 /**
  * How many entries one read may return.
@@ -464,7 +465,7 @@ async function readWorkloadFromJira(
   first: number,
 ): Promise<{ ok: true; value: WorkloadItem[]; complete: boolean } | { ok: false; failure: TwgFailure }> {
   const query = new URLSearchParams({
-    jql: `assignee="${accountId}" ORDER BY updated DESC`,
+    jql: `assignee="${jqlText(accountId)}" ORDER BY updated DESC`,
     fields: 'key,summary',
     maxResults: String(first),
   });
@@ -645,15 +646,44 @@ function boundedCount(first: number | undefined): number {
 /**
  * Whether a text is an account id this client will ask about.
  *
- * An account id has the shape `<digits>:<uuid>`. Anything else is refused
- * here, before the id is written into anything.
+ * The account id is what Atlassian names a person by, and it comes in more
+ * than one shape: the modern one is `<digits>:<uuid>`, and the older
+ * Atlassian Cloud accounts carry a 24-character hexadecimal id such as
+ * `5b10ac8d82e05b22cc7d4ef5`. A check that named only the modern shape
+ * refused every one of those accounts, and the graph and its Jira REST
+ * fallback both answered `refused` for them.
+ *
+ * The check is the one the Jira boundary uses, so that an account id is
+ * held to one rule in this app: a text that cannot be an account id is
+ * refused here, before the id is written into anything.
  *
  * @param value the text to check
  * @returns the account id, or `null` when it is not one
  */
 function safeAccountId(value: string): string | null {
-  return /^[0-9]+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
-    ? value
-    : null;
+  return isAccountId(value) ? value : null;
+}
+
+/**
+ * The text of an account id as a JQL string literal carries it.
+ *
+ * The account id goes into the query of the fallback as a quoted text, and
+ * a quote or a backslash would end that text: the two are escaped, so that
+ * the id is read as one text and the query is not a query of somebody
+ * else's making.
+ *
+ * @param value the account id
+ * @returns the text the query carries
+ */
+function jqlText(value: string): string {
+  let text = '';
+  for (const character of value) {
+    if (character === '"' || character === '\\') {
+      text += `\\${character}`;
+      continue;
+    }
+    text += character;
+  }
+  return text;
 }
 

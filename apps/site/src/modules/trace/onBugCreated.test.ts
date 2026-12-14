@@ -49,6 +49,28 @@ const SCOPE = extractBugScope(
 );
 
 /**
+ * Whether a decision of the log is about a bug.
+ *
+ * The read of the log asks the engine for the decisions that name a bug,
+ * and the answer is read again here: a row that only looks like the one
+ * asked for is dropped.
+ *
+ * @param detail the detail of the decision
+ * @param issueKey the key of the bug
+ * @returns whether the decision is about that bug
+ */
+function namesIssue(detail: string, issueKey: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(detail);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+    const issue = (parsed as Record<string, unknown>)['issue'];
+    return typeof issue === 'string' && issue === issueKey;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The stand-ins of the boundary.
  *
  * The store of the app and the model are stood in for; the rules of the
@@ -74,12 +96,13 @@ const database = vi.hoisted(() => ({
   ownership: [] as unknown[],
   historyReads: [] as unknown[],
   historyRows: [] as unknown[],
+  attributionReads: [] as string[],
   noCandidates: false,
   candidatesError: null as unknown,
   eventsError: null as unknown,
   historyError: null as unknown,
   historyReadError: null as unknown,
-  pagesError: null as unknown,
+  attributionError: null as unknown,
   ownershipError: null as unknown,
 }));
 
@@ -102,10 +125,31 @@ vi.mock('../../../../../src/data/ownershipRepo', async () => {
         },
       ];
     },
-    readDeliveryEvents: async (page: { offset: number }) => {
-      if (database.pagesError !== null) throw database.pagesError;
-      if (page.offset !== 0) return { rows: [], unknownTypeCount: 0, hasMore: false };
-      return { rows: database.logRows, unknownTypeCount: 0, hasMore: false };
+    /**
+     * The stand-in of the read of the log.
+     *
+     * The read is asked for the decisions that name one bug, and the
+     * stand-in answers out of the rows the test wrote down.
+     */
+    readBugAttribution: async (issueKey: string) => {
+      if (database.attributionError !== null) throw database.attributionError;
+      database.attributionReads.push(issueKey);
+      for (const row of database.logRows) {
+        const record = row as {
+          eventType?: string;
+          detail?: string;
+          prKey?: string;
+          occurredAt?: string;
+        };
+        if (record.eventType !== 'BUG_ATTRIBUTED') continue;
+        if (!namesIssue(record.detail ?? '', issueKey)) continue;
+        return {
+          prKey: record.prKey ?? '',
+          occurredAt: record.occurredAt ?? '',
+          source: null,
+        };
+      }
+      return null;
     },
     recordDeliveryEvent: async (event: DeliveryEventRecord) => {
       if (database.eventsError !== null) throw database.eventsError;
@@ -225,12 +269,13 @@ beforeEach(() => {
   database.ownership = [];
   database.historyReads = [];
   database.historyRows = [];
+  database.attributionReads = [];
   database.noCandidates = false;
   database.candidatesError = null;
   database.eventsError = null;
   database.historyError = null;
   database.historyReadError = null;
-  database.pagesError = null;
+  database.attributionError = null;
   database.ownershipError = null;
   model.answers = [];
   model.answer = answered();
@@ -539,6 +584,42 @@ describe('the handler of the bug report', () => {
     expect(writtenHistory()).toEqual([]);
   });
 
+  it('asks the log for the decisions that name this bug', async () => {
+    await onBugCreated(event());
+
+    // The log is asked for the decisions about this bug, and not for its
+    // last few hundred rows: a scan of the log answered about a bug that
+    // was traced a week ago as a bug that was never traced.
+    expect(database.attributionReads).toEqual([ISSUE_KEY]);
+  });
+
+  it('does not ask the model about a bug that was attributed long ago', async () => {
+    const decisions = Array.from({ length: 400 }, (_unused, index) => ({
+      id: index + 1,
+      prKey: 'repo-uuid-1:42',
+      eventType: 'BUG_ATTRIBUTED',
+      actorId: '',
+      occurredAt: CREATED_AT,
+      detail: JSON.stringify({ issue: `PROJ-${index + 1}`, files: 1, source: 'model', priorBugs: 0 }),
+    }));
+    database.logRows = [
+      ...decisions,
+      {
+        id: 401,
+        prKey: 'repo-uuid-1:42',
+        eventType: 'BUG_ATTRIBUTED',
+        actorId: '',
+        occurredAt: CREATED_AT,
+        detail: JSON.stringify({ issue: ISSUE_KEY, files: 1, source: 'model', priorBugs: 0 }),
+      },
+    ];
+
+    await onBugCreated(event());
+
+    expect(model.answers).toEqual([]);
+    expect(writtenEvents()).toEqual([]);
+  });
+
   it('asks the model when the log holds a decision about another bug', async () => {
     database.logRows = [
       {
@@ -557,7 +638,7 @@ describe('the handler of the bug report', () => {
   });
 
   it('does not ask the model when the cache could not be read', async () => {
-    database.pagesError = new Error('the database is away');
+    database.attributionError = new Error('the database is away');
 
     await onBugCreated(event());
 

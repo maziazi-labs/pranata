@@ -444,11 +444,19 @@ ON DUPLICATE KEY UPDATE detail = VALUES(detail)`,
    * request it names. The pattern is the one the deletes of a repository
    * use, and `repositoryPrefix` refuses a uuid that would reach past its
    * own repository.
+   *
+   * **One pull request is one row.** The lookup joins the pull requests to
+   * the files they touched, and a pull request that touched ten files came
+   * back ten times — so the ten rows the limit allows were one pull
+   * request, and the candidates a ranking saw were a fraction of the ones
+   * that existed. The rows are grouped by the pull request, so the limit
+   * counts pull requests rather than files.
    */
   topBugAttribution: `SELECT o.pr_key, o.author_id, o.reviewer_id, o.jira_keys, o.merged_at, o.summary
 FROM ${PR_OWNERSHIP_FILE_TABLE} f
 JOIN ${PR_OWNERSHIP_TABLE} o ON o.pr_key = f.pr_key
 WHERE __WHERE__
+GROUP BY o.pr_key, o.author_id, o.reviewer_id, o.jira_keys, o.merged_at, o.summary
 ORDER BY o.merged_at DESC
 LIMIT ${BUG_ATTRIBUTION_LIMIT}`,
   readDeliveryEvents: `SELECT id, pr_key, event_type, actor_id, occurred_at, detail
@@ -468,11 +476,17 @@ LIMIT ? OFFSET ?`,
    * then be read as a bug that was never traced. The pattern is bound as a
    * value, and the detail of every row that comes back is read again
    * afterwards, so a row that only looks like the one asked for is dropped.
+   *
+   * **The pattern names its escape character.** The key of a bug is a text
+   * that may carry the wildcards of `LIKE` — a `%` or a `_` — and a
+   * wildcard that was not escaped would match a text that is not the bug
+   * that was asked about. The escape character is named in the statement,
+   * and the pattern escapes the wildcards with it.
    */
   readBugAttributions: `SELECT pr_key, occurred_at, detail
 FROM ${DELIVERY_EVENT_TABLE}
 WHERE event_type = 'BUG_ATTRIBUTED'
-AND detail LIKE ?
+AND detail LIKE ? ESCAPE '\\\\'
 ORDER BY occurred_at DESC, id DESC
 LIMIT ?`,
   /**
@@ -1547,7 +1561,13 @@ export async function topBugAttribution(
     'the pull requests that touched the files',
   );
 
-  return rows.map((row) => {
+  const candidates: AttributionCandidate[] = [];
+  // **One pull request is one candidate.** The statement groups the rows by
+  // the pull request, and this is the second half of the same rule: a row
+  // that names a pull request that is already in the list is not a second
+  // candidate, and the list keeps the first of them.
+  const seen = new Set<string>();
+  for (const row of rows) {
     const mergedAt = fromSqlDateTime(row.merged_at);
     if (
       typeof row.pr_key !== 'string' ||
@@ -1561,15 +1581,18 @@ export async function topBugAttribution(
     if (row.reviewer_id !== null && typeof row.reviewer_id !== 'string') {
       throw new SqlDataError('invalid', 'The ownership row does not make sense.');
     }
-    return {
+    if (seen.has(row.pr_key)) continue;
+    seen.add(row.pr_key);
+    candidates.push({
       prKey: row.pr_key,
       authorId: row.author_id,
       reviewerId: row.reviewer_id,
       jiraKeys: row.jira_keys.length > 0 ? row.jira_keys.split(',') : [],
       mergedAt,
       summary: row.summary,
-    };
-  });
+    });
+  }
+  return candidates;
 }
 
 /**
@@ -1751,11 +1774,40 @@ export async function readBugAttribution(
  * a quote or a backslash is written the way the writer writes it — and it is
  * bound as a value, never written into the statement.
  *
+ * **The wildcards of the key are escaped.** The pattern is matched with
+ * `LIKE`, and the key of a bug may carry the wildcards of `LIKE` itself: a
+ * `%` or a `_` of the key would match any text, and the read would answer
+ * with the decisions about other bugs. The key is therefore escaped with the
+ * escape character the statement names — the backslash — so that the
+ * pattern matches the key and only the key.
+ *
  * @param issueKey the key of the bug, such as `PROJ-114`
  * @returns the pattern the engine looks for
  */
 function attributionPatternOf(issueKey: string): string {
-  return `%"issue":${JSON.stringify(issueKey)}%`;
+  return `%"issue":${escapeLikeWildcards(JSON.stringify(issueKey))}%`;
+}
+
+/**
+ * Escapes the wildcards of a text that is matched with `LIKE`.
+ *
+ * The escape character is the backslash, and it is the one the statement
+ * names. A backslash is escaped first, so that the backslashes this
+ * function writes are not escaped again.
+ *
+ * @param text the text to escape
+ * @returns the text with the wildcards escaped
+ */
+function escapeLikeWildcards(text: string): string {
+  let escaped = '';
+  for (const character of text) {
+    if (character === '\\' || character === '%' || character === '_') {
+      escaped += `\\${character}`;
+      continue;
+    }
+    escaped += character;
+  }
+  return escaped;
 }
 
 /**
