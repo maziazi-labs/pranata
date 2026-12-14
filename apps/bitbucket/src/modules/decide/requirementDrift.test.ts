@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   detectRequirementDrift,
+  driftedCriteria,
   REASON_DRIFT_COMMENT_UNPLACED,
   REASON_DRIFT_CRITERIA_TIME_UNKNOWN,
   REASON_DRIFT_CRITERIA_UNPLACED,
@@ -168,5 +169,32 @@ describe('detectRequirementDrift', () => {
     for (const notice of result.notices) {
       expect(Object.keys(notice).sort()).toEqual(['at', 'issueKey', 'kind', 'summary']);
     }
+  });
+});
+
+describe('the criteria that drifted', () => {
+  it('names the criteria the ticket holds now and did not hold then', () => {
+    expect(
+      driftedCriteria(
+        ['The gate holds a merge', 'The gate records the hold'],
+        ['The gate holds a merge'],
+      ),
+    ).toEqual(['The gate records the hold']);
+  });
+
+  it('says nothing when the criteria read the same', () => {
+    expect(
+      driftedCriteria(['The gate holds a merge'], ['The gate holds a merge']),
+    ).toEqual([]);
+  });
+
+  it('does not read a retyped criterion as a drift', () => {
+    expect(
+      driftedCriteria(['  The gate holds a merge  '], ['The gate holds a merge']),
+    ).toEqual([]);
+  });
+
+  it('drops a criterion that is only whitespace', () => {
+    expect(driftedCriteria(['   '], [])).toEqual([]);
   });
 });

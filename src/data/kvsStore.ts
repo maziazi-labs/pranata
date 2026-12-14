@@ -46,14 +46,14 @@ import {
   LEAD_ACTION_FIELD,
   LEAD_MODAL_WRITE_ACTIONS,
 } from '../core/decideModal';
-import { isPullRequestStatus } from '../core/guards';
+import { isChangedFile, isPullRequestStatus } from '../core/guards';
 import {
   FORGET_ACTION_FIELD,
   FORGET_ACTION_PROPOSE,
   FORGET_WRITE_ACTIONS,
 } from '../core/forgetSurface';
 import { isPanelPressAction, readPanelAction } from '../core/panelContext';
-import { type PullRequestStatus, type RepositoryAddress } from '../core/types';
+import { type ChangedFile, type PullRequestStatus, type RepositoryAddress } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
 /** The prefix every key of one pull request shares. */
@@ -1165,6 +1165,37 @@ export function prStateKey(repoUuid: string, prId: number | string): string {
 /** The key that holds the changed paths of one pull request. */
 export function prFilesKey(repoUuid: string, prId: number | string): string {
   return `${prKeyPrefix(repoUuid, prId)}files`;
+}
+
+/**
+ * The key that holds the changed files of one pull request, with their churn.
+ *
+ * The list is what the check wrote: it is what the risk ranking reads when
+ * it has to rank a diff without reading the diff.
+ */
+export function prDiffstatKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}diffstat`;
+}
+
+/**
+ * The key that holds the brief a pull request carried when it was opened.
+ *
+ * The snapshot is the state the drift is measured against, so it is kept
+ * under the prefix of the pull request and goes when the pull request goes.
+ */
+export function prBriefAtOpenKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}briefAtOpen`;
+}
+
+/**
+ * The key that holds the hash of the diff a pull request was last read at.
+ *
+ * The hash is the key the reading guide is cached under: a caller that
+ * asks for the guide of a pull request needs to know which diff it is the
+ * guide of, and the last read is what says so.
+ */
+export function prLastDiffHashKey(repoUuid: string, prId: number | string): string {
+  return `${prKeyPrefix(repoUuid, prId)}lastDiffHash`;
 }
 
 /** The key that holds when the model last ran for one pull request. */
@@ -2746,6 +2777,307 @@ export async function writeGuideCache<T>(
 }
 
 /**
+ * The brief of a pull request, as it read when the pull request was opened.
+ *
+ * The snapshot is what the drift is measured against: the criteria of the
+ * ticket as they were when the pull request was opened, and the digest that
+ * tells one brief from another.
+ */
+export interface BriefAtOpen {
+  /** The digest of the criteria of the brief. */
+  digest: string;
+  /** The acceptance criteria, as they read when the pull request was opened. */
+  criteria: string[];
+  /** When the brief was compiled, as the envelope of the brief carried it. */
+  compiledAt: string | null;
+}
+
+/**
+ * What the store knows about the brief of a pull request at its open.
+ *
+ * A snapshot that cannot be read is not a snapshot that is not there: the
+ * first hides a brief, the second says that there is none, and the two are
+ * different things to a caller.
+ */
+export type BriefAtOpenRead =
+  /** The snapshot was read. */
+  | { kind: 'found'; brief: BriefAtOpen }
+  /** There is no snapshot. */
+  | { kind: 'missing' }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string }
+  /** The snapshot is there and could not be read. */
+  | { kind: 'unreadable'; reason: string };
+
+/**
+ * What the store knows about the changed files of a pull request.
+ */
+export type DiffstatRead =
+  /** The list was read. */
+  | { kind: 'found'; files: ChangedFile[] }
+  /** There is no list. */
+  | { kind: 'missing' }
+  /** The store could not be reached. */
+  | { kind: 'unavailable'; reason: string }
+  /** The list is there and could not be read. */
+  | { kind: 'unreadable'; reason: string };
+
+/**
+ * Read the brief a pull request carried when it was opened.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the snapshot, or what could not be told about it
+ */
+export async function readBriefAtOpen(
+  repoUuid: string,
+  prId: number | string,
+): Promise<BriefAtOpenRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prBriefAtOpenKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  const brief = parseBriefAtOpen(stored);
+  if (brief === null) {
+    return {
+      kind: 'unreadable',
+      reason: 'the stored brief at open is not the shape this module writes',
+    };
+  }
+  return { kind: 'found', brief };
+}
+
+/**
+ * Store the brief a pull request carried when it was opened.
+ *
+ * The snapshot is written **once**: the first check that sees a brief keeps
+ * it, and a later check never overwrites it — the snapshot is the brief as
+ * it read when the pull request was opened, and a brief that is pasted
+ * later is not that.
+ *
+ * @param scope the scope the write happens under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param brief the brief as it read when the pull request was opened
+ * @returns what the write did
+ */
+export async function writeBriefAtOpen(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+  brief: BriefAtOpen,
+): Promise<CacheWrite> {
+  requireWriteScope(scope);
+  const current = await readBriefAtOpen(repoUuid, prId);
+  if (current.kind === 'found') {
+    // The first check that saw a brief kept it: a second one does not get
+    // to say what the brief read when the pull request was opened.
+    return { expiryScheduled: true };
+  }
+  await setValue(prBriefAtOpenKey(repoUuid, prId), brief);
+  return { expiryScheduled: true };
+}
+
+/**
+ * Read the hash of the diff a pull request was last read at.
+ *
+ * The hash is the key the reading guide is cached under, and it is written
+ * by whoever read the diff last: the check that ran the model, or the Lead
+ * who asked for a reading guide.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the hash, or `null` when there is none
+ */
+export async function readLastDiffHash(
+  repoUuid: string,
+  prId: number | string,
+): Promise<string | null> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prLastDiffHashKey(repoUuid, prId));
+  } catch {
+    // The store could not answer: there is no hash to be had, and the
+    // caller says that it does not know one.
+    return null;
+  }
+  if (typeof stored !== 'string' || stored.length === 0) return null;
+  return stored;
+}
+
+/**
+ * Write the hash of the diff a pull request was last read at.
+ *
+ * @param scope the scope the write happens under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param diffHash the hash of the filtered diff
+ * @returns what the write did
+ */
+export async function writeLastDiffHash(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+  diffHash: string,
+): Promise<CacheWrite> {
+  requireWriteScope(scope);
+  await setValue(prLastDiffHashKey(repoUuid, prId), diffHash);
+  return { expiryScheduled: true };
+}
+
+/**
+ * Read the changed files of a pull request, with the churn of each.
+ *
+ * The list is what the check wrote: the files the pull request changed and
+ * how much of each the change touched. It is what the risk ranking reads
+ * when it has to rank a diff without reading the diff.
+ *
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @returns the files, or what could not be told about them
+ */
+export async function readPrDiffstat(
+  repoUuid: string,
+  prId: number | string,
+): Promise<DiffstatRead> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(prDiffstatKey(repoUuid, prId));
+  } catch (error) {
+    return { kind: 'unavailable', reason: messageOf(error) };
+  }
+  if (stored === undefined || stored === null) {
+    return { kind: 'missing' };
+  }
+  const files = parseDiffstat(stored);
+  if (files === null) {
+    return {
+      kind: 'unreadable',
+      reason: 'the stored file list is not the shape this module writes',
+    };
+  }
+  return { kind: 'found', files };
+}
+
+/**
+ * Store the changed files of a pull request, with the churn of each.
+ *
+ * The write is skipped when the stored list says the same thing: the files
+ * of a pull request do not change from one push to the next when the push
+ * touches nothing.
+ *
+ * @param scope the scope the write happens under
+ * @param repoUuid the repository the pull request lives in
+ * @param prId the pull request's number
+ * @param files the files the pull request changed, with their churn
+ * @returns what the write did
+ */
+export async function savePrDiffstat(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number | string,
+  files: readonly ChangedFile[],
+): Promise<CacheWrite> {
+  requireWriteScope(scope);
+  const bounded = boundDiffstat(files);
+  const current = await readPrDiffstat(repoUuid, prId);
+  if (current.kind === 'found' && sameDiffstat(current.files, bounded)) {
+    return { expiryScheduled: true };
+  }
+  await setValue(prDiffstatKey(repoUuid, prId), bounded);
+  return { expiryScheduled: true };
+}
+
+/**
+ * The stored shape of a brief at open, when it is the right shape.
+ *
+ * @param stored the value the store held
+ * @returns the brief, or `null` when the value is not one
+ */
+function parseBriefAtOpen(stored: unknown): BriefAtOpen | null {
+  if (typeof stored !== 'object' || stored === null) return null;
+  const candidate = stored as { digest?: unknown; criteria?: unknown; compiledAt?: unknown };
+  if (typeof candidate.digest !== 'string' || candidate.digest.length === 0) return null;
+  if (!Array.isArray(candidate.criteria)) return null;
+  const criteria: string[] = [];
+  for (const criterion of candidate.criteria) {
+    if (typeof criterion !== 'string') return null;
+    criteria.push(criterion);
+  }
+  const compiledAt = candidate.compiledAt;
+  if (compiledAt !== null && typeof compiledAt !== 'string') return null;
+  return { digest: candidate.digest, criteria, compiledAt };
+}
+
+/**
+ * The stored shape of a list of changed files, when it is the right shape.
+ *
+ * @param stored the value the store held
+ * @returns the files, or `null` when the value is not one
+ */
+function parseDiffstat(stored: unknown): ChangedFile[] | null {
+  if (!Array.isArray(stored)) return null;
+  const files: ChangedFile[] = [];
+  for (const entry of stored) {
+    if (!isChangedFile(entry)) return null;
+    files.push({
+      path: entry.path,
+      status: entry.status,
+      linesAdded: entry.linesAdded,
+      linesRemoved: entry.linesRemoved,
+    });
+  }
+  return files;
+}
+
+/**
+ * Bounds a list of changed files, in count and in bytes.
+ *
+ * @param files the files the pull request changed
+ * @returns the files that are kept
+ */
+function boundDiffstat(files: readonly ChangedFile[]): ChangedFile[] {
+  const kept = files.slice(0, MAX_PR_FILES);
+  const bounded: ChangedFile[] = [];
+  for (const file of kept) {
+    const cut = truncateBytes(file.path, MAX_PATH_BYTES);
+    bounded.push({
+      path: cut.text,
+      status: file.status,
+      linesAdded: file.linesAdded,
+      linesRemoved: file.linesRemoved,
+    });
+  }
+  return bounded;
+}
+
+/**
+ * Whether two lists of changed files say the same thing.
+ *
+ * @param left the first list
+ * @param right the second list
+ * @returns whether the two lists are the same
+ */
+function sameDiffstat(left: readonly ChangedFile[], right: readonly ChangedFile[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((file, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      file.path === other.path &&
+      file.status === other.status &&
+      file.linesAdded === other.linesAdded &&
+      file.linesRemoved === other.linesRemoved
+    );
+  });
+}
+
+/**
  * Read the index of the pull requests that are still open.
  *
  * The index is one key per open pull request, not one document: two
@@ -3158,6 +3490,9 @@ export async function cleanupPullRequest(
   const known = [
     prStateKey(repoUuid, id),
     prFilesKey(repoUuid, id),
+    prDiffstatKey(repoUuid, id),
+    prBriefAtOpenKey(repoUuid, id),
+    prLastDiffHashKey(repoUuid, id),
     prLastLlmRunAtKey(repoUuid, id),
     prClaimKey(repoUuid, id),
     prStaleReminderKey(repoUuid, id),

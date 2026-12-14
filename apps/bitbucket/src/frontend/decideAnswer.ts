@@ -238,7 +238,12 @@ function readDrift(value: unknown): LeadModalDrift | null {
     }
     notices.push(read);
   }
-  return { notices, reason };
+  const criteria = value.criteria === undefined ? [] : readSentenceList(value.criteria);
+  if (criteria === null) {
+    return null;
+  }
+  const read = value.read === undefined ? false : value.read === true;
+  return { notices, reason, criteria, read };
 }
 
 /**

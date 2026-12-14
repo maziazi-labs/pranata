@@ -37,12 +37,14 @@
  */
 
 import { pickAcceptanceCriteriaField, readJiraComments, readJiraIssue } from '../../api/jira';
-import { readPullRequest, readPullRequestDiff } from '../../api/bitbucket';
+import { readPullRequest, readPullRequestDiff, readPullRequestDiffstat } from '../../api/bitbucket';
 import type { RepositoryRef } from '../../api/bitbucket';
 import { ACCEPTANCE_CRITERIA_FIELDS, sliceExternalContext } from '../../../../../src/core/contextSlice';
 import { diffHash } from '../../../../../src/core/diffHash';
 import { filterCleanDiff } from '../../../../../src/core/filterCleanDiff';
 import { issueKeyIn } from '../../../../../src/core/issueKey';
+import { parsePrBrief } from '../../../../../src/core/pranataBrief';
+import type { PrBrief } from '../../../../../src/core/pranataBrief';
 import type { PrRef, PullRequestStatus } from '../../../../../src/core/types';
 import { leadModalHeadline } from '../../../../../src/core/decideModal';
 import type {
@@ -59,12 +61,20 @@ import {
   REASON_MODAL_NO_STATE,
   REASON_MODAL_STATE_UNREADABLE,
 } from '../../../../../src/core/decideModal';
-import { readGuideCache, readPrState } from '../../../../../src/data/kvsStore';
+import {
+  readBriefAtOpen,
+  readGuideCache,
+  readPrState,
+  writeLastDiffHash,
+} from '../../../../../src/data/kvsStore';
 import type { WriteScope } from '../../../../../src/data/kvsStore';
+import { readBugHistory } from '../../../../../src/data/ownershipRepo';
+import type { BugHistoryEntry } from '../../../../../src/core/riskRank';
 import { confirmLeadDecision, proposeSplitOrFixPlan } from './leadActions';
 import type { LeadProposal } from './leadActions';
-import { cachedReadingGuideParser } from './readingGuide';
-import { detectRequirementDrift } from './requirementDrift';
+import { cachedReadingGuideParser, runReadingGuide } from './readingGuide';
+import type { ReadingGuide } from './readingGuide';
+import { detectRequirementDrift, driftedCriteria } from './requirementDrift';
 import type { TicketComment } from './requirementDrift';
 
 /**
@@ -99,6 +109,10 @@ interface LeadModalFacts {
   issueKey: string | null;
   /** The sentence that says what the modal could not read. */
   unreadable: string | null;
+  /** The brief the description of the pull request carries, when it carries one. */
+  brief: PrBrief | null;
+  /** The diff of the pull request, as the platform answered it. */
+  diff: Awaited<ReturnType<typeof readPullRequestDiff>>;
 }
 
 /**
@@ -113,6 +127,140 @@ interface LeadModalFacts {
 export async function readLeadModal(target: LeadModalTarget): Promise<LeadModalView> {
   const facts = await readFacts(target);
   return viewOf(facts, { stage: 'reading' });
+}
+
+/**
+ * Writes the reading guide of the pull request, and shows it.
+ *
+ * The guide is the one output of this app that costs a credit, so it is
+ * written **only** when a person asks for it: the modal never asks the
+ * model on its own, and the press of the button is what asks.
+ *
+ * The guide is written under the hash of the **filtered** diff — the same
+ * hash the check writes under, so that the guide of the cache is the guide
+ * of this pull request — and the hash is written down as the last diff of
+ * the pull request, so that a caller that asks for the guide later knows
+ * which diff it is the guide of.
+ *
+ * @param target the pull request the guide is about
+ * @param scope the scope the writes happen under
+ * @param now the moment the guide is written at
+ * @returns what the modal shows
+ */
+export async function generateReadingGuide(
+  target: LeadModalTarget,
+  scope: WriteScope,
+  now: number = Date.now(),
+): Promise<LeadModalView> {
+  const facts = await readFacts(target);
+  const written = await writeGuideOf(target, facts, scope, now);
+
+  const guide = written.guide;
+  return viewOf(
+    {
+      ...facts,
+      guide:
+        guide === null
+          ? facts.guide
+          : {
+              kind: 'known',
+              entries: guide.entries.map((entry) => ({
+                path: entry.path,
+                lookFor: entry.lookFor,
+                question: entry.question,
+              })),
+              summary: guide.summary,
+            },
+    },
+    { stage: 'reading', sentence: written.reason },
+  );
+}
+
+/**
+ * Runs the reading guide of the pull request and keeps it.
+ *
+ * The run reads what the guide is built from: the diff of the pull request,
+ * the files it changed with their churn, the history of the bugs in those
+ * files, and the criteria of the brief — the contract the diff is read
+ * against.
+ *
+ * @param target the pull request the guide is about
+ * @param facts what the modal knows about the pull request
+ * @param scope the scope the writes happen under
+ * @param now the moment the guide is written at
+ * @returns the guide, or the reason there is none
+ */
+async function writeGuideOf(
+  target: LeadModalTarget,
+  facts: LeadModalFacts,
+  scope: WriteScope,
+  now: number,
+): Promise<{ guide: ReadingGuide | null; reason: string | null }> {
+  const diff = facts.diff;
+  if (!diff.ok) {
+    return { guide: null, reason: REASON_MODAL_NO_GUIDE };
+  }
+  const filtered = filterCleanDiff(diff.value);
+  if (filtered.unsupported || filtered.diff.trim() === '') {
+    return { guide: null, reason: REASON_MODAL_NO_GUIDE };
+  }
+
+  const hash = diffHash(filtered.diff);
+  const diffstat = await readPullRequestDiffstat(target.repository, target.pr.prId);
+  if (!diffstat.ok) {
+    return { guide: null, reason: REASON_MODAL_NO_GUIDE };
+  }
+
+  // The files the guide may name are the files the **filtered** diff holds:
+  // a lockfile or a generated file is not a file a reviewer may be told to
+  // read, and the ranking is about the same files.
+  const dropped = new Set(filtered.dropped.map((file) => file.path));
+  const changed = diffstat.value.files.filter((file) => !dropped.has(file.path));
+
+  const history = await readHistoryOf(changed.map((file) => file.path));
+  const brief = facts.brief;
+
+  const result = await runReadingGuide({
+    diffHash: hash,
+    files: filtered.fileBlocks,
+    diffstat: changed,
+    bugHistory: history,
+    criteria: brief === null ? [] : brief.acceptanceCriteria,
+    // The pages that hold the decisions behind the ticket are the ones the
+    // brief names: this app may not read Confluence at all.
+    documents: brief === null ? [] : brief.rules.map((rule) => rule.title),
+    now,
+    scope,
+  });
+
+  if (result.guide === null) {
+    return { guide: null, reason: result.degradations[0]?.reason ?? REASON_MODAL_NO_GUIDE };
+  }
+
+  // The hash of the diff is written down: it is the key the guide is cached
+  // under, and a caller that asks for the guide of this pull request later
+  // needs to know which diff the guide is the guide of.
+  await writeLastDiffHash(scope, target.pr.repoUuid, target.pr.prId, hash);
+
+  return { guide: result.guide, reason: null };
+}
+
+/**
+ * Reads the history of the bugs in the files of a pull request.
+ *
+ * The history is a database of this app: a database that could not be read
+ * is a history that is not known, and the guide is then ranked by the churn
+ * alone — it is never a history of nothing.
+ *
+ * @param paths the paths of the changed files
+ * @returns the history of the bugs in them
+ */
+async function readHistoryOf(paths: readonly string[]): Promise<BugHistoryEntry[]> {
+  try {
+    return await readBugHistory(paths);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -232,10 +380,12 @@ async function readFacts(target: LeadModalTarget): Promise<LeadModalFacts> {
     status: null,
     failures: [],
     guide: { kind: 'unknown', reason: REASON_MODAL_NO_GUIDE },
-    drift: { notices: [], reason: null },
+    drift: { notices: [], reason: null, criteria: [], read: false },
     commitSha: null,
     issueKey: null,
     unreadable: null,
+    brief: null,
+    diff,
   };
 
   if (state.kind === 'found') {
@@ -255,11 +405,16 @@ async function readFacts(target: LeadModalTarget): Promise<LeadModalFacts> {
       pull.value.sourceBranch,
       pull.value.description,
     );
+    // The brief in the description is the contract the site app compiled and
+    // a person pasted: it is the criteria the diff is read against, and it
+    // is the only place this app may read the requirements from — it may not
+    // read the ticket at all.
+    facts.brief = parsePrBrief(pull.value.description);
   }
 
   facts.guide = await readGuideOf(diff);
 
-  facts.drift = await readDriftOf(pull.ok ? pull.value : null, facts);
+  facts.drift = await readDriftOf(target, pull.ok ? pull.value : null, facts);
 
   return facts;
 }
@@ -299,20 +454,34 @@ async function readGuideOf(
 /**
  * Reads the drift of the ticket of the pull request.
  *
+ * The **brief** in the description is the path this app has: the criteria of
+ * the ticket are in the brief, and the snapshot of the check tells what they
+ * read when the pull request was opened — so a brief that was refreshed
+ * after the open is a drift the panel can show.
+ *
+ * Without a brief the app falls back to the ticket itself — and this app may
+ * not read Jira at all, so that path says that it could not tell.
+ *
  * A pull request about no ticket has no drift, and that is not a failure:
  * there is nothing to have drifted.
  *
+ * @param target the pull request the modal is about
  * @param pull the pull request, when it could be read
  * @param facts the facts read so far
  * @returns the drift, and what could not be told about it
  */
 async function readDriftOf(
+  target: LeadModalTarget,
   pull: { createdOn: string | null; title: string } | null,
   facts: LeadModalFacts,
 ): Promise<LeadModalDrift> {
+  if (facts.brief !== null) {
+    return await readDriftOfBrief(target, pull, facts, facts.brief);
+  }
+
   const issueKey = facts.issueKey;
   if (pull === null || issueKey === null) {
-    return { notices: [], reason: null };
+    return { notices: [], reason: null, criteria: [], read: false };
   }
 
   const [issue, comments] = await Promise.all([
@@ -321,7 +490,12 @@ async function readDriftOf(
   ]);
 
   if (!issue.ok) {
-    return { notices: [], reason: REASON_MODAL_DRIFT_UNREADABLE };
+    return {
+      notices: [],
+      reason: REASON_MODAL_DRIFT_UNREADABLE,
+      criteria: [],
+      read: false,
+    };
   }
 
   const field = pickAcceptanceCriteriaField(issue.value.issue, ACCEPTANCE_CRITERIA_FIELDS);
@@ -364,6 +538,59 @@ async function readDriftOf(
       summary: notice.summary,
     })),
     reason: result.degraded[0]?.reason ?? null,
+    criteria: [],
+    read: result.degraded.length === 0,
+  };
+}
+
+/**
+ * Reads the drift the brief of the description shows.
+ *
+ * The drift of the brief is measured against the **snapshot** the check took
+ * when the pull request was opened: the criteria as they read then, and the
+ * digest that tells one brief from another. A brief that was refreshed after
+ * the open carries a different digest — and the criteria it holds now that
+ * the snapshot does not hold are the criteria that drifted.
+ *
+ * @param target the pull request the modal is about
+ * @param pull the pull request, when it could be read
+ * @param facts the facts read so far
+ * @param brief the brief the description carries
+ * @returns the drift, and what could not be told about it
+ */
+async function readDriftOfBrief(
+  target: LeadModalTarget,
+  pull: { createdOn: string | null; title: string } | null,
+  facts: LeadModalFacts,
+  brief: PrBrief,
+): Promise<LeadModalDrift> {
+  const snapshot = await readBriefAtOpen(target.pr.repoUuid, target.pr.prId);
+  const atOpen = snapshot.kind === 'found' ? snapshot.brief.criteria : null;
+  const issueKey = brief.issueKey ?? facts.issueKey ?? 'the ticket';
+
+  const result = detectRequirementDrift({
+    issueKey,
+    prCreatedAt: pull?.createdOn ?? null,
+    criteria: {
+      current: brief.acceptanceCriteria,
+      atOpen,
+      // The moment the brief was compiled is the moment its criteria were
+      // written: it is the ground the criteria drift is placed against.
+      changedAt: brief.compiledAt ?? (snapshot.kind === 'found' ? snapshot.brief.compiledAt : null),
+    },
+    comments: [],
+  });
+
+  const drifted = atOpen === null ? [] : driftedCriteria(brief.acceptanceCriteria, atOpen);
+
+  return {
+    notices: result.notices.map((notice) => ({
+      kind: notice.kind,
+      summary: notice.summary,
+    })),
+    reason: result.degraded[0]?.reason ?? null,
+    criteria: drifted,
+    read: result.degraded.length === 0,
   };
 }
 
@@ -418,10 +645,16 @@ function proposalOf(input: LeadProposalInput, facts: LeadModalFacts): LeadPropos
 /**
  * The lines of a split the app knows: the drift of the ticket.
  *
+ * The **criteria that drifted** come first: they are the acceptance
+ * criteria the follow-up has to carry, and a sentence about them is not a
+ * criterion. The sentences of the notices come after them, for the drift
+ * that is not of criteria.
+ *
  * @param facts what the app knows
- * @returns the lines, one per notice of drift
+ * @returns the lines, one per line of the draft
  */
 function driftLinesOf(facts: LeadModalFacts): string[] {
+  if (facts.drift.criteria.length > 0) return facts.drift.criteria;
   return facts.drift.notices.map((notice) => notice.summary);
 }
 

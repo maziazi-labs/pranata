@@ -38,6 +38,7 @@ import {
   isLeadModalAction,
   LEAD_ACTION_CANCEL,
   LEAD_ACTION_CONFIRM,
+  LEAD_ACTION_GENERATE_GUIDE,
   LEAD_ACTION_PROPOSE_FIX,
   LEAD_ACTION_PROPOSE_SPLIT,
   LEAD_ACTION_SAVE_DRAFT,
@@ -47,6 +48,7 @@ import {
   readLeadLines,
   readLeadOwner,
   readLeadProposalId,
+  REASON_MODAL_NO_ACCESS,
   REASON_MODAL_NO_GUIDE,
   REASON_MODAL_NO_TARGET,
 } from '../../../../../src/core/decideModal';
@@ -57,8 +59,14 @@ import {
   readPanelWorkspace,
 } from '../../../../../src/core/panelContext';
 import { leadPressScope } from '../../../../../src/data/kvsStore';
+import { canReadPullRequest } from '../../api/bitbucket';
 import { repositoryRefOf } from '../../api/repositoryRef';
-import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
+import {
+  confirmLeadAction,
+  generateReadingGuide,
+  proposeLeadAction,
+  readLeadModal,
+} from './modal';
 import type { LeadModalTarget } from './modal';
 
 const resolver = new Resolver();
@@ -201,6 +209,47 @@ resolver.define<LeadModalPayload, LeadModalView>('confirmLeadAction', async (req
   });
 });
 
+/**
+ * Writes the reading guide of the pull request, and shows it.
+ *
+ * The guide is the one output of this app that costs a credit, so the press
+ * is checked twice before anything is asked of the model:
+ *
+ * - the pull request comes from the **server's own context** — the words of
+ *   the page are not a target, because the press spends a credit and writes
+ *   a cache, and a page may not name a pull request the server does not
+ *   know;
+ * - the **person's own read** of the pull request is checked
+ *   (`canReadPullRequest`, which reads as the person): the app's own read
+ *   would pass every time and guard nothing.
+ *
+ * A refusal says one sentence for both causes — a pull request that may not
+ * be read and a pull request that is not there — so that the answer does not
+ * tell the caller whether a pull request they cannot see exists.
+ *
+ * @param request what the page asked
+ * @returns what the modal shows
+ */
+resolver.define<LeadModalPayload, LeadModalView>('generateReadingGuide', async (request) => {
+  const action = readLeadAction(request.payload);
+  if (action !== LEAD_ACTION_GENERATE_GUIDE) {
+    const target = targetOf(request.payload, request.context);
+    return target === null ? emptyView() : readLeadModal(target);
+  }
+
+  const target = contextTargetOf(request.context);
+  if (target === null) {
+    return emptyView();
+  }
+
+  const access = await canReadPullRequest(target.repository, target.pr.prId);
+  if (!access.ok) {
+    return refusedView();
+  }
+
+  return generateReadingGuide(target, leadPressScope(request));
+});
+
 export const handler = resolver.getDefinitions();
 
 /**
@@ -238,6 +287,29 @@ function targetOf(payload: unknown, context: unknown): LeadModalTarget | null {
 }
 
 /**
+ * The pull request the **server's own context** names.
+ *
+ * The words of the page are not read at all: a press that spends a credit
+ * may not name its own target, because a page may name any pull request it
+ * likes. The context of the platform names the one the modal was opened for,
+ * and when it names none, the press is answered with nothing.
+ *
+ * @param context the context the platform delivered
+ * @returns the pull request, or `null` when the context names none
+ */
+function contextTargetOf(context: unknown): LeadModalTarget | null {
+  const fromContext = readPanelContextTarget(context);
+  if (fromContext === null) return null;
+  const workspace = readPanelWorkspace(context);
+  return {
+    pr: { repoUuid: fromContext.repoUuid, prId: fromContext.prId },
+    repository: repositoryRefOf(fromContext.repoUuid, {
+      workspace: fromContext.workspace ?? workspace ?? undefined,
+    }),
+  };
+}
+
+/**
  * What the modal shows when it does not know which pull request it is about.
  *
  * @returns the view
@@ -248,9 +320,31 @@ function emptyView(): LeadModalView {
     status: null,
     headline: leadModalHeadline('reading'),
     guide: { kind: 'unknown', reason: REASON_MODAL_NO_GUIDE },
-    drift: { notices: [], reason: null },
+    drift: { notices: [], reason: null, criteria: [], read: false },
     failures: [],
     draft: null,
     sentence: REASON_MODAL_NO_TARGET,
+  };
+}
+
+/**
+ * What the modal shows when the pull request may not be read by this person.
+ *
+ * The sentence is the same one for a pull request that may not be read and a
+ * pull request that is not there, so that the answer does not tell the
+ * caller whether a pull request they cannot see exists.
+ *
+ * @returns the view
+ */
+function refusedView(): LeadModalView {
+  return {
+    stage: 'reading',
+    status: null,
+    headline: leadModalHeadline('reading'),
+    guide: { kind: 'unknown', reason: REASON_MODAL_NO_GUIDE },
+    drift: { notices: [], reason: null, criteria: [], read: false },
+    failures: [],
+    draft: null,
+    sentence: REASON_MODAL_NO_ACCESS,
   };
 }

@@ -78,6 +78,7 @@ import type { BugHistoryEntry, RankedFile } from '../../../../../src/core/riskRa
 import type {
   CheckResult,
   CheckVerdict,
+  ChangedFile,
   Degradation,
   HeuristicResult,
   PullRequestStatus,
@@ -93,10 +94,12 @@ import type { PrAudit } from '../../../../../src/llm/schemas';
 import {
   claimLlmRun,
   completeLlmRun,
+  savePrDiffstat,
   savePrFiles,
   savePrState,
   saveRepositoryAddress,
   upsertOpenPr,
+  writeBriefAtOpen,
 } from '../../../../../src/data/kvsStore';
 import type { LlmClaim, WriteScope } from '../../../../../src/data/kvsStore';
 import { readBugHistory } from '../../../../../src/data/ownershipRepo';
@@ -293,6 +296,18 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
 
   const changedFiles = diffstat.value.files;
   const changesAreWhole = diffstat.value.complete;
+
+  // The list of the changed files is written down: the reading guide is
+  // built out of it when there is no cached guide, and the risk order it
+  // gives is the order the model would have been given.
+  await rememberDiffstat(input.scope, pr.repoUuid, prId, changedFiles, ownDegradations);
+
+  // The brief the description carried is kept as it read when the pull
+  // request was opened: the drift of the requirements is the difference
+  // between the brief of the description now and the brief of then.
+  if (brief !== null) {
+    await rememberBriefAtOpen(input.scope, pr.repoUuid, prId, brief, ownDegradations);
+  }
 
   // The deterministic pass. It runs whatever the model does, and it is the
   // only thing that may hold a pull request.
@@ -1174,6 +1189,66 @@ async function rememberAddress(
 ): Promise<void> {
   try {
     await saveRepositoryAddress(scope, repoUuid, address);
+  } catch {
+    own.push(storeUnreadable());
+  }
+}
+
+/**
+ * Write down the list of the changed files, when the run may write.
+ *
+ * The list is what the reading guide is ranked by, and the ranking is
+ * deterministic: the guide the app builds without a model is built out of
+ * this list. A store that refuses the write is a degradation the run
+ * carries.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository the pull request is in
+ * @param prId the pull request's number
+ * @param files the files the pull request changed
+ * @param own the degradations the run carries on its own
+ */
+async function rememberDiffstat(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number,
+  files: readonly ChangedFile[],
+  own: Degradation[],
+): Promise<void> {
+  try {
+    await savePrDiffstat(scope, repoUuid, prId, files);
+  } catch {
+    own.push(storeUnreadable());
+  }
+}
+
+/**
+ * Keep the brief the pull request was opened with, when the run may write.
+ *
+ * The snapshot is kept by the **first** check that found a brief: it is the
+ * brief of the pull request at its open, and a later check does not get to
+ * say what it was. A store that refuses the write is a degradation the run
+ * carries.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository the pull request is in
+ * @param prId the pull request's number
+ * @param brief the brief the description carried
+ * @param own the degradations the run carries on its own
+ */
+async function rememberBriefAtOpen(
+  scope: WriteScope,
+  repoUuid: string,
+  prId: number,
+  brief: PrBrief,
+  own: Degradation[],
+): Promise<void> {
+  try {
+    await writeBriefAtOpen(scope, repoUuid, prId, {
+      digest: brief.digest ?? criteriaDigest(brief.acceptanceCriteria),
+      criteria: [...brief.acceptanceCriteria],
+      compiledAt: brief.compiledAt,
+    });
   } catch {
     own.push(storeUnreadable());
   }

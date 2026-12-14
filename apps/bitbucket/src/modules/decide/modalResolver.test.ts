@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handler } from './modalResolver';
-import { LEAD_ACTION_FIELD, REASON_MODAL_NO_TARGET } from '../../../../../src/core/decideModal';
+import { LEAD_ACTION_FIELD, REASON_MODAL_NO_ACCESS, REASON_MODAL_NO_TARGET } from '../../../../../src/core/decideModal';
 import type { LeadModalView } from '../../../../../src/core/decideModal';
 
 /** A stand-in for `@forge/kvs`, so the store module loads outside the platform. */
@@ -34,6 +34,7 @@ const modal = vi.hoisted(() => ({
   reads: [] as unknown[],
   proposals: [] as unknown[],
   confirmations: [] as unknown[],
+  guides: [] as unknown[],
 }));
 
 vi.mock('./modal', () => ({
@@ -49,6 +50,20 @@ vi.mock('./modal', () => ({
     modal.confirmations.push(input);
     return viewOf('done');
   },
+  generateReadingGuide: async (target: unknown, scope: unknown) => {
+    modal.guides.push({ target, scope });
+    return viewOf('reading');
+  },
+}));
+
+/** The read of the pull request, stood in for. */
+const access = vi.hoisted(() => ({ allowed: true }));
+
+vi.mock('../../api/bitbucket', () => ({
+  canReadPullRequest: async () =>
+    access.allowed
+      ? { ok: true, value: true, status: 200 }
+      : { ok: false, failure: { code: 'forbidden', status: 403 } },
 }));
 
 /**
@@ -63,7 +78,7 @@ function viewOf(stage: LeadModalView['stage']): LeadModalView {
     status: null,
     headline: 'What would you like to do with this pull request?',
     guide: { kind: 'unknown', reason: 'No reading guide yet.' },
-    drift: { notices: [], reason: null },
+    drift: { notices: [], reason: null, criteria: [], read: true },
     failures: [],
     draft: null,
     sentence: null,
@@ -109,6 +124,8 @@ beforeEach(() => {
   modal.reads.length = 0;
   modal.proposals.length = 0;
   modal.confirmations.length = 0;
+  modal.guides.length = 0;
+  access.allowed = true;
 });
 
 describe('reading the modal', () => {
@@ -277,6 +294,77 @@ describe('confirming a decision', () => {
     await answerOf('confirmLeadAction', { [LEAD_ACTION_FIELD]: 'confirm' }, context());
 
     expect(modal.confirmations).toHaveLength(0);
+    expect(modal.reads).toHaveLength(1);
+  });
+});
+
+describe('writing the reading guide', () => {
+  it('writes the guide of the pull request the platform names', async () => {
+    const answer = await answerOf(
+      'generateReadingGuide',
+      { [LEAD_ACTION_FIELD]: 'generate-guide' },
+      context(),
+    );
+
+    expect(modal.guides).toHaveLength(1);
+    expect(modal.guides[0]).toMatchObject({
+      target: {
+        pr: { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
+      },
+    });
+    expect(answer.stage).toBe('reading');
+  });
+
+  it('takes the pull request from the context alone', async () => {
+    // The press spends a credit and writes a cache: a page may not name the
+    // pull request it writes for. The words of the page are not read at all.
+    await answerOf(
+      'generateReadingGuide',
+      {
+        [LEAD_ACTION_FIELD]: 'generate-guide',
+        repositoryUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}',
+        prId: 99,
+      },
+      context(),
+    );
+
+    expect(modal.guides[0]).toMatchObject({
+      target: { pr: { prId: 7 } },
+    });
+  });
+
+  it('writes nothing when the context names no pull request', async () => {
+    const answer = await answerOf(
+      'generateReadingGuide',
+      {
+        [LEAD_ACTION_FIELD]: 'generate-guide',
+        repositoryUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}',
+        prId: 3,
+      },
+      {},
+    );
+
+    expect(modal.guides).toHaveLength(0);
+    expect(answer.sentence).toBe(REASON_MODAL_NO_TARGET);
+  });
+
+  it('writes nothing when the person may not read the pull request', async () => {
+    access.allowed = false;
+
+    const answer = await answerOf(
+      'generateReadingGuide',
+      { [LEAD_ACTION_FIELD]: 'generate-guide' },
+      context(),
+    );
+
+    expect(modal.guides).toHaveLength(0);
+    expect(answer.sentence).toBe(REASON_MODAL_NO_ACCESS);
+  });
+
+  it('writes nothing when the request names another action', async () => {
+    await answerOf('generateReadingGuide', { [LEAD_ACTION_FIELD]: 'confirm' }, context());
+
+    expect(modal.guides).toHaveLength(0);
     expect(modal.reads).toHaveLength(1);
   });
 });

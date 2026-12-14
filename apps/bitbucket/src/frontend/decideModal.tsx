@@ -46,8 +46,11 @@ import ForgeReconciler, {
 
 import type { LeadModalView } from '../../../../src/core/decideModal';
 import {
+  LEAD_ACTION_CONFIRM,
+  LEAD_ACTION_SAVE_DRAFT,
   leadModalButtonLabel,
   leadModalButtons,
+  leadModalGuideAction,
   leadModalLinesToText,
   leadModalTextToLines,
   REASON_MODAL_PRESS_FAILED,
@@ -64,6 +67,10 @@ const App = () => {
   const [view, setView] = React.useState<LeadModalView | null>(null);
   const [target, setTarget] = React.useState<PanelPayload | null>(null);
   const [draft, setDraft] = React.useState<LeadDraftState | null>(null);
+  // The text of the draft as the Lead **writes** it: the spaces and the
+  // line breaks are theirs while they write, and the lines of the draft are
+  // made out of the text when the draft is saved or confirmed.
+  const [draftText, setDraftText] = React.useState<string | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
@@ -106,7 +113,7 @@ const App = () => {
     // The sentence of the last failure is the press's own: a new press
     // replaces it.
     setFailure(null);
-    const loaded = await askLeadModal(action, target, draft);
+    const loaded = await askLeadModal(action, target, sentDraft(action, draft, draftText));
     // The modal may have been closed while the press was in flight: the
     // answer has nobody to show it to, and nothing is written.
     if (!alive.current) return;
@@ -116,6 +123,9 @@ const App = () => {
     } else {
       setView(loaded);
       setDraft(draftStateOf(loaded));
+      // The draft the server answered with is the one the Lead now reads:
+      // the text they wrote belongs to the press that carried it.
+      setDraftText(null);
     }
     setRunning(false);
   };
@@ -123,12 +133,15 @@ const App = () => {
   /**
    * Changes the lines of the draft the Lead is holding.
    *
+   * The text is kept **as it is written** — a space between two words and a
+   * line break between two entries are the Lead's while they write. The
+   * lines of the draft are made of the text when the draft is saved or
+   * confirmed, and not before.
+   *
    * @param text what the Lead wrote
    */
   const editLines = (text: string): void => {
-    setDraft((current) =>
-      current === null ? current : { ...current, lines: leadModalTextToLines(text) },
-    );
+    setDraftText(text);
   };
 
   /**
@@ -145,6 +158,11 @@ const App = () => {
   const isIdle = !running;
   const lines = draft?.lines ?? view?.draft?.lines ?? [];
   const owner = draft?.owner ?? view?.draft?.suggestedOwner ?? '';
+  // The button of the guide is the **one** the core names for the view: a
+  // modal that shows a guide has nothing to write, and a button that would
+  // write it again would spend a credit for the same answer.
+  const guideAction = view === null ? null : leadModalGuideAction(view);
+  const text = draftText ?? leadModalLinesToText(lines);
 
   return (
     <Stack space="space.200">
@@ -197,7 +215,7 @@ const App = () => {
             <Stack space="space.100">
               {view.draft.title !== null && <Text>{view.draft.title}</Text>}
               <TextArea
-                value={leadModalLinesToText(lines)}
+                value={text}
                 onChange={(event) => editLines(textOf(event.target.value))}
                 isDisabled={!isIdle}
               />
@@ -217,6 +235,15 @@ const App = () => {
       )}
 
       <Inline space="space.100" shouldWrap>
+        {guideAction !== null && (
+          <Button
+            key={guideAction}
+            isDisabled={!isIdle}
+            onClick={() => void press(guideAction)}
+          >
+            {leadModalButtonLabel(guideAction)}
+          </Button>
+        )}
         {buttons.map((action) => (
           <Button
             key={action}
@@ -236,6 +263,37 @@ const App = () => {
     </Stack>
   );
 };
+
+/**
+ * The draft as the press carries it.
+ *
+ * The lines of the draft are made of the **text** the Lead wrote, and they
+ * are made of it when the press carries them: a save and a confirm carry the
+ * lines, and a text that is still being written is not a list of entries
+ * yet — it is text. A press that carries no lines carries the lines the
+ * server answered with.
+ *
+ * @param action the name of the action that was pressed
+ * @param draft the draft the Lead is holding
+ * @param text the text the Lead wrote, when they wrote one
+ * @returns the draft the press carries
+ */
+function sentDraft(
+  action: string,
+  draft: LeadDraftState | null,
+  text: string | null,
+): LeadDraftState | null {
+  if (draft === null) {
+    return null;
+  }
+  if (text === null) {
+    return draft;
+  }
+  if (action !== LEAD_ACTION_SAVE_DRAFT && action !== LEAD_ACTION_CONFIRM) {
+    return draft;
+  }
+  return { ...draft, lines: leadModalTextToLines(text) };
+}
 
 /**
  * The draft the Lead is holding, as the server left it.

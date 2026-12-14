@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  deterministicReadingGuide,
   parseReadingGuide,
   REASON_GUIDE_DROPPED_PATHS,
   REASON_GUIDE_NO_CHANGED_FILES,
@@ -331,5 +332,79 @@ describe('parseReadingGuide', () => {
 
   it('refuses an answer without a summary', () => {
     expect(parseReadingGuide({ entries: [] }).ok).toBe(false);
+  });
+});
+
+describe('the guide that costs no credit', () => {
+  it('names the files in the order of their risk', () => {
+    const guide = deterministicReadingGuide([
+      {
+        path: 'src/core/mergeGate.ts',
+        score: 42,
+        churn: 42,
+        pastBugCount: 0,
+        criterionHits: 0,
+        decay: 1,
+        decayBand: null,
+      },
+      {
+        path: 'src/core/guards.ts',
+        score: 7,
+        churn: 7,
+        pastBugCount: 1,
+        criterionHits: 0,
+        decay: 0.5,
+        decayBand: 'recent',
+      },
+    ]);
+
+    expect(guide.entries.map((entry) => entry.path)).toEqual([
+      'src/core/mergeGate.ts',
+      'src/core/guards.ts',
+    ]);
+    expect(guide.summary).toContain('src/core/mergeGate.ts');
+  });
+
+  it('says what the ranking holds, and nothing more', () => {
+    const guide = deterministicReadingGuide([
+      {
+        path: 'src/core/mergeGate.ts',
+        score: 84,
+        churn: 42,
+        pastBugCount: 2,
+        criterionHits: 1,
+        decay: 1,
+        decayBand: 'recent',
+      },
+    ]);
+
+    expect(guide.entries[0]?.lookFor).toContain('42 lines');
+    expect(guide.entries[0]?.lookFor).toContain('2 past bugs');
+    expect(guide.entries[0]?.lookFor).toContain('An acceptance criterion names it.');
+    expect(guide.entries[0]?.question).toContain('acceptance criteria');
+  });
+
+  it('asks a general question of a file no criterion names', () => {
+    const guide = deterministicReadingGuide([
+      {
+        path: 'src/core/guards.ts',
+        score: 7,
+        churn: 7,
+        pastBugCount: 0,
+        criterionHits: 0,
+        decay: 1,
+        decayBand: null,
+      },
+    ]);
+
+    expect(guide.entries[0]?.lookFor).not.toContain('past bugs');
+    expect(guide.entries[0]?.question).toContain('the pull request is about');
+  });
+
+  it('has no entry when there is no file', () => {
+    const guide = deterministicReadingGuide([]);
+
+    expect(guide.entries).toEqual([]);
+    expect(guide.summary).toBe('The pull request changed no file.');
   });
 });

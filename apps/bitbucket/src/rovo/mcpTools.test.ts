@@ -236,6 +236,7 @@ import {
   EXPECTED_MCP_STORE,
 } from './mcpTools';
 import type { McpToolFailure, McpToolResult } from './mcpTools';
+import { REASON_GUIDE_DETERMINISTIC } from '../modules/decide/readingGuide';
 import { PR_KEY_PREFIX, prLastLlmRunAtKey, prStateKey } from '../../../../src/data/kvsStore';
 
 /** The repository of the pull request of the tests. */
@@ -340,6 +341,11 @@ function storeCachedGuide(diffHash: string, entries: number): void {
 /** The changed files of the pull request, in the store. */
 function storeFiles(files: string[]): void {
   fake.store.set(`pr:${REPO_UUID}:${PR_ID}:files`, files);
+}
+
+/** The changed files of the pull request with their churn, in the store. */
+function storeDiffstat(files: Record<string, unknown>[]): void {
+  fake.store.set(`pr:${REPO_UUID}:${PR_ID}:diffstat`, files);
 }
 
 /** A request of a tool, as the platform may deliver it. */
@@ -790,6 +796,60 @@ describe('the reading-guide tool', () => {
 
     expect(fake.counters.writes).toBe(0);
     expect(fake.chatCalls).toBe(0);
+  });
+
+  it('says that the cached guide came out of the cache', async () => {
+    storeLastRun('d1', 'c1');
+    storeCachedGuide('d1', 1);
+
+    const result = await readingGuideResult(request());
+    if (!result.ok) throw new Error('the tool did not answer');
+
+    expect(result.data.source).toBe('cache');
+  });
+
+  it('builds the guide out of the risk order when the cache holds none', async () => {
+    // There is no guide in the cache, and the answer is the risk order of
+    // the changed files: the same order the model would have been given,
+    // without the model and without a credit.
+    storeLastRun('d1', 'c1');
+    storeDiffstat([
+      { path: 'src/billing/invoice.ts', status: 'modified', linesAdded: 40, linesRemoved: 10 },
+      { path: 'src/billing/tax.ts', status: 'modified', linesAdded: 5, linesRemoved: 1 },
+    ]);
+
+    const result = await readingGuideResult(request());
+    if (!result.ok) throw new Error('the tool did not answer');
+
+    expect(result.data.source).toBe('deterministic-fallback');
+    expect(result.data.entries.map((entry) => entry.path)).toEqual([
+      'src/billing/invoice.ts',
+      'src/billing/tax.ts',
+    ]);
+    expect(result.data.degraded.map((degradation) => degradation.reason)).toContain(
+      REASON_GUIDE_DETERMINISTIC,
+    );
+  });
+
+  it('runs no model for the guide it builds itself', async () => {
+    storeLastRun('d1', 'c1');
+    storeDiffstat([
+      { path: 'src/billing/invoice.ts', status: 'modified', linesAdded: 40, linesRemoved: 10 },
+    ]);
+
+    await readingGuideResult(request());
+
+    expect(fake.chatCalls).toBe(0);
+    expect(fake.counters.writes).toBe(0);
+  });
+
+  it('says that the cache holds nothing when the changed files are not known', async () => {
+    storeLastRun('d1', 'c1');
+
+    const result = await readingGuideResult(request());
+
+    const failure = failureOf(result);
+    expect(failure.error.code).toBe('cache_missing');
   });
 });
 

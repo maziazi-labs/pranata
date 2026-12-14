@@ -122,6 +122,82 @@ export const REASON_GUIDE_CACHE_UNWRITTEN =
   "Couldn't store the reading guide — the app could not write down what it remembers.";
 
 /**
+ * The reason a guide that was not written by the model says.
+ *
+ * The guide is built out of the risk order, and the risk order is
+ * deterministic: the words of the model are not in it, and the answer says
+ * so, because a guide that was not written by the model is not the guide the
+ * product promises.
+ */
+export const REASON_GUIDE_DETERMINISTIC =
+  'The reading guide was built from the risk order of the changed files — the model was not asked.';
+
+/**
+ * The reading guide that costs no credit.
+ *
+ * The order is the risk order, and the words are the facts the ranking
+ * already holds: how much the change touches the file, how often the file
+ * was blamed, and whether an acceptance criterion names it. Nothing is
+ * guessed — the guide says what the diffstat and the history say, and the
+ * answer says that the model was not asked for it.
+ *
+ * @param ranked the changed files, riskiest first
+ * @returns the guide
+ */
+export function deterministicReadingGuide(ranked: readonly RankedFile[]): ReadingGuide {
+  const entries: ReadingGuideEntry[] = ranked.map((file) => ({
+    path: file.path,
+    lookFor: lookForSentence(file),
+    question: questionSentence(file),
+  }));
+  return { entries, summary: summarySentence(ranked) };
+}
+
+/**
+ * The sentence that says what the first file of the guide is.
+ *
+ * @param ranked the changed files, riskiest first
+ * @returns the sentence
+ */
+function summarySentence(ranked: readonly RankedFile[]): string {
+  const first = ranked[0];
+  if (first === undefined) {
+    return 'The pull request changed no file.';
+  }
+  return `The changed files in the order of their risk — read ${first.path} first.`;
+}
+
+/**
+ * The sentence that says what to look at in one file.
+ *
+ * @param file the file in the ranking
+ * @returns the sentence
+ */
+function lookForSentence(file: RankedFile): string {
+  const parts = [`This change touches ${file.churn} lines of the file.`];
+  if (file.pastBugCount > 0) {
+    parts.push(`${file.pastBugCount} past bugs were blamed on it.`);
+  }
+  if (file.criterionHits > 0) {
+    parts.push('An acceptance criterion names it.');
+  }
+  return parts.join(' ');
+}
+
+/**
+ * The sentence that says the question to hold while reading one file.
+ *
+ * @param file the file in the ranking
+ * @returns the sentence
+ */
+function questionSentence(file: RankedFile): string {
+  if (file.criterionHits > 0) {
+    return 'Does this change answer the acceptance criteria that name this file?';
+  }
+  return 'Does this change answer what the pull request is about?';
+}
+
+/**
  * The reason a cached guide that could not be read is said with.
  *
  * @param reason the reason the store gave

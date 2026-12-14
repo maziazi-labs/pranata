@@ -39,15 +39,20 @@ import { unwrapUuid } from '../../../../src/core/uuid';
 import {
   prStateKey,
   readAuditCache,
+  readBriefAtOpen,
   readGuideCache,
+  readLastDiffHash,
   readLastLlmRun,
+  readPrDiffstat,
   readPrFiles,
   readPrState,
   readRepositoryAddress,
 } from '../../../../src/data/kvsStore';
 import type { CacheRead, LlmRunRead } from '../../../../src/data/kvsStore';
-import { SqlDataError, modulePrefixOf, topBugAttribution } from '../../../../src/data/ownershipRepo';
+import { SqlDataError, modulePrefixOf, readBugHistory, topBugAttribution } from '../../../../src/data/ownershipRepo';
 import type { AttributionCandidate } from '../../../../src/data/ownershipRepo';
+import { rankByRisk } from '../../../../src/core/riskRank';
+import type { BugHistoryEntry } from '../../../../src/core/riskRank';
 import { cachedAuditParser } from '../../../../src/llm/schemas';
 import type { CachedAudit, PrAudit } from '../../../../src/llm/schemas';
 import {
@@ -60,6 +65,8 @@ import { repositoryRefOf } from '../api/repositoryRef';
 import { toPanelView } from '../modules/check/panel';
 import {
   cachedReadingGuideParser,
+  deterministicReadingGuide,
+  REASON_GUIDE_DETERMINISTIC,
   REASON_GUIDE_DROPPED_PATHS,
 } from '../modules/decide/readingGuide';
 import type { CachedReadingGuide, ReadingGuide, ReadingGuideEntry } from '../modules/decide/readingGuide';
@@ -183,6 +190,16 @@ export interface ClearanceData {
   readonly degraded: Degradation[];
 }
 
+/**
+ * Where the reading guide of an answer came from.
+ *
+ * - `cache` — the guide the model wrote, read out of the cache.
+ * - `deterministic-fallback` — the guide the app built out of the risk
+ *   order of the changed files, because there was no cached guide. It costs
+ *   no credit, and the answer says that the model was not asked.
+ */
+export type ReadingGuideSource = 'cache' | 'deterministic-fallback';
+
 /** The reading order of a pull request. */
 export interface ReadingGuideData {
   /** One sentence on what to read first, and why. */
@@ -193,6 +210,8 @@ export interface ReadingGuideData {
   readonly entryCount: number;
   /** The paths the guide left out because the diff did not change them. */
   readonly droppedPaths: string[];
+  /** Where the guide came from. */
+  readonly source: ReadingGuideSource;
   /** What the tool could not tell. */
   readonly degraded: Degradation[];
 }
@@ -465,8 +484,13 @@ export async function prClearanceResult(
  * Answers the reading order of a pull request.
  *
  * The guide is read out of the cache the Decide module writes. This tool
- * does not run the model and does not write the cache: it answers
- * `cache_missing` until a Decide surface has written one for the diff.
+ * does not run the model and does not write the cache.
+ *
+ * When the cache holds no guide for the diff, the answer is **built out of
+ * the risk order** of the changed files: the same deterministic ranking the
+ * model would have been given, without the model and without a credit. The
+ * answer says that it was built that way, so that a caller never reads a
+ * machine-written order as the words of the model.
  *
  * @param input what the platform delivered
  * @returns the answer, or the failure that stands in for it
@@ -489,26 +513,39 @@ export async function readingGuideResult(
       return { ok: false, tool, error: notAllowed };
     }
 
-    const last = await readLastLlmRun(request.repoUuid, request.prId);
-    if (last.kind === 'missing') {
-      return { ok: false, tool, error: guideNotCached() };
-    }
-    if (last.kind !== 'found') {
-      return { ok: false, tool, error: storeUnreadable() };
-    }
-    const diffHash = last.run.diffHash;
-    if (diffHash === null) {
-      return { ok: false, tool, error: guideNotCached() };
+    const diffHash = await diffHashOf(request);
+    if (diffHash !== null) {
+      let cached: CacheRead<CachedReadingGuide>;
+      try {
+        cached = await readGuideCache(diffHash, cachedReadingGuideParser);
+      } catch (error) {
+        console.warn(`pranata: the mcp reading guide could not read the cache: ${mcpMessage(error)}`);
+        return { ok: false, tool, error: storeUnreadable() };
+      }
+      if (cached.kind === 'hit') {
+        return {
+          ok: true,
+          tool,
+          data: readingGuideDataOf({
+            guide: cached.value.guide,
+            droppedPaths: cached.value.droppedPaths,
+            detailLevel: request.detailLevel,
+            filePath: request.filePath,
+            source: 'cache',
+          }),
+        };
+      }
     }
 
-    let cached: CacheRead<CachedReadingGuide>;
-    try {
-      cached = await readGuideCache(diffHash, cachedReadingGuideParser);
-    } catch (error) {
-      console.warn(`pranata: the mcp reading guide could not read the cache: ${mcpMessage(error)}`);
+    // There is no cached guide for this diff: the answer is the risk order
+    // of the changed files, which costs nothing and is the same order the
+    // model would have been given.
+    const fallback = await deterministicGuideOf(request);
+    if (fallback.kind === 'unavailable') {
+      console.warn(`pranata: the mcp reading guide could not read the store: ${fallback.reason}`);
       return { ok: false, tool, error: storeUnreadable() };
     }
-    if (cached.kind !== 'hit') {
+    if (fallback.kind === 'missing') {
       return { ok: false, tool, error: guideNotCached() };
     }
 
@@ -516,16 +553,94 @@ export async function readingGuideResult(
       ok: true,
       tool,
       data: readingGuideDataOf({
-        guide: cached.value.guide,
-        droppedPaths: cached.value.droppedPaths,
+        guide: fallback.guide,
+        droppedPaths: [],
         detailLevel: request.detailLevel,
         filePath: request.filePath,
+        source: 'deterministic-fallback',
+        degraded: [{ status: 'skipped', reason: REASON_GUIDE_DETERMINISTIC }],
       }),
     };
   } catch (error) {
     console.warn(`pranata: the mcp reading guide tool fell over: ${mcpMessage(error)}`);
     return { ok: false, tool, error: runFailed() };
   }
+}
+
+/**
+ * The hash of the diff the guide is cached under.
+ *
+ * The pointer the Decide module writes is read first — it is the hash of
+ * the diff the guide was written for — and the run of the last model is the
+ * fallback.
+ *
+ * @param request the request the tool is answering
+ * @returns the hash, or `null` when the app knows none
+ */
+async function diffHashOf(request: McpRequest): Promise<string | null> {
+  try {
+    const pointer = await readLastDiffHash(request.repoUuid, request.prId);
+    if (pointer !== null) {
+      return pointer;
+    }
+  } catch (error) {
+    console.warn(`pranata: the mcp reading guide could not read the diff hash: ${mcpMessage(error)}`);
+  }
+  try {
+    const last = await readLastLlmRun(request.repoUuid, request.prId);
+    if (last.kind === 'found') {
+      return last.run.diffHash;
+    }
+  } catch (error) {
+    console.warn(`pranata: the mcp reading guide could not read the last run: ${mcpMessage(error)}`);
+  }
+  return null;
+}
+
+/**
+ * The reading guide the app builds without the model.
+ *
+ * The order is the risk order of the changed files the check wrote down: the
+ * churn, the bug history and the acceptance criteria the brief carried when
+ * the pull request was opened.
+ *
+ * @param request the request the tool is answering
+ * @returns the guide, or the reason there is none
+ */
+async function deterministicGuideOf(
+  request: McpRequest,
+): Promise<
+  { kind: 'guide'; guide: ReadingGuide } | { kind: 'missing' } | { kind: 'unavailable'; reason: string }
+> {
+  const diffstat = await readPrDiffstat(request.repoUuid, request.prId);
+  if (diffstat.kind === 'unavailable' || diffstat.kind === 'unreadable') {
+    return { kind: 'unavailable', reason: diffstat.reason };
+  }
+  if (diffstat.kind === 'missing' || diffstat.files.length === 0) {
+    return { kind: 'missing' };
+  }
+
+  const paths = diffstat.files.map((file) => file.path);
+  let history: BugHistoryEntry[] = [];
+  try {
+    history = await readBugHistory(paths);
+  } catch (error) {
+    // The history is a weight on the score, not the score itself: a history
+    // that could not be read leaves the files ranked by their churn alone.
+    console.warn(`pranata: the mcp reading guide could not read the bug history: ${mcpMessage(error)}`);
+  }
+
+  const snapshot = await readBriefAtOpen(request.repoUuid, request.prId);
+  const criteria = snapshot.kind === 'found' ? snapshot.brief.criteria : [];
+
+  const ranked = rankByRisk(
+    { diffstat: diffstat.files, bugHistory: history, now: new Date().toISOString() },
+    { criteria },
+  );
+  if (ranked.length === 0) {
+    return { kind: 'missing' };
+  }
+  return { kind: 'guide', guide: deterministicReadingGuide(ranked) };
 }
 
 /**
@@ -664,9 +779,11 @@ export function readingGuideDataOf(input: {
   readonly droppedPaths: readonly string[];
   readonly detailLevel: McpDetailLevel;
   readonly filePath: string | null;
+  readonly source: ReadingGuideSource;
+  readonly degraded?: readonly Degradation[];
 }): ReadingGuideData {
   const entries = input.guide.entries.filter((entry) => matchesFile(entry.path, input.filePath));
-  const degraded: Degradation[] = [];
+  const degraded: Degradation[] = [...(input.degraded ?? [])];
   if (input.droppedPaths.length > 0) {
     degraded.push({ status: 'skipped', reason: REASON_GUIDE_DROPPED_PATHS });
   }
@@ -675,6 +792,7 @@ export function readingGuideDataOf(input: {
     entries: cap(entries, input.detailLevel),
     entryCount: entries.length,
     droppedPaths: [...input.droppedPaths],
+    source: input.source,
     degraded,
   };
 }

@@ -37,16 +37,33 @@ describe('the page of the modal', () => {
     // button that the core does not name cannot reach the screen.
     expect(source).toContain('leadModalButtons(stage)');
     expect(source).toContain('leadModalButtonLabel(action)');
-    expect(source.match(/<Button/g)).toHaveLength(1);
     expect(source).toContain('buttons.map((action) =>');
+  });
+
+  it('offers the button of the reading guide the core names', () => {
+    // The guide is the one output that costs a credit, so the button that
+    // writes it is the core's own: the core says which action writes it,
+    // and the page renders that one.
+    expect(source).toContain('leadModalGuideAction(view)');
+    expect(source).toContain('leadModalButtonLabel(guideAction)');
+    expect(source.match(/<Button/g)).toHaveLength(2);
   });
 
   it('asks the server for the definition of the action', () => {
     // The page does not know what a proposal is called on the server: the
     // core names the definition of every action, and the page asks for the
     // one of the action it pressed.
-    expect(source).toContain('askLeadModal(action, target, draft)');
+    expect(source).toContain('askLeadModal(action, target, sentDraft(action, draft, draftText))');
     expect(source.match(/askLeadModal\(/g)).toHaveLength(1);
+  });
+
+  it('keeps the text of the draft as the Lead writes it', () => {
+    // A space between two words and a line break between two entries are
+    // the Lead's while they write: the lines of the draft are made of the
+    // text when the draft is saved or confirmed, and not before.
+    expect(source).toContain('const [draftText, setDraftText] = React.useState<string | null>(null);');
+    expect(source).toContain('setDraftText(text);');
+    expect(source).toContain('leadModalTextToLines(text)');
   });
 
   it('holds the draft of the Lead in two fields', () => {
@@ -58,7 +75,6 @@ describe('the page of the modal', () => {
     expect(source).toContain('editLines(textOf(event.target.value))');
     expect(source).toContain('editOwner(textOf(event.target.value))');
   });
-
   it('holds the buttons disabled while a press is in flight', () => {
     const button = source.slice(source.indexOf('<Button'), source.indexOf('</Button>'));
 
