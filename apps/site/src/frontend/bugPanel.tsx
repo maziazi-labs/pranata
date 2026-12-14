@@ -3,22 +3,23 @@
  *
  * The page shows what the server read about the bug, and it does nothing
  * else: it holds no rule of its own, and it decides nothing. What a
- * developer reads here is the likely owner of the bug, in the words the
- * naming document fixes.
+ * developer reads here is the likely owner of the bug, the pull request the
+ * bug was attributed to when this app traced it, the people who could take
+ * the bug, and the one the panel recommends.
  *
- * There is one button on this page: **Assign to the owner**, which asks the
- * server to give the bug to the likely owner the panel names. It is the
- * only thing here that writes, and it writes with the permissions of the
- * person who pressed it.
+ * There is one button on this page: **Assign**, which asks the server to
+ * give the bug to the person the panel recommends. It is the only thing here
+ * that writes, and it writes with the permissions of the person who pressed
+ * it.
  *
  * The button is offered **only when the panel knows both the bug and the
  * person**: a bug whose module no issue names has nobody to assign it to,
  * and the page says that rather than offering a button that cannot work.
  *
- * **The page names no pull request.** The pull request that caused a bug
- * lives in the other app of Pranata, and this app may not read it: the
- * panel says who likely owns the bug, and it does not claim where the bug
- * came from.
+ * **The page names the pull request this app traced the bug to, and no
+ * other.** The pull request app of Pranata may not be read from here, and the
+ * decision of the attribution is in the database of this app — so the one
+ * pull request the page names is the one this app traced the bug to.
  *
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
@@ -41,19 +42,28 @@ import ForgeReconciler, {
 } from '@forge/react';
 
 import {
-  BUTTON_ASSIGN_TO_OWNER,
+  LABEL_ATTRIBUTION_FILES,
+  LABEL_ATTRIBUTION_PRIOR,
+  LABEL_CANDIDATE_OVERLOADED,
+  LABEL_CANDIDATES,
   LABEL_MODULES,
   LABEL_OWNER,
+  LABEL_RECOMMENDATION,
   LABEL_WORKLOAD,
   REASON_BUG_ASSIGNING,
+  attributionHeadline,
 } from '../modules/trace/reasons';
 import { askAssign, askBugTrace, readBugPayload } from './bugAsk';
 import type { BugPayload } from './bugAsk';
 import {
   appearanceOf,
+  assignLabelOf,
+  attributionSourceText,
+  candidateText,
   degradationsToShow,
   loadAnswer,
   noticeOf,
+  recommendationText,
   slotsAfter,
   stageOf,
   workloadSourceLabel,
@@ -123,6 +133,10 @@ const App = () => {
   // The caption that says where the workload came from, when there is one
   // to show.
   const workloadCaption = view === null ? null : workloadSourceLabel(view.workload);
+  // The sentence that says who the panel recommends, when it recommends one.
+  const recommendation = view === null ? null : recommendationText(view);
+  // The label of the button names the person the bug goes to.
+  const assignLabel = view === null ? '' : assignLabelOf(view);
 
   return (
     <Stack space="space.200">
@@ -139,6 +153,32 @@ const App = () => {
             <Text>{view.headline}</Text>
           </Stack>
 
+          {/*
+            The card of the attribution is shown only when this app traced
+            the bug to a pull request: the decision is in the database of
+            this app, and a bug that was never traced has no card.
+          */}
+          {view.attribution !== null && (
+            <Stack space="space.100">
+              <Text>{attributionHeadline(view.attribution.prNumber)}</Text>
+              {view.attribution.summary !== null && <Text>{view.attribution.summary}</Text>}
+              <Text>{attributionSourceText(view.attribution.source)}</Text>
+              {view.attribution.files.length > 0 && (
+                <>
+                  <Text>{LABEL_ATTRIBUTION_FILES}</Text>
+                  {view.attribution.files.map((file) => (
+                    <Text key={file}>{file}</Text>
+                  ))}
+                </>
+              )}
+              {view.attribution.priorBugCount !== null && (
+                <Text>
+                  {LABEL_ATTRIBUTION_PRIOR}: {view.attribution.priorBugCount}
+                </Text>
+              )}
+            </Stack>
+          )}
+
           {view.owner !== null && (
             <Stack space="space.100">
               <Text>
@@ -153,6 +193,33 @@ const App = () => {
               {view.modules.map((module) => (
                 <Text key={module}>{module}</Text>
               ))}
+            </Stack>
+          )}
+
+          {/*
+            The candidates of the triage are shown side by side: how much of
+            the module each of them carries, and how much work they carry
+            now. A candidate that carries more than the panel recommends
+            adding to is marked as overloaded.
+          */}
+          {view.candidates.length > 0 && (
+            <Stack space="space.100">
+              <Text>{LABEL_CANDIDATES}</Text>
+              {view.candidates.map((candidate) => (
+                <Stack key={candidate.owner.accountId} space="space.050">
+                  <Text>{candidateText(candidate)}</Text>
+                  {candidate.overloaded && (
+                    <Lozenge appearance="warning">{LABEL_CANDIDATE_OVERLOADED}</Lozenge>
+                  )}
+                </Stack>
+              ))}
+            </Stack>
+          )}
+
+          {recommendation !== null && (
+            <Stack space="space.100">
+              <Text>{LABEL_RECOMMENDATION}</Text>
+              <Text>{recommendation}</Text>
             </Stack>
           )}
 
@@ -187,7 +254,7 @@ const App = () => {
       {view !== null && view.assignable && (
         <Inline space="space.100">
           <Button isDisabled={assigning} onClick={() => void assignToOwner()}>
-            {BUTTON_ASSIGN_TO_OWNER}
+            {assignLabel}
           </Button>
         </Inline>
       )}

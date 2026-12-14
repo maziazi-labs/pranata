@@ -7,10 +7,11 @@
  * in `apps/site/src/modules/trace/reasons.ts`, where the other sentences of
  * the Trace module live.
  *
- * The panel of this app names **the likely owner** of a bug, and it names no
- * pull request: the pull request that caused a bug lives in the other app of
- * Pranata, and this app may not read it. A panel that claimed a pull request
- * it cannot see would be claiming something it does not know.
+ * The panel of this app names **the likely owner** of a bug, and it names
+ * the pull request the bug was attributed to **when this app traced it**.
+ * The attribution is a decision this app made and wrote into its own
+ * database, and the panel reads it back from there — it reads no pull
+ * request of the other app of Pranata, which it may not read at all.
  *
  * The rules, in one place:
  *
@@ -29,6 +30,11 @@
  * - **A workload that could not be read is not an empty workload.** An empty
  *   list says the owner carries nothing; a list that could not be read says
  *   the app does not know, and the two are not the same.
+ * - **The triage recommends the likely owner, unless the likely owner is
+ *   overloaded.** A person who already carries more than
+ *   {@link OVERLOAD_THRESHOLD} work items is not given one more, and the
+ *   panel recommends the candidate who carries the least among the ones it
+ *   read. A workload that could not be read is never read as an empty one.
  *
  * The rules are pure functions over plain data, so they are unit-tested
  * without a tunnel, a dev site or a quota.
@@ -89,13 +95,58 @@ export interface OwnerCandidate {
 export function rankOwnerCandidates(
   candidates: readonly OwnerCandidate[],
 ): LikelyOwner | null {
-  let best: OwnerCandidate | null = null;
-  for (const candidate of candidates) {
-    if (best === null || isBetterOwner(candidate, best)) best = candidate;
-  }
-
-  if (best === null) return null;
+  const best = rankOwnerCandidatesTop(candidates, 1)[0];
+  if (best === undefined) return null;
   return { accountId: best.accountId, displayName: best.displayName };
+}
+
+/**
+ * A candidate, with the place it takes in the ranking.
+ *
+ * The place is not carried: the order of the list is the place, and the
+ * number of mentions is carried because it says **why** the person is a
+ * candidate at all.
+ */
+export interface RankedOwner extends LikelyOwner {
+  /** How many of the matching issues are assigned to the person. */
+  mentions: number;
+}
+
+/**
+ * How many candidates the triage looks at.
+ *
+ * The triage is about the people who could take the bug, and three of them
+ * is a set a person can weigh: the first is the likely owner, and the other
+ * two are the ones the bug may be given to instead.
+ */
+export const MAX_TRIAGE_CANDIDATES = 3;
+
+/**
+ * Ranks the candidates of the panel, best first.
+ *
+ * The rule is the one the panel already uses: the most mentions wins, a tie
+ * is broken by the most recent mention, and a further tie is broken by the
+ * account id — so the same candidates always come out in the same order.
+ *
+ * @param candidates the candidates the panel read
+ * @param limit how many of them are to be kept
+ * @returns the candidates, best first
+ */
+export function rankOwnerCandidatesTop(
+  candidates: readonly OwnerCandidate[],
+  limit: number,
+): RankedOwner[] {
+  const ranked = [...candidates].sort((left, right) => {
+    if (isBetterOwner(left, right)) return -1;
+    if (isBetterOwner(right, left)) return 1;
+    return 0;
+  });
+
+  return ranked.slice(0, Math.max(0, limit)).map((candidate) => ({
+    accountId: candidate.accountId,
+    displayName: candidate.displayName,
+    mentions: candidate.mentions,
+  }));
 }
 
 /**
@@ -234,11 +285,197 @@ export interface WorkloadView {
 }
 
 /**
+ * How many active work items make a person **overloaded**.
+ *
+ * The number is a line the panel draws, not a rule of the platform: a person
+ * who already carries eight work items is a person who cannot be given one
+ * more today without something else waiting.
+ */
+export const OVERLOAD_THRESHOLD = 8;
+
+/**
+ * One candidate of the triage, with the workload that was read for them.
+ */
+export interface CandidateWorkload {
+  /** The candidate. */
+  owner: RankedOwner;
+  /** What could be read about what the candidate is carrying. */
+  workload: WorkloadRead;
+}
+
+/**
+ * Why the panel recommends the person it recommends.
+ *
+ * - `top-candidate` — the likely owner is not overloaded, and the panel
+ *   recommends the person the issues name.
+ * - `balanced` — the likely owner is overloaded, and another candidate
+ *   carries less.
+ * - `no-other-known` — the likely owner is overloaded, and the workload of
+ *   the other candidates could not be read: the panel recommends the likely
+ *   owner and says that it is overloaded.
+ */
+export type TriageReason = 'top-candidate' | 'balanced' | 'no-other-known';
+
+/**
+ * What the triage concluded.
+ */
+export interface TriageDecision {
+  /** The person the panel recommends, or `null` when there is no candidate. */
+  recommended: RankedOwner | null;
+  /** Whether the likely owner carries more than the threshold. */
+  overloaded: boolean;
+  /** Why the panel recommends the person it recommends. */
+  reason: TriageReason;
+  /** How many active work items the recommendation carries. */
+  activeCount: number | null;
+}
+
+/**
+ * Decides who the bug should be given to.
+ *
+ * The **likely owner** is the person the issues name, and the panel
+ * recommends them as long as they are not overloaded. A likely owner that
+ * already carries more than the threshold is not given the bug: the panel
+ * looks at the other candidates and recommends the one that carries the
+ * least.
+ *
+ * A workload that could not be read is **not** an empty workload: a likely
+ * owner whose workload is unknown is not said to be overloaded, and a
+ * candidate whose workload is unknown is not said to carry nothing. The
+ * panel recommends the likely owner in that case, and says that it does not
+ * know what the others carry.
+ *
+ * @param candidates the candidates, best first, with the workload of each
+ * @returns who the panel recommends, and why
+ */
+export function decideTriage(candidates: readonly CandidateWorkload[]): TriageDecision {
+  const first = candidates[0];
+  if (first === undefined) {
+    return { recommended: null, overloaded: false, reason: 'top-candidate', activeCount: null };
+  }
+
+  const firstCount = activeCountOf(first.workload);
+  if (firstCount === null || firstCount < OVERLOAD_THRESHOLD) {
+    return {
+      recommended: first.owner,
+      overloaded: false,
+      reason: 'top-candidate',
+      activeCount: firstCount,
+    };
+  }
+
+  let best = first;
+  let bestCount = firstCount;
+  for (const candidate of candidates.slice(1)) {
+    const count = activeCountOf(candidate.workload);
+    if (count === null) continue;
+    if (count < bestCount) {
+      best = candidate;
+      bestCount = count;
+    }
+  }
+
+  const reason: TriageReason = best.owner.accountId === first.owner.accountId
+    ? 'no-other-known'
+    : 'balanced';
+
+  return {
+    recommended: best.owner,
+    overloaded: true,
+    reason,
+    activeCount: bestCount,
+  };
+}
+
+/**
+ * How many work items a workload holds.
+ *
+ * A workload that could not be read holds **no number**: it is not known,
+ * and a zero would say the person carries nothing.
+ *
+ * @param workload what the read found
+ * @returns the number of the work items, or `null` when it is not known
+ */
+export function activeCountOf(workload: WorkloadRead): number | null {
+  if (workload.kind !== 'found') return null;
+  return workload.items.length;
+}
+
+/**
+ * The number of the pull request a key names.
+ *
+ * The key of a pull request is `{repoUuid}:{prId}`, and the number is the
+ * part after the last colon. A key that carries no colon names no number,
+ * and `null` is returned rather than the whole key.
+ *
+ * @param prKey the key of the pull request
+ * @returns the number of the pull request, or `null` when the key carries none
+ */
+export function pullRequestNumberOf(prKey: string): string | null {
+  const colon = prKey.lastIndexOf(':');
+  if (colon === -1 || colon === prKey.length - 1) return null;
+  return prKey.slice(colon + 1);
+}
+
+/**
+ * The pull request a bug was attributed to, as the panel shows it.
+ *
+ * The attribution is a decision this app made and wrote into its own
+ * database, and the panel reads it back from there: the pull request is
+ * named because this app traced the bug to it, not because the other app of
+ * Pranata was asked.
+ */
+export interface BugAttributionView {
+  /** The pull request, as `{repoUuid}:{prId}`. */
+  prKey: string;
+  /** The number of the pull request, when the key carries one. */
+  prNumber: string | null;
+  /** When the attribution was made, as an ISO 8601 instant. */
+  occurredAt: string;
+  /** Where the ranking came from: the model, or the fallback. */
+  source: 'model' | 'fallback' | null;
+  /** What the pull request was about, when the app knows it. */
+  summary: string | null;
+  /** The files the pull request changed, as the app knows them. */
+  files: string[];
+  /** How many bugs those files had carried before, when it is known. */
+  priorBugCount: number | null;
+}
+
+/**
+ * One candidate of the triage, as the panel shows it.
+ */
+export interface TriageCandidateView {
+  /** The candidate. */
+  owner: RankedOwner;
+  /** The workload of the candidate, when it could be read. */
+  workload: WorkloadView | null;
+  /** How many work items the candidate is carrying. */
+  activeCount: number | null;
+  /** Whether the candidate carries more than the threshold. */
+  overloaded: boolean;
+}
+
+/**
+ * Who the panel recommends, and why.
+ */
+export interface TriageRecommendation {
+  /** The person the panel recommends. */
+  owner: RankedOwner;
+  /** Why this person, and not the first one. */
+  reason: TriageReason;
+  /** How many work items the person is carrying, when it is known. */
+  activeCount: number | null;
+}
+
+/**
  * What the panel shows about a bug.
  *
- * The panel carries no pull request: this app may not read the pull request
- * that caused a bug, and a panel that named one would be naming something it
- * has not seen.
+ * The panel names the pull request the bug was attributed to **when this
+ * app traced it**: the attribution is a decision this app wrote into its own
+ * database, and the panel reads it back from there. The panel reads no pull
+ * request of the other app of Pranata — it may not — and it never names one
+ * it has not seen.
  */
 export interface BugTraceView {
   /** What the panel found about the bug. */
@@ -253,6 +490,14 @@ export interface BugTraceView {
   modules: string[];
   /** The workload of the owner, when it could be read. */
   workload: WorkloadView | null;
+  /**
+   * The pull request the bug was attributed to, when this app traced it.
+   */
+  attribution: BugAttributionView | null;
+  /** The candidates of the triage, with what each of them is carrying. */
+  candidates: TriageCandidateView[];
+  /** Who the panel recommends, and why. */
+  recommendation: TriageRecommendation | null;
   /** Whether the assignment may be offered. */
   assignable: boolean;
   /** The key of the bug, such as `PROJ-114`. */

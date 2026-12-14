@@ -1,8 +1,8 @@
 /**
  * The bug panel of the Trace module.
  *
- * This module answers one question about a bug in Jira: **who likely owns
- * it.**
+ * This module answers two questions about a bug in Jira: **who likely owns
+ * it**, and **which pull request it came from**.
  *
  * - **The modules.** The bug names the files it is about, and the files
  *   name the modules around them — `src/core` and the like. The scope is
@@ -18,15 +18,19 @@
  *   the likely owner. The ranking is deterministic — most mentions, then
  *   the most recent mention, then the account id — so the same issues
  *   always name the same person.
- * - **The workload.** The work items the owner is carrying, read from the
- *   Teamwork Graph with the Jira REST fallback the client already carries.
- * - **The assignment.** The one click that gives the bug to that owner,
- *   made as the person who pressed it.
+ * - **The triage.** The three best candidates are kept, and the workload of
+ *   each of them is read from the Teamwork Graph **in parallel**: the
+ *   triage is about capacity, and a person who already carries more work
+ *   than the panel recommends adding to is not the one the bug goes to.
+ * - **The attribution.** When this app traced the bug to a pull request, the
+ *   panel says so: the attribution is a decision this app wrote into **its
+ *   own** database, and the panel reads it back from there.
  *
- * **The panel names no pull request.** The pull request that caused a bug
- * lives in the **other** app of Pranata — the one that reads Bitbucket — and
- * this app may not read Bitbucket at all. A panel that named a pull request
- * it cannot see would be claiming something it does not know.
+ * **The panel reads no pull request of the other app.** The pull request
+ * app of Pranata may not be read from here at all, and a panel that named a
+ * pull request it has not seen would be claiming something it does not
+ * know. The one pull request the panel names is the one this app traced the
+ * bug to.
  *
  * **The rules are the core's (`src/core/bugTrace.ts`) and the sentences are
  * this module's (`./reasons.ts`).**
@@ -43,7 +47,7 @@
  *
  * **This path calls no model at all.** There is no prompt here, no cache to
  * keep, and no credit is spent: every answer of this panel is read from
- * Jira and from the graph.
+ * Jira, from the graph and from the database of this app.
  */
 
 import {
@@ -53,23 +57,43 @@ import {
 } from '../../api/jira';
 import { isAccountNotReadable } from '../../api/permissions';
 import type { JiraModuleMention } from '../../api/jira';
-import { decideBugOwner, rankOwnerCandidates } from '../../../../../src/core/bugTrace';
+import {
+  MAX_TRIAGE_CANDIDATES,
+  OVERLOAD_THRESHOLD,
+  activeCountOf,
+  decideBugOwner,
+  decideTriage,
+  pullRequestNumberOf,
+  rankOwnerCandidatesTop,
+} from '../../../../../src/core/bugTrace';
 import type {
   BugAssignAnswer,
+  BugAttributionView,
   BugOwnerRead,
   BugOwnerDecision,
   BugTraceAnswer,
   BugTraceView,
+  CandidateWorkload,
   OwnerCandidate,
+  RankedOwner,
+  TriageCandidateView,
+  TriageRecommendation,
   WorkloadRead,
 } from '../../../../../src/core/bugTrace';
 import type { Degradation } from '../../../../../src/core/types';
+import {
+  readBugAttribution,
+  readBugHistory,
+  readOwnershipByPrKey,
+  readOwnershipFilesByPrKey,
+} from '../../../../../src/data/ownershipRepo';
 import { readAssignedWorkItems } from '../../data/twgClient';
 import { extractBugScope } from './attribution';
 import {
   PANEL_BADGE_NO_OWNER,
   PANEL_BADGE_OWNER_NAMED,
   PANEL_BADGE_UNKNOWN,
+  REASON_ATTRIBUTION_UNREADABLE,
   REASON_ISSUE_NOT_READABLE,
   REASON_ISSUE_UNREADABLE,
   REASON_MODULE_SEARCH_NOT_READABLE,
@@ -95,6 +119,11 @@ import {
 const MAX_MODULE_PREFIXES = 3;
 
 /**
+ * How many files of a pull request are named by the card of the attribution.
+ */
+const MAX_ATTRIBUTION_FILES = 10;
+
+/**
  * What the panel read about the owner of a bug, and the modules it read.
  */
 interface OwnerLookup {
@@ -102,38 +131,53 @@ interface OwnerLookup {
   read: BugOwnerRead;
   /** The modules the bug named, as far as they were looked for. */
   modules: string[];
+  /** The candidates of the triage, best first. */
+  candidates: RankedOwner[];
+  /** The files the bug names, as the report spells them. */
+  paths: string[];
 }
 
 /**
  * Reads what the panel shows about a bug.
  *
  * The reads are made in the order they depend on each other: the bug names
- * the modules, the modules name the candidates, and the owner names the
- * workload. The searches of the modules do not depend on one another, so
- * they are asked at once.
+ * the modules, the modules name the candidates, and the candidates name the
+ * workloads. The searches of the modules do not depend on one another, so
+ * they are asked at once — and the workloads of the candidates do not depend
+ * on one another either, so they are asked at once as well.
  *
  * @param issueKey the key of the bug, such as `PROJ-114`
  * @returns what the panel shows, and what it could not tell
  */
 export async function readBugTrace(issueKey: string): Promise<BugTraceAnswer> {
   const owner = await readOwner(issueKey);
-  const workload =
-    owner.read.kind === 'found' ? await readWorkload(owner.read.owner.accountId) : null;
+  const loads = await readWorkloads(owner.candidates);
+  const triage = decideTriage(loads);
+
+  // The attribution is read out of the database of this app, and it does
+  // not depend on the owner: a bug that was traced carries its trace
+  // whether or not an owner could be named for it.
+  const attribution = await readAttribution(issueKey, owner.paths);
 
   const decision = decideBugOwner(owner.read);
 
   return {
-    view: viewOf(issueKey, decision, owner, workload),
-    degradations: degradationsOf(owner, workload),
+    view: viewOf(issueKey, decision, owner, loads, triage, attribution),
+    degradations: degradationsOf(owner, loads, attribution),
   };
 }
 
 /**
- * Assigns a bug to its likely owner.
+ * Assigns a bug to the person the panel recommends.
  *
  * The assignment is made **as the person who is looking**, through the Jira
  * client, and the answer says what happened: the assignment was made, Jira
  * refused it, or Jira could not be reached.
+ *
+ * The person the bug is given to is the one the **recommendation** names,
+ * and not necessarily the likely owner: a likely owner that already carries
+ * more than the threshold is not given one more bug, and the panel says so
+ * before the button is pressed.
  *
  * @param issueKey the key of the bug, such as `PROJ-114`
  * @returns what the assignment did
@@ -150,7 +194,17 @@ export async function assignBugToAuthor(issueKey: string): Promise<BugAssignAnsw
     };
   }
 
-  const written = await assignJiraIssue(issueKey, owner.read.owner.accountId);
+  const loads = await readWorkloads(owner.candidates);
+  const recommended = decideTriage(loads).recommended;
+  if (recommended === null) {
+    return {
+      result: 'refused',
+      sentence: assignWithoutOwnerSentence(issueKey),
+      issueKey,
+    };
+  }
+
+  const written = await assignJiraIssue(issueKey, recommended.accountId);
   if (!written.ok) {
     console.warn(`pranata: ${issueKey} could not be assigned: ${written.failure.code}`);
     return {
@@ -165,7 +219,7 @@ export async function assignBugToAuthor(issueKey: string): Promise<BugAssignAnsw
 
   return {
     result: 'assigned',
-    sentence: assignedSentence(issueKey, owner.read.owner.displayName),
+    sentence: assignedSentence(issueKey, recommended.displayName),
     issueKey,
   };
 }
@@ -194,7 +248,7 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
     const reason = isAccountNotReadable(bug.failure)
       ? REASON_ISSUE_NOT_READABLE
       : REASON_ISSUE_UNREADABLE;
-    return { read: { kind: 'unavailable', reason }, modules: [] };
+    return { read: { kind: 'unavailable', reason }, modules: [], candidates: [], paths: [] };
   }
 
   const fields = bug.value.issue.fields ?? {};
@@ -205,7 +259,7 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
   if (modules.length === 0) {
     // The bug names no module, so there is nothing to look for: the reads
     // worked and there is nobody to name.
-    return { read: { kind: 'none' }, modules: [] };
+    return { read: { kind: 'none' }, modules: [], candidates: [], paths: scope.paths };
   }
 
   const searches = await Promise.all(
@@ -233,19 +287,27 @@ async function readOwner(issueKey: string): Promise<OwnerLookup> {
             : REASON_MODULE_SEARCH_UNREADABLE,
         },
         modules,
+        candidates: [],
+        paths: scope.paths,
       };
     }
     mentions.push(...search.value);
   }
 
-  const owner = rankOwnerCandidates(candidatesOf(mentions));
-  if (owner === null) {
+  const candidates = rankOwnerCandidatesTop(candidatesOf(mentions), MAX_TRIAGE_CANDIDATES);
+  const best = candidates[0];
+  if (best === undefined) {
     // The reads worked and no issue that names the module is assigned to
     // anybody.
-    return { read: { kind: 'none' }, modules };
+    return { read: { kind: 'none' }, modules, candidates: [], paths: scope.paths };
   }
 
-  return { read: { kind: 'found', owner }, modules };
+  return {
+    read: { kind: 'found', owner: { accountId: best.accountId, displayName: best.displayName } },
+    modules,
+    candidates,
+    paths: scope.paths,
+  };
 }
 
 /**
@@ -302,12 +364,28 @@ function laterThan(candidate: string, known: string): boolean {
 }
 
 /**
- * Reads the workload of the likely owner.
+ * Reads the workload of every candidate of the triage.
  *
  * The graph is asked first and the Jira REST fallback answers for it when
  * the graph does not — and the answer says which of the two it came from.
+ * The workloads do not depend on one another, so they are asked at once.
  *
- * @param accountId the Atlassian account id of the owner
+ * @param candidates the candidates of the triage, best first
+ * @returns what was read for each of them
+ */
+async function readWorkloads(candidates: readonly RankedOwner[]): Promise<CandidateWorkload[]> {
+  return await Promise.all(
+    candidates.map(async (owner) => ({
+      owner,
+      workload: await readWorkload(owner.accountId),
+    })),
+  );
+}
+
+/**
+ * Reads the workload of one candidate.
+ *
+ * @param accountId the Atlassian account id of the candidate
  * @returns what the read found
  */
 async function readWorkload(accountId: string): Promise<WorkloadRead> {
@@ -328,24 +406,154 @@ async function readWorkload(accountId: string): Promise<WorkloadRead> {
 }
 
 /**
+ * What the attribution of the bug holds.
+ */
+interface AttributionLookup {
+  /** The pull request the bug was attributed to, when there is one. */
+  view: BugAttributionView | null;
+  /** Whether the attribution could be read at all. */
+  readable: boolean;
+}
+
+/**
+ * Reads the attribution of a bug out of the database of this app.
+ *
+ * The attribution is a decision this app made when the bug was created, and
+ * it was written into this app's own database: the panel reads it back from
+ * there. A bug that was never traced has no attribution, and the panel
+ * shows the owner without a card of a pull request.
+ *
+ * @param issueKey the key of the bug, such as `PROJ-114`
+ * @param paths the files the bug names
+ * @returns the attribution, and whether it could be read
+ */
+async function readAttribution(
+  issueKey: string,
+  paths: readonly string[],
+): Promise<AttributionLookup> {
+  let record;
+  try {
+    record = await readBugAttribution(issueKey);
+  } catch (error) {
+    console.warn(
+      `pranata: the attribution of ${issueKey} could not be read: ${messageOf(error)}`,
+    );
+    return { view: null, readable: false };
+  }
+
+  if (record === null) {
+    // The bug was never traced to a pull request. That is not a failure: the
+    // panel shows the owner, and no card of a pull request.
+    return { view: null, readable: true };
+  }
+
+  return {
+    view: {
+      prKey: record.prKey,
+      prNumber: pullRequestNumberOf(record.prKey),
+      occurredAt: record.occurredAt,
+      source: record.source,
+      summary: await readSummaryOf(record.prKey),
+      files: await readFilesOf(record.prKey),
+      priorBugCount: await readPriorBugCount(paths),
+    },
+    readable: true,
+  };
+}
+
+/**
+ * The files one pull request changed.
+ *
+ * The files are the ones this app wrote down when the trail of the pull
+ * request was carried into the ticket. A pull request whose files this app
+ * does not know has no file to name, and the card says nothing about them.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @returns the paths of the files
+ */
+async function readFilesOf(prKey: string): Promise<string[]> {
+  try {
+    return await readOwnershipFilesByPrKey(prKey, MAX_ATTRIBUTION_FILES);
+  } catch (error) {
+    console.warn(`pranata: the files of ${prKey} could not be read: ${messageOf(error)}`);
+    return [];
+  }
+}
+
+/**
+ * What one pull request was about.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @returns the title of the pull request, when this app knows it
+ */
+async function readSummaryOf(prKey: string): Promise<string | null> {
+  try {
+    const ownership = await readOwnershipByPrKey(prKey);
+    if (ownership === null) return null;
+    const summary = ownership.summary.trim();
+    return summary.length === 0 ? null : summary;
+  } catch (error) {
+    console.warn(`pranata: the summary of ${prKey} could not be read: ${messageOf(error)}`);
+    return null;
+  }
+}
+
+/**
+ * How many bugs the files of the bug had already carried.
+ *
+ * The number is the **highest** count of the files, not the sum of them: one
+ * bug that touched two files is written in two rows, and a sum would count
+ * it twice.
+ *
+ * A history that could not be read, and a history that holds no row for the
+ * files, are both `null`: the app read no count at all.
+ *
+ * @param paths the files the bug names
+ * @returns the number of bugs the files had carried, or `null` when it is not known
+ */
+async function readPriorBugCount(paths: readonly string[]): Promise<number | null> {
+  if (paths.length === 0) return null;
+  try {
+    const entries = await readBugHistory(paths);
+    if (entries.length === 0) return null;
+    let highest = 0;
+    for (const entry of entries) {
+      if (entry.bugCount > highest) highest = entry.bugCount;
+    }
+    return highest;
+  } catch (error) {
+    console.warn(`pranata: the bug history could not be read: ${messageOf(error)}`);
+    return null;
+  }
+}
+
+/**
  * What the panel could not tell.
  *
  * @param owner what the read of the owner found
- * @param workload what the read of the workload found, or `null` when there
- *   is no owner to read it for
+ * @param loads what was read for each of the candidates
+ * @param attribution what the read of the attribution found
  * @returns the sentences that name what was missing
  */
-function degradationsOf(owner: OwnerLookup, workload: WorkloadRead | null): Degradation[] {
+function degradationsOf(
+  owner: OwnerLookup,
+  loads: readonly CandidateWorkload[],
+  attribution: AttributionLookup,
+): Degradation[] {
   const degradations: Degradation[] = [];
 
   if (owner.read.kind === 'unavailable') {
     degradations.push({ status: 'unknown', reason: owner.read.reason });
   }
-  if (workload !== null && workload.kind === 'unavailable') {
+  const first = loads[0];
+  if (first !== undefined && first.workload.kind === 'unavailable') {
     degradations.push({ status: 'unknown', reason: REASON_WORKLOAD_UNREADABLE });
   }
-  if (workload !== null && workload.kind === 'found' && workload.source === 'jira-rest') {
+  if (first !== undefined && first.workload.kind === 'found' && first.workload.source === 'jira-rest') {
     degradations.push({ status: 'unknown', reason: REASON_WORKLOAD_FROM_JIRA });
+  }
+  if (!attribution.readable) {
+    degradations.push({ status: 'unknown', reason: REASON_ATTRIBUTION_UNREADABLE });
   }
 
   return degradations;
@@ -358,19 +566,46 @@ function degradationsOf(owner: OwnerLookup, workload: WorkloadRead | null): Degr
  * says what was found about the bug, and the headline says it in a
  * sentence a person reads.
  *
- * @param issueKey the key of the bug, such as `PROJ-114`
+ * @param issueKey the key of the bug
  * @param decision what the panel concluded
  * @param owner what the read of the owner found
- * @param workload what the read of the workload found, or `null` when there
- *   is no owner to read it for
+ * @param loads what was read for each of the candidates
+ * @param triage what the triage concluded
+ * @param attribution what the read of the attribution found
  * @returns what the panel shows
  */
 function viewOf(
   issueKey: string,
   decision: BugOwnerDecision,
   owner: OwnerLookup,
-  workload: WorkloadRead | null,
+  loads: readonly CandidateWorkload[],
+  triage: ReturnType<typeof decideTriage>,
+  attribution: AttributionLookup,
 ): BugTraceView {
+  const candidates: TriageCandidateView[] = loads.map((load) => {
+    const count = activeCountOf(load.workload);
+    return {
+      owner: load.owner,
+      workload:
+        load.workload.kind === 'found'
+          ? { items: load.workload.items, source: load.workload.source, complete: load.workload.complete }
+          : null,
+      activeCount: count,
+      overloaded: count !== null && count >= OVERLOAD_THRESHOLD,
+    };
+  });
+
+  const recommendation: TriageRecommendation | null =
+    triage.recommended === null
+      ? null
+      : {
+          owner: triage.recommended,
+          reason: triage.reason,
+          activeCount: triage.activeCount,
+        };
+
+  const first = loads[0];
+
   return {
     state: decision.state,
     badge: badgeOf(decision),
@@ -378,10 +613,17 @@ function viewOf(
     owner: owner.read.kind === 'found' ? owner.read.owner : null,
     modules: owner.modules,
     workload:
-      workload !== null && workload.kind === 'found'
-        ? { items: workload.items, source: workload.source, complete: workload.complete }
+      first !== undefined && first.workload.kind === 'found'
+        ? {
+            items: first.workload.items,
+            source: first.workload.source,
+            complete: first.workload.complete,
+          }
         : null,
-    assignable: decision.assignable,
+    attribution: attribution.view,
+    candidates,
+    recommendation,
+    assignable: decision.assignable && recommendation !== null,
     issueKey,
   };
 }
@@ -432,4 +674,16 @@ function headlineOf(decision: BugOwnerDecision): string {
  */
 function assertNever(value: never): never {
   throw new Error(`pranata: the bug panel does not know the state ${String(value)}`);
+}
+
+/**
+ * The message of what was thrown.
+ *
+ * @param error what the platform threw
+ * @returns the message, or a short line when there is none
+ */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return 'the failure was not a message';
 }
