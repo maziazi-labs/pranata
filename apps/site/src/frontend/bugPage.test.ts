@@ -8,9 +8,10 @@ import {
   noticeOf,
   slotsAfter,
   stageOf,
+  workloadSourceLabel,
 } from './bugPage';
 import type { BugSlots } from './bugPage';
-import type { BugTraceAnswer } from '../../../../src/core/bugTrace';
+import type { BugTraceAnswer, WorkloadView } from '../../../../src/core/bugTrace';
 
 /**
  * The rules of the page of the Bug Trace panel.
@@ -214,5 +215,26 @@ describe('the answers the page can show', () => {
     expect(
       bugAssignAnswerOf({ result: 'maybe', sentence: 'Assigned.', issueKey: 'PROJ-114' }),
     ).toBeNull();
+  });
+});
+
+describe('the caption of the workload', () => {
+  /** The workload of a person, as the page shows it. */
+  function workloadOf(source: 'teamwork-graph' | 'jira-rest'): WorkloadView {
+    return { items: [], source, complete: true };
+  }
+
+  it('names the Teamwork Graph when the graph answered', () => {
+    expect(workloadSourceLabel(workloadOf('teamwork-graph'))).toBe('Source: Teamwork Graph');
+  });
+
+  it('says nothing when the workload came from Jira', () => {
+    // The fallback says so in a degradation of its own, and a caption that
+    // named both would say the same thing twice.
+    expect(workloadSourceLabel(workloadOf('jira-rest'))).toBeNull();
+  });
+
+  it('says nothing when there is no workload to show', () => {
+    expect(workloadSourceLabel(null)).toBeNull();
   });
 });

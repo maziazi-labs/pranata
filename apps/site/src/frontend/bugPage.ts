@@ -17,9 +17,14 @@
  *   press is what that person has to read.
  */
 
-import type { BugAssignAnswer, BugOwnerState, BugTraceAnswer } from '../../../../src/core/bugTrace';
+import type {
+  BugAssignAnswer,
+  BugOwnerState,
+  BugTraceAnswer,
+  WorkloadView,
+} from '../../../../src/core/bugTrace';
 import type { Degradation } from '../../../../src/core/types';
-import { REASON_BUG_PANEL_FAILED } from '../modules/trace/reasons';
+import { LABEL_WORKLOAD_SOURCE_TWG, REASON_BUG_PANEL_FAILED } from '../modules/trace/reasons';
 
 /**
  * The answers the page holds.
@@ -144,6 +149,23 @@ export function stageOf(answer: BugTraceAnswer | null, failed: boolean): BugStag
 export function noticeOf(stage: BugStage): string | null {
   if (stage === 'failed') return REASON_BUG_PANEL_FAILED;
   return null;
+}
+
+/**
+ * The caption that says where the workload came from.
+ *
+ * The workload is read from the Teamwork Graph first, and from Jira REST
+ * when the graph does not answer. The caption is shown for the graph only:
+ * the fallback already says so in a degradation of its own, and a caption
+ * that named both would say the same thing twice.
+ *
+ * @param workload the workload the page shows, when it shows one
+ * @returns the caption, or `null` when there is none to show
+ */
+export function workloadSourceLabel(workload: WorkloadView | null): string | null {
+  if (workload === null) return null;
+  if (workload.source !== 'teamwork-graph') return null;
+  return LABEL_WORKLOAD_SOURCE_TWG;
 }
 
 /**
