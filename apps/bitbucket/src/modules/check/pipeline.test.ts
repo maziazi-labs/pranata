@@ -32,6 +32,7 @@ import {
   REASON_OUT_OF_BUDGET,
 } from '../../../../../src/llm/reasons';
 import { estimateTokens } from '../../../../../src/core/contextPacker';
+import { rankByRisk } from '../../../../../src/core/riskRank';
 import { criteriaDigest, formatPrBrief } from '../../../../../src/core/pranataBrief';
 import { auditUserMessageBudget } from '../../../../../src/llm/prompts';
 
@@ -169,6 +170,16 @@ vi.mock('../../api/jira', async () => {
 vi.mock('../../api/confluence', () => ({
   readConfluencePage: async () => clients.page,
 }));
+
+// The ranking of the files is watched: the history of the bugs that the brief
+// carries has to reach it, because the ranking is where the weight of a file
+// comes from.
+vi.mock('../../../../../src/core/riskRank', async () => {
+  const actual = (await vi.importActual('../../../../../src/core/riskRank')) as {
+    rankByRisk: typeof rankByRisk;
+  };
+  return { ...actual, rankByRisk: vi.fn(actual.rankByRisk) };
+});
 
 /** What the history of the bugs answers, and whether it can be read. */
 const history = vi.hoisted(() => ({
@@ -1670,6 +1681,30 @@ describe('the brief in the description of the pull request', () => {
     expect(clients.issueReads).toBe(0);
   });
 
+  it('feeds the history of the bugs the brief carries into the ranking', async () => {
+    // The brief carries the history of the bugs of another app, and the
+    // ranking is where the weight of a file comes from: a file that carried
+    // bugs before is read before the file that did not.
+    briefs.bugHistory = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-12-01T00:00:00.000Z' },
+    ];
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const calls = vi.mocked(rankByRisk).mock.calls;
+    const last = calls[calls.length - 1];
+    expect(last?.[0].bugHistory).toContainEqual({
+      path: 'src/export/report.ts',
+      bugCount: 3,
+      lastBugAt: '2026-12-01T00:00:00.000Z',
+    });
+  });
+
   it('keys the audit by the diff and the whole contract of the brief', async () => {
     withBrief();
 
@@ -1961,6 +1996,38 @@ describe('the clearance of a pull request', () => {
   it('carries the criteria the diff was checked against', async () => {
     await runCheck(pullRequest());
 
+    expect(clearance.calls[0]?.input.criteria).toEqual([
+      'The export writes one file per invoice.',
+    ]);
+  });
+
+  it('carries the criteria of the brief when the model could not be reached', async () => {
+    // The model was not reached and the run could not tell what the diff
+    // covers. The contract is still known — the brief carries it, and it was
+    // read before the model was asked — so the scorecard shows the criteria
+    // unticked rather than not at all.
+    reasoning.fails = true;
+    clients.pullRequest = {
+      ok: true,
+      value: {
+        id: 2,
+        title: 'PROJ-114 export the invoice timezone',
+        description: formatPrBrief({
+          issueKey: 'PROJ-114',
+          acceptanceCriteria: ['The export writes one file per invoice.'],
+          rules: [],
+          compiledAt: '2026-12-05T07:30:00.000Z',
+        }),
+        sourceBranch: 'feature/PROJ-114-export',
+        destinationBranch: 'main',
+        headCommit: 'abc1234',
+      },
+      status: 200,
+    };
+
+    await runCheck(pullRequest());
+
+    expect(clearance.calls[0]?.input.status).toBe('CHECKED_WITH_GAPS');
     expect(clearance.calls[0]?.input.criteria).toEqual([
       'The export writes one file per invoice.',
     ]);

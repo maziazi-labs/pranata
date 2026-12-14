@@ -447,20 +447,32 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   //
   // Nothing here can change the verdict: the state is written before, and a
   // clearance that could not be written costs a person the reading and
-  // nothing else. The panel never reaches this — a render is not an event
-  // and it writes no state.
+  // nothing else. A **render** never reaches this — the panel resolver reads
+  // and writes nothing — but the paths that write the state do: the event
+  // that woke the app, the button of the panel and the agent of Rovo all
+  // write the state of the pull request, and the clearance follows it.
+  //
+  // The contract of the pull request is the one the audit read. When the
+  // audit never reached one — the changes could not be read, the ticket is
+  // nowhere to be found — the brief in the description still carries one,
+  // and the scorecard shows its criteria unticked rather than not at all.
   if (written && status !== null) {
     const blockers = verdictFindings(verdict).filter((finding) => finding.blocking);
+    const criteria = audit.contract?.criteria ?? brief?.acceptanceCriteria ?? [];
+    const rules =
+      audit.contract?.rules ??
+      (brief?.rules ?? []).map((rule) => ({ title: rule.title, rule: rule.text }));
+    const history = audit.contract?.history ?? (brief === null ? [] : bugHistoryOfBrief(brief));
     await writeClearance(ref, prId, {
       status,
       blockers: blockers.map((finding) => ({
         message: finding.message,
         files: finding.changedFiles,
       })),
-      criteria: audit.contract?.criteria ?? [],
+      criteria,
       coverage: audit.coverage,
-      rules: audit.contract?.rules ?? [],
-      bugHistory: (audit.contract?.history ?? []).map((entry) => ({
+      rules,
+      bugHistory: history.map((entry) => ({
         path: entry.path,
         bugCount: entry.bugCount,
       })),
@@ -995,6 +1007,15 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   const digest = contract.digest;
   const history = contract.history;
 
+  // The contract in the shape the scorecard shows it in. It is read before
+  // the model is asked, so a run whose model could not be reached still knows
+  // what the question was.
+  const summary: AuditContractSummary = {
+    criteria: contract.criteria,
+    rules: contract.writtenRules.map((rule) => ({ title: rule.title, rule: rule.rule })),
+    history: contract.history,
+  };
+
   const hash = diffHash(input.filteredDiff.diff);
 
   const ranked = rankByRisk(
@@ -1030,7 +1051,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   if (!fits) {
     // A message that does not fit the budget of one call is not sent: the
     // check says why, and it spends nothing.
-    return unknownAudit(REASON_OUT_OF_BUDGET);
+    return unknownAudit(REASON_OUT_OF_BUDGET, summary);
   }
 
   // The claim: the burst of pushes must not spend a credit on every push.
@@ -1054,15 +1075,15 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
     // and it will not spend a credit as if it did: the claim is released by
     // the store that took it, and the check says the store could not be
     // read.
-    return unknownAudit(REASON_STORE_UNREADABLE);
+    return unknownAudit(REASON_STORE_UNREADABLE, summary);
   }
 
   if (!claim.allowed && claim.reason !== 'already-audited') {
     // The claim was refused: the burst of pushes holds the run back, or the
     // store could not be read. The run is not spent, and the check says which
     // of the two it was.
-    if (claim.reason === 'held') return unknownAudit(REASON_MODEL_HELD);
-    return unknownAudit(REASON_STORE_UNREADABLE);
+    if (claim.reason === 'held') return unknownAudit(REASON_MODEL_HELD, summary);
+    return unknownAudit(REASON_STORE_UNREADABLE, summary);
   }
 
   let answer: LlmOutcome<PrAudit>;
@@ -1091,6 +1112,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
       // be asked for one.
       return unknownAudit(
         cached.kind === 'unreadable' ? cached.reason : REASON_ANSWER_NOT_CACHED,
+        summary,
       );
     }
   } else {
@@ -1107,7 +1129,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
       // The reasoning layer answers with a reason for every way a run can end,
       // and it does not throw. A throw is a failure of the layer itself, and
       // the check says so instead of crashing the handler.
-      return unknownAudit(REASON_MODEL_UNREACHABLE);
+      return unknownAudit(REASON_MODEL_UNREACHABLE, summary);
     } finally {
       // The claim is released only when this run took it, and the token of
       // the claim says whose it is: a run that answered from the cache took
@@ -1124,7 +1146,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
   if (answer.kind !== 'answered') {
     // The reasoning layer has a sentence for every way a run can end, and it
     // is the one a person reads.
-    return unknownAudit(answer.reason);
+    return unknownAudit(answer.reason, summary);
   }
 
   const result = toAuditResult(answer.value, contract.issueKey);
@@ -1157,11 +1179,7 @@ async function runAudit(input: AuditInput): Promise<AuditRun> {
         reason: entry.reason,
       })),
     },
-    contract: {
-      criteria: contract.criteria,
-      rules: contract.writtenRules.map((rule) => ({ title: rule.title, rule: rule.rule })),
-      history: contract.history,
-    },
+    contract: summary,
   };
 }
 
@@ -1240,10 +1258,15 @@ function fitsInBudget(prompt: BuiltPrompt): boolean {
 /**
  * The audit that could not be given.
  *
+ * The contract is carried when it was read: the run could not answer the
+ * question, but it knows what the question was, and the scorecard shows the
+ * criteria unticked rather than not at all.
+ *
  * @param reason the sentence a person reads
+ * @param contract the contract the diff was audited against, when it was read
  * @returns the contribution of an audit that could not be given
  */
-function unknownAudit(reason: string): AuditRun {
+function unknownAudit(reason: string, contract: AuditContractSummary | null = null): AuditRun {
   return {
     result: {
       heuristic: 'context-audit',
@@ -1254,7 +1277,7 @@ function unknownAudit(reason: string): AuditRun {
     degradations: [],
     answer: 'none',
     coverage: null,
-    contract: null,
+    contract,
   };
 }
 
