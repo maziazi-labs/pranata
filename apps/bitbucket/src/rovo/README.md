@@ -33,7 +33,7 @@ The rest of this file is the Chat agent. **The MCP tools are below**, under
 | `MUTATING_ACTIONS` | The closed set of the actions the agent refuses to carry out: `approve`, `merge`, `assign`, `send-back`, `split`. |
 | `MutatingAction` | One of the actions of that set. |
 | `AnswerSource` | Where an answer came from: `cache` or `none`. |
-| `AgentRequest` | The request as it was read: `pr`, `question`, `confirmed`, `mutation`. |
+| `AgentRequest` | The request as it was read: `pr`, `question`, `confirmed`, `mutation`, `workspace`. |
 | `AgentAnswer` | The answer: `answer`, `outcome`, `status`, `failures`, `pr`, `source`, `files`, `jiraKeys`, `confluenceTitles`, `degradations`, `panel`. |
 | `REASON_AGENT_NO_TARGET` | The sentence said when the request named no pull request. |
 | `REASON_AGENT_REFUSED` | The sentence said when the person may not read the pull request. |
