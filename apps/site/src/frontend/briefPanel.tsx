@@ -4,9 +4,9 @@
  * The panel shows the **PR Criteria Brief** of the ticket: the acceptance
  * criteria, the architecture rules and the out-of-scope items, written as
  * the envelope the pull request app reads. The envelope is shown in a code
- * block, which carries the copy button of the platform — a page that renders
- * natively has no clipboard of the browser to reach for, and a button that
- * always fails is worse than no button at all.
+ * block: the text is on the screen, and it can be selected and copied by hand
+ * — a page that renders natively has no clipboard of the browser to reach for,
+ * and a button that always fails is worse than no button at all.
  *
  * The page holds no rule of its own: what it shows is what the server sent,
  * and what it may show is decided in `./briefAsk.ts`. The page writes nothing

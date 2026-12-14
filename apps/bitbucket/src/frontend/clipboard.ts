@@ -7,11 +7,10 @@
  * copies by itself therefore fails on every press, and a button that always
  * fails is worse than no button at all.
  *
- * The things to fix are therefore shown in a code block, which carries the
- * copy button of the platform — the copy is the one the platform makes, and
- * it works. This module holds the **text** that is copied, decided here and
- * not in the page, so that the text that reaches the clipboard is the text
- * the page showed.
+ * The things to fix are therefore shown in a code block: the text is on the
+ * screen, and a person takes it by selecting it and copying it. This module
+ * holds the **text** that is copied, decided here and not in the page, so
+ * that the text that reaches the clipboard is the text the page showed.
  */
 
 import type { PanelView } from '../../../../src/core/checkPanel';

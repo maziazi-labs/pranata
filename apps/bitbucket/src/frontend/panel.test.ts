@@ -296,8 +296,8 @@ describe('the page of the panel', () => {
 
   it('shows the things to fix in a code block', () => {
     // A page that renders natively has no clipboard of the browser to reach
-    // for, so the things to fix are shown in a code block: the copy button
-    // of the platform is the copy that works.
+    // for, so the things to fix are shown in a code block: the text is on the
+    // screen, and a person takes it by hand.
     expect(source).toContain('<CodeBlock text={instructionsText(view)} language="text" />');
   });
 

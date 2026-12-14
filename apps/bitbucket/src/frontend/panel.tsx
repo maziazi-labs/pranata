@@ -12,10 +12,10 @@
  *   press here that writes a check result, and it is a different definition
  *   on the server — a page that renders asks for nothing.
  *
- * The things to fix are shown in a code block, which carries the copy button
- * of the platform: a page that renders natively has no clipboard of the
- * browser to reach for, so a button that copies by itself would fail on
- * every press. The copy is the one the platform makes, and it works.
+ * The things to fix are shown in a code block: a page that renders natively
+ * has no clipboard of the browser to reach for, so a button that copies by
+ * itself would fail on every press. The text is on the screen, and a person
+ * takes it by selecting it and copying it.
  *
  * The page asks the server **always**, even when it could not read its own
  * context: the server reads the context of the platform itself, and it is
@@ -226,9 +226,9 @@ const App = () => {
           )}
 
           {view.failures.length > 0 && (
-            // The things to fix are shown in a code block, which carries the
-            // copy button of the platform: the text a person pastes into the
-            // work is the text the page showed.
+            // The things to fix are shown in a code block: the text a person
+            // pastes into the work is the text the page showed, and it is
+            // taken by selecting it.
             <CodeBlock text={instructionsText(view)} language="text" />
           )}
 

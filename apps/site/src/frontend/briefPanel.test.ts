@@ -16,8 +16,8 @@ const source = readFileSync(new URL('./briefPanel.tsx', import.meta.url), 'utf8'
 describe('the page of the brief panel', () => {
   it('shows the envelope in a code block', () => {
     // A page that renders natively has no clipboard of the browser to reach
-    // for: the code block carries the copy button of the platform, and that
-    // copy works.
+    // for: the envelope is shown in a code block, so the text is on the
+    // screen and can be taken by hand.
     expect(source).toContain('<CodeBlock text={brief} language="text" />');
   });
 

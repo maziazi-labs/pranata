@@ -335,18 +335,23 @@ describe('the people and the faces of a document', () => {
 
   it('reads a document that holds a mention with no name at all', () => {
     // A node that carries no name is empty, not unreadable: cutting the
-    // document short over it would lose the whole ticket over nothing.
+    // document short over it would lose the whole ticket over nothing. A
+    // mention that carries no attributes at all is that node.
     const text = adfToText({
       type: 'doc',
       content: [
         {
           type: 'paragraph',
-          content: [{ type: 'text', text: 'The export names the tenant.' }],
+          content: [
+            { type: 'text', text: 'Asked ' },
+            { type: 'mention' },
+            { type: 'text', text: 'for the export.' },
+          ],
         },
       ],
     });
 
-    expect(text).toBe('The export names the tenant.\n');
+    expect(text).toBe('Asked for the export.\n');
   });
 
   it('reads a document that holds an empty mention', () => {

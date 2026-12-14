@@ -6,10 +6,9 @@ import type { PanelView } from '../../../../src/core/checkPanel';
 /**
  * The text the clipboard carries.
  *
- * The things to fix are shown in a code block, and the copy button of the
- * platform carries that text. The page that renders natively has no
- * clipboard of the browser of its own, so the text is decided here and shown
- * as it is — the copy the platform makes is the one that works.
+ * The things to fix are shown in a code block, and that block holds the text
+ * a person copies by hand. The page that renders natively has no clipboard
+ * of the browser of its own, so the text is decided here and shown as it is.
  */
 
 /** A view that holds two things to fix. */
