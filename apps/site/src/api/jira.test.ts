@@ -1703,6 +1703,33 @@ describe('the issues that mention a module', () => {
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
     expect(fake.calls).toHaveLength(0);
   });
+
+  it('leaves the bug that is being looked at out of the search', async () => {
+    queue('jira-user', 200, JSON.stringify({ issues: [] }));
+
+    await readIssuesMentioningModule('src/core', 'PROJ-114');
+
+    expect(queryOf(fake.calls[0]?.url ?? '').get('jql')).toBe(
+      'text ~ "\\"src/core\\"" AND key != "PROJ-114" ORDER BY updated DESC',
+    );
+  });
+
+  it('escapes the key of the bug that is left out of the search', async () => {
+    queue('jira-user', 200, JSON.stringify({ issues: [] }));
+
+    await readIssuesMentioningModule('src/core', 'PROJ"114');
+
+    expect(queryOf(fake.calls[0]?.url ?? '').get('jql')).toBe(
+      'text ~ "\\"src/core\\"" AND key != "PROJ\\"114" ORDER BY updated DESC',
+    );
+  });
+
+  it('does not search at all when the key of the bug cannot be written', async () => {
+    const answer = await readIssuesMentioningModule('src/core', 'PROJ\n114');
+
+    expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: null } });
+    expect(fake.calls).toHaveLength(0);
+  });
 });
 
 describe('the acceptance criteria of an issue', () => {
