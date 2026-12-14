@@ -89,9 +89,10 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 - The interface names the file, the Jira key and the page, and says what to
   do next — including on the **first** run, when the app has never seen the
   repository.
-- The copy button copies **the things to fix** and **the brief**, and it is a
-  helper and never a promise: a clipboard that is out of reach costs the
-  person nothing.
+- The things to fix and the brief are shown in code blocks, which carry the
+  copy button of the platform: a page that renders natively has no clipboard
+  of the browser of its own, and a button that always fails is worse than no
+  button at all.
 - The wording is written down once, in the `reasons.ts` of each module, and
   the codes travel beside the sentences so a cause is in the logs without
   being a sentence of its own.

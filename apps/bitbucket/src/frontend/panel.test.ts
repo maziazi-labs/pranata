@@ -47,7 +47,7 @@ describe('the page of the panel', () => {
     // test green.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(press).toContain('loadAnswer(() => askRun(payload))');
@@ -70,17 +70,16 @@ describe('the page of the panel', () => {
   });
 
   it('holds the buttons it offers, and no other action', () => {
-    // The check's two buttons, and the forget surface's two: a proposal per
+    // The check's one button, and the forget surface's two: a proposal per
     // scope of the trail and the one confirmation that acts on it. The labels
     // are looked for in the **render** and not in the name: the import block
     // names the constants too.
     expect(source).toContain('{PANEL_BUTTON_RUN_CHECK}');
-    expect(source).toContain('{PANEL_BUTTON_COPY_FIX}');
     expect(source).toContain('{forgetProposeLabel(kind)}');
     expect(source).toContain('{FORGET_BUTTON_CONFIRM}');
-    // Four. A fifth `<Button` is a new action on this panel, and the count is
-    // here so that adding one is a decision rather than a drift.
-    expect(source.match(/<Button/g)).toHaveLength(4);
+    // Three. A fourth `<Button` is a new action on this panel, and the count
+    // is here so that adding one is a decision rather than a drift.
+    expect(source.match(/<Button/g)).toHaveLength(3);
   });
 
   it('asks the server in one place for the read and in one for the press', () => {
@@ -96,14 +95,13 @@ describe('the page of the panel', () => {
     // twice — once for the read and once for the press — and each of the
     // two questions is asked from one place only.
     expect(source.match(/askRun\(/g)).toHaveLength(1);
-    // And the load never touches the notice: the sentence that says the
-    // press could not tell is the press's own, and a read that arrives
-    // after it may not erase it.
+    // And the load never touches the sentence of the failure: the sentence
+    // that says the press could not tell is the press's own, and a read that
+    // arrives after it may not erase it.
     const load = source.slice(
       source.indexOf('React.useEffect'),
       source.indexOf('}, []);'),
     );
-    expect(load).not.toContain('setNotice');
     // The failure of a press is the press's own too: a read that arrives
     // after it may not say it, and the read does not have a sentence of
     // its own to say.
@@ -121,7 +119,7 @@ describe('the page of the panel', () => {
     );
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(load).toContain("kind: 'read'");
@@ -153,7 +151,7 @@ describe('the page of the panel', () => {
     // on the screen is the one of the press that came last.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(press.match(/setSlots\(/g)).toHaveLength(1);
@@ -161,51 +159,36 @@ describe('the page of the panel', () => {
   });
 
   it('holds the button disabled while a run is in flight', () => {
-    // The two buttons are disabled while a run is in flight, and the
-    // promise is about the **Run check** button — the one that spends a
-    // credit. A presence check over the whole file cannot tell the two
-    // buttons apart, so the Run check button's own element is sliced out
-    // and the expression is looked for in it.
+    // The buttons are disabled while a run is in flight, and the promise is
+    // about the **Run check** button — the one that spends a credit. A
+    // presence check over the whole file cannot tell the buttons apart, so
+    // the Run check button's own element is sliced out and the expression is
+    // looked for in it.
     const runButton = source.slice(
       source.indexOf('<Button'),
       source.indexOf('{PANEL_BUTTON_RUN_CHECK}'),
     );
 
     expect(source).toContain('const isIdle = !running');
-    // Every button, not only the two of the check: the forget surface's
+    // Every button, not only the one of the check: the forget surface's
     // buttons share the idle, so a double press during a run cannot start a
     // second request from either surface.
-    expect(source.match(/isDisabled=\{!isIdle\}/g)).toHaveLength(4);
+    expect(source.match(/isDisabled=\{!isIdle\}/g)).toHaveLength(3);
     expect(runButton).toContain('isDisabled={!isIdle}');
   });
 
-  it('holds the copy button disabled while a run is in flight', () => {
-    // The copy is the other button, and it is disabled on the same terms: a
-    // copy taken while a run is in flight would copy the things to fix of a
-    // state that is about to change.
-    const copyStart = source.indexOf('<Button', source.indexOf('{PANEL_BUTTON_RUN_CHECK}'));
-    const copyButton = source.slice(copyStart, source.indexOf('</Button>', copyStart));
-
-    expect(copyButton).toContain('isDisabled={!isIdle}');
-  });
-
   it('writes nothing when the panel is taken off the screen', () => {
-    // The panel may be taken off the screen while it is asking, while a
-    // press is in flight, and while a copy is in flight: an answer that
-    // comes back then has nobody to show it to, and the state it would
-    // write is nobody's. The flag is the same for the load, for the press
-    // and for the copy, so the three cannot drift apart.
+    // The panel may be taken off the screen while it is asking and while a
+    // press is in flight: an answer that comes back then has nobody to show
+    // it to, and the state it would write is nobody's. The flag is the same
+    // for the load and for the press, so the two cannot drift apart.
     const load = source.slice(
       source.indexOf('React.useEffect'),
       source.indexOf('}, []);'),
     );
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
-    );
-    const copy = source.slice(
-      source.indexOf('const copyInstructions'),
-      source.indexOf('const answer = answerToShow'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(source).toContain('const alive = React.useRef(true);');
@@ -213,12 +196,10 @@ describe('the page of the panel', () => {
     // off the screen.
     expect(load).toContain('alive.current = true;');
     expect(load).toContain('alive.current = false;');
-    // And all three writers ask it before they write: the load after it has
-    // read its target, the press after it has its answer, and the copy after
-    // the clipboard has answered.
+    // And both writers ask it before they write: the load after it has read
+    // its target, the press after it has its answer.
     expect(load).toContain('if (!alive.current) return;');
     expect(press).toContain('if (!alive.current) return;');
-    expect(copy).toContain('if (!alive.current) return;');
     // The press returns before it writes: the answer that came back is
     // nobody's, and the sentence that says the run did not happen is not
     // said either — there is nobody to say it to.
@@ -226,12 +207,6 @@ describe('the page of the panel', () => {
     const sentence = press.indexOf('setFailure(REASON_PANEL_RUN_FAILED)');
     expect(guard).toBeGreaterThan(-1);
     expect(sentence).toBeGreaterThan(guard);
-    // And the copy returns before it writes: the sentence of the clipboard
-    // has nobody to show it to.
-    expect(copy.indexOf('if (!alive.current) return;')).toBeGreaterThan(-1);
-    expect(copy.indexOf('if (!alive.current) return;')).toBeLessThan(
-      copy.indexOf('setNotice(sentence)'),
-    );
   });
 
   it('ends every run, the failed one too', () => {
@@ -241,7 +216,7 @@ describe('the page of the panel', () => {
     // first press, and no test would say so.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(press).toContain('setRunning(true);');
@@ -264,7 +239,7 @@ describe('the page of the panel', () => {
     // failure above the answer of the new run.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(press).toContain('setFailure(null);');
@@ -284,7 +259,7 @@ describe('the page of the panel', () => {
     );
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(load).toContain('setPayload(target);');
@@ -319,32 +294,36 @@ describe('the page of the panel', () => {
     expect(load).not.toContain('catch (');
   });
 
-  it('takes the things to fix to the clipboard', () => {
-    expect(source).toMatch(/await copyText\(/);
-    expect(source).toContain('instructionsText(view)');
+  it('shows the things to fix in a code block', () => {
+    // A page that renders natively has no clipboard of the browser to reach
+    // for, so the things to fix are shown in a code block: the copy button
+    // of the platform is the copy that works.
+    expect(source).toContain('<CodeBlock text={instructionsText(view)} language="text" />');
+  });
+
+  it('holds no clipboard of the browser of its own', () => {
+    // The clipboard of the browser is not there in a page that renders
+    // natively: a button that copies by itself would fail on every press.
+    expect(source).not.toContain('navigator');
+    expect(source).not.toContain('clipboardOf');
+    expect(source).not.toContain('copyText');
+    expect(source).not.toContain('execCommand');
   });
 
   it('takes the things to fix from the view that is shown', () => {
-    // The copy is taken from the view the page shows — the view of the press
-    // when there is one, and the view of the read otherwise. A copy that
-    // took another view would paste the things to fix of a pull request the
-    // page is not showing.
-    const copy = source.slice(
-      source.indexOf('const copyInstructions'),
-      source.indexOf('const answer = answerToShow'),
-    );
-
+    // The things to fix are the ones of the view the page shows — the view of
+    // the press when there is one, and the view of the read otherwise. A
+    // code block that showed another view would paste the things to fix of a
+    // pull request the page is not showing.
     expect(source).toContain('const view = answer?.view ?? null;');
-    expect(copy).toContain('copyText(instructionsText(view)');
-    expect(source).toContain('void copyInstructions(view)');
+    expect(source).toContain('instructionsText(view)');
   });
 
-  it('offers the copy only when there is something to copy', () => {
-    // The button for the clipboard is there only when there are things to
-    // fix: a button that copies nothing is a button that promises something
-    // the page does not have.
-    expect(source).toContain('view !== null && view.failures.length > 0 &&');
-    expect(source).toContain('{PANEL_BUTTON_COPY_FIX}');
+  it('shows the things to fix only when there are some', () => {
+    // The code block is there only when there are things to fix: a code
+    // block that shows nothing is a block that promises something the page
+    // does not have.
+    expect(source).toContain('view.failures.length > 0 &&');
   });
 
   it('says that the run failed when the press brought nothing or fell over', () => {
@@ -354,7 +333,7 @@ describe('the page of the panel', () => {
     // show are the same thing — and the page says the one sentence of it.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(press).toContain('loadAnswer(() => askRun(payload))');
@@ -382,7 +361,7 @@ describe('the page of the panel', () => {
     // a failed press does not write over it.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
+      source.indexOf('const proposeForget'),
     );
 
     expect(press).toContain('setFailure(REASON_PANEL_RUN_FAILED)');
@@ -393,27 +372,20 @@ describe('the page of the panel', () => {
     expect(press.indexOf('setSlots(')).toBeGreaterThan(press.indexOf('else {'));
   });
 
-  it('keeps the two sentences apart', () => {
-    // The sentence that says the run could not be answered and the sentence
-    // that says the clipboard took the instructions are two sentences: one
-    // slot for both would let a copy erase the failure of a press, and the
-    // failure is the one a person has to know.
+  it('keeps the sentence of the failure apart from the answer', () => {
+    // The sentence that says the run could not be answered is the press's
+    // own: the answer the press brought is still the answer the page shows,
+    // and a failed press does not write over it.
     const press = source.slice(
       source.indexOf('const runCheck'),
-      source.indexOf('const copyInstructions'),
-    );
-    const copy = source.slice(
-      source.indexOf('const copyInstructions'),
-      source.indexOf('const answer = answerToShow'),
+      source.indexOf('const proposeForget'),
     );
 
-    expect(copy).not.toContain('setFailure');
-    expect(press).not.toContain('setNotice');
+    expect(press).toContain('setFailure(REASON_PANEL_RUN_FAILED)');
     // The sentence that says the run did not happen has one shape: the very
     // box the degradations are shown in, so that the same words do not
     // reach the reader in two forms.
     expect(source).toContain('<SectionMessage appearance="information">{failure}</SectionMessage>');
-    expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
   });
 
   it('shows the sentence of a failed run in the box of the degradations', () => {
@@ -427,7 +399,7 @@ describe('the page of the panel', () => {
     );
     const failure = source.slice(
       source.indexOf('{failure !== null &&'),
-      source.indexOf('{notice !== null &&'),
+      source.indexOf('</Stack>', source.indexOf('{failure !== null &&')),
     );
 
     expect(degradation).toContain('appearance="information"');
@@ -435,12 +407,12 @@ describe('the page of the panel', () => {
     expect(failure).toContain('{failure}');
   });
 
-  it('shows the things to fix as findings', () => {
-    // The map of the things to fix names its **finding**, so that it does not
-    // shadow the sentence of a failed press — and it shows the finding, not
-    // another word of the page.
-    expect(source).toMatch(/view\.failures\.map\(\(finding, index\)/);
-    expect(source).toContain('{finding}');
+  it('shows the things to fix as a code block', () => {
+    // The things to fix are shown in a code block, which carries the copy
+    // button of the platform: the text a person pastes into the work is the
+    // text the page showed.
+    expect(source).toMatch(/view\.failures\.length > 0 &&/);
+    expect(source).toContain('<CodeBlock text={instructionsText(view)} language="text" />');
   });
 
   it('says the failure of a press beside the view, and not inside it', () => {
@@ -456,24 +428,11 @@ describe('the page of the panel', () => {
     );
     const failureBox = source.slice(
       source.indexOf('{failure !== null &&'),
-      source.indexOf('{notice !== null &&'),
+      source.indexOf('</Stack>', source.indexOf('{failure !== null &&')),
     );
 
     expect(viewBranch).not.toContain('{failure !== null &&');
     expect(failureBox).toContain('{failure}');
-  });
-
-  it('shows the notice of the clipboard', () => {
-    // The sentence the clipboard says reaches the screen: the notice is
-    // written from the copy itself, and a notice that is there is shown.
-    const copy = source.slice(
-      source.indexOf('const copyInstructions'),
-      source.indexOf('const answer = answerToShow'),
-    );
-
-    expect(copy).toContain('copyText(instructionsText(view), clipboardOf())');
-    expect(copy).toContain('setNotice(sentence);');
-    expect(source).toContain('{notice !== null && <Text>{notice}</Text>}');
   });
 
   it('shows what the run could not tell', () => {

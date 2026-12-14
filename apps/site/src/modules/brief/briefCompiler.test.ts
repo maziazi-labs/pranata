@@ -23,6 +23,7 @@ import {
 import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { ConfluencePagePayload, JiraIssuePayload } from '../../../../../src/core/contextSlice';
 import type { JiraIssueRead } from '../../api/jira';
+import { adfToText } from '../../api/adf';
 
 /**
  * The answer of a read, as the stand-ins of the clients give it.
@@ -92,6 +93,7 @@ function inputsOf(over: Partial<BriefInput> = {}): BriefInput {
     linksReadable: true,
     page: null,
     pageKnown: true,
+    pageLinked: false,
     pageReadable: false,
     compiledAt: '2026-12-05T09:00:00.000Z',
     ...over,
@@ -387,11 +389,123 @@ describe('compiling the brief of a ticket', () => {
   });
 
   it('says that the page of the ticket could not be read when the read failed', () => {
-    const answer = compileBrief(inputsOf({ pageKnown: true, pageReadable: false }));
+    // The ticket links to a page, and the page could not be read: the words
+    // of it are missing, and the panel says so.
+    const answer = compileBrief(
+      inputsOf({ pageKnown: true, pageLinked: true, pageReadable: false }),
+    );
 
     expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
       REASON_PAGE_UNREADABLE,
     );
+  });
+
+  it('says nothing about a page when the ticket links to no page', () => {
+    // A ticket that links to no Confluence page has no page to read: there is
+    // nothing that was missed, and a warning about a page that was never
+    // there is a warning about nothing.
+    const answer = compileBrief(
+      inputsOf({ pageKnown: true, pageLinked: false, pageReadable: false }),
+    );
+
+    expect(answer.degradations).toEqual([]);
+    expect(answer.view.state).toBe('compiled');
+  });
+
+  it('says nothing about a page when a ticket without a page link is read', async () => {
+    // The links were read and they name no page: the ticket links to no
+    // Confluence page, and the brief compiles without a warning about a page
+    // that does not exist.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.comments = { ok: true, value: { comments: [], complete: true } };
+    fake.links = { ok: true, value: { links: [], complete: true } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.degradations).toEqual([]);
+  });
+
+  it('says that the page could not be read when the ticket links to one', async () => {
+    // The links name a page and the page could not be read: the warning is
+    // about a page that is really there.
+    fake.ticket = { ok: true, value: readableTicket() };
+    fake.links = {
+      ok: true,
+      value: {
+        links: [{ url: 'https://example.atlassian.net/wiki/pages/42' }],
+        complete: true,
+      },
+    };
+    fake.page = { ok: false, failure: { code: 'unreachable', status: null } };
+
+    const answer = await readBrief('PROJ-1');
+
+    expect(answer.degradations.map((degradation) => degradation.reason)).toContain(
+      REASON_PAGE_UNREADABLE,
+    );
+  });
+
+  it('reads the criteria of a description that was written in rich text', () => {
+    // A ticket that keeps its criteria in a rich-text description: the
+    // criteria are written as bullets and as a checklist, and the text that
+    // reaches the compiler carries the marks of both.
+    const description = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'heading',
+          attrs: { level: 2 },
+          content: [{ type: 'text', text: 'Acceptance Criteria' }],
+        },
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'The summary names the tenant.' }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'taskList',
+          content: [
+            {
+              type: 'taskItem',
+              attrs: { state: 'DONE' },
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'The export runs in the timezone of the request.' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const answer = compileBrief(
+      inputsOf({
+        issue: {
+          key: 'PROJ-1',
+          fields: { summary: 'Export the invoices', description },
+        },
+        criteriaField: null,
+      }),
+    );
+
+    expect(answer.view.state).toBe('compiled');
+    expect(answer.view.criteriaCount).toBe(2);
+    expect(answer.view.brief).toContain('The summary names the tenant.');
+    expect(answer.view.brief).toContain('The export runs in the timezone of the request.');
+    // A ticket that links to no page carries no warning about a page.
+    expect(answer.degradations).toEqual([]);
   });
 
   it('calls no model and writes nothing', () => {

@@ -200,6 +200,15 @@ export interface BriefInput {
   page: ConfluencePagePayload | null;
   /** Whether the page of the ticket could be named. */
   pageKnown: boolean;
+  /**
+   * Whether the ticket links to a Confluence page at all.
+   *
+   * A ticket that links to no page is not a ticket whose page could not be
+   * read: there is no page to read. The two are kept apart, because a ticket
+   * that links to no page carries no warning — and a warning about a page
+   * that was never there is a warning about nothing.
+   */
+  pageLinked: boolean;
   /** Whether the page could be read. */
   pageReadable: boolean;
   /**
@@ -247,6 +256,7 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
       linksReadable: false,
       page: null,
       pageKnown: false,
+      pageLinked: false,
       pageReadable: false,
       compiledAt: new Date().toISOString(),
     });
@@ -256,6 +266,7 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
   // follows them.
   let page: ConfluencePagePayload | null = null;
   let pageKnown = false;
+  let pageLinked = false;
   let pageReadable = false;
   let pageNotReadable = false;
   if (links.ok) {
@@ -265,6 +276,10 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
       links.value.complete,
     );
     pageKnown = answer.known;
+    // A link that was read names a page, and the id of it is a fact: the
+    // ticket links to a page. A ticket that links to no page has no page to
+    // read, and nothing to warn about.
+    pageLinked = answer.pageId !== null;
     if (answer.pageId !== null) {
       const read = await readConfluencePage(answer.pageId);
       if (read.ok) {
@@ -299,6 +314,7 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
     linksNotReadable: links.ok ? false : isAccountNotReadable(links.failure),
     page,
     pageKnown,
+    pageLinked,
     pageReadable,
     pageNotReadable,
     compiledAt: new Date().toISOString(),
@@ -427,7 +443,10 @@ function degradationsOf(input: BriefInput): Degradation[] {
   }
   if (!input.pageKnown) {
     degradations.push({ status: 'unknown', reason: REASON_PAGE_UNKNOWN });
-  } else if (!input.pageReadable) {
+  } else if (input.pageLinked && !input.pageReadable) {
+    // A page that could not be read is a page that **is** there: the ticket
+    // links to it, and the words of it are missing. A ticket that links to no
+    // page at all has no page to miss, and the panel says nothing about it.
     degradations.push({
       status: 'unknown',
       reason: input.pageNotReadable === true
@@ -522,9 +541,10 @@ function outOfScopeOf(
 /**
  * The items of the sections of a text that carry one of the headings.
  *
- * A heading is a line of its own, and the items are the bullets that follow
- * it. A line that is not a bullet ends the section: a heading that follows a
- * section is not one of its items, and a paragraph is not one either.
+ * A heading is a line of its own, and the items are the marked lines that
+ * follow it. A line that carries no mark ends the section: a heading that
+ * follows a section is not one of its items, and a paragraph is not one
+ * either.
  *
  * @param text the text to read
  * @param headings the headings of the sections to read
@@ -549,16 +569,32 @@ function itemsOfSection(text: string, headings: readonly string[]): string[] {
 
     if (!inSection) continue;
 
-    const bullet = bulletOf(trimmed);
-    if (bullet === null) {
+    const item = itemOf(trimmed);
+    if (item === null) {
       // The section ended: what follows is something else.
       inSection = false;
       continue;
     }
-    items.push(bullet);
+    items.push(item);
   }
 
   return items;
+}
+
+/**
+ * The item a line of a section carries.
+ *
+ * A line of a section carries its item in one of three marks: the mark of a
+ * bullet (`- `), the mark of an ordered item (`1. `) and the mark of a
+ * checklist (`[ ] `, or `[x] ` for a task that is done). These are the marks
+ * the rich text of Jira carries, and a section that was written in rich text
+ * keeps them.
+ *
+ * @param line the line to read
+ * @returns the text of the item, or `null` when the line carries none
+ */
+function itemOf(line: string): string | null {
+  return bulletOf(line) ?? orderedOf(line) ?? checkboxOf(line);
 }
 
 /**
@@ -622,6 +658,19 @@ function itemAfterColon(line: string): string | null {
  */
 function bulletOf(line: string): string | null {
   const match = /^[-*+]\s+(.*)$/.exec(line);
+  if (match === null) return null;
+  const text = (match[1] ?? '').trim();
+  return text === '' ? null : text;
+}
+
+/**
+ * The text of an ordered item.
+ *
+ * @param line the line to read
+ * @returns the text of the item, or `null` when the line carries none
+ */
+function orderedOf(line: string): string | null {
+  const match = /^\d+\.\s+(.*)$/.exec(line);
   if (match === null) return null;
   const text = (match[1] ?? '').trim();
   return text === '' ? null : text;

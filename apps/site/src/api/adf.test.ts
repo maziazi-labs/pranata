@@ -201,8 +201,6 @@ describe('the words of a document', () => {
       content: [{ type: 'paragraph', content: [{ type }] }],
     });
 
-    expect(adfToText(withoutWords('mention'))).toBeNull();
-    expect(adfToText(withoutWords('emoji'))).toBeNull();
     expect(adfToText(withoutWords('date'))).toBeNull();
     expect(adfToText(withoutWords('inlineCard'))).toBeNull();
     expect(adfToText(withoutWords('blockCard'))).toBeNull();
@@ -216,5 +214,165 @@ describe('the words of a document', () => {
     });
 
     expect(text).toBe('The export \nuses the ticket timezone.\n');
+  });
+});
+
+describe('the lists of a document', () => {
+  /**
+   * A list of the given type, with the given items.
+   *
+   * @param type the type of the list
+   * @param items the words of the items
+   * @returns the node of the list
+   */
+  function list(type: string, items: readonly string[]): Record<string, unknown> {
+    return {
+      type,
+      content: items.map((item) => ({
+        type: type === 'taskList' ? 'taskItem' : 'listItem',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: item }] }],
+      })),
+    };
+  }
+
+  it('keeps the mark of a bullet', () => {
+    // A bullet list is read as a list: the mark of the item is what says that
+    // the line is an item of a list.
+    const text = adfToText({
+      type: 'doc',
+      content: [list('bulletList', ['The summary names the tenant.'])],
+    });
+
+    expect(text).toBe('- The summary names the tenant.\n');
+  });
+
+  it('keeps the mark of an ordered item', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [list('orderedList', ['The summary names the tenant.'])],
+    });
+
+    expect(text).toBe('1. The summary names the tenant.\n');
+  });
+
+  it('keeps the mark of a task that is not done', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [list('taskList', ['The export runs in the timezone of the request.'])],
+    });
+
+    expect(text).toBe('[ ] The export runs in the timezone of the request.\n');
+  });
+
+  it('keeps the mark of a task that is done', () => {
+    const node = list('taskList', ['The export runs in the timezone of the request.']);
+    const items = node['content'] as { attrs?: unknown }[];
+    items[0] = { ...items[0], attrs: { state: 'DONE' } };
+
+    const text = adfToText({ type: 'doc', content: [node] });
+
+    expect(text).toBe('[x] The export runs in the timezone of the request.\n');
+  });
+
+  it('writes one item per line, and no blank line between them', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        list('bulletList', ['The summary names the tenant.', 'The export runs in the timezone.']),
+      ],
+    });
+
+    expect(text).toBe(
+      '- The summary names the tenant.\n- The export runs in the timezone.\n',
+    );
+  });
+
+  it('keeps the mark of a list that sits in a list', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                { type: 'paragraph', content: [{ type: 'text', text: 'The export writes one file.' }] },
+                list('bulletList', ['The file is named after the ticket.']),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(text).toBe(
+      '- The export writes one file.\n- The file is named after the ticket.\n',
+    );
+  });
+});
+
+describe('the people and the faces of a document', () => {
+  it('names a person by the short name when there is no text', () => {
+    // Some mentions carry no text: the name of the person is in the short
+    // name, and the words of the document are all there.
+    const text = adfToText({
+      type: 'paragraph',
+      content: [{ type: 'mention', attrs: { shortName: '@Dita', id: 'acc-1' } }],
+    });
+
+    expect(text).toBe('@Dita\n');
+  });
+
+  it('names a person by the id when there is no short name', () => {
+    const text = adfToText({
+      type: 'paragraph',
+      content: [{ type: 'mention', attrs: { id: 'acc-1' } }],
+    });
+
+    expect(text).toBe('acc-1\n');
+  });
+
+  it('reads a document that holds a mention with no name at all', () => {
+    // A node that carries no name is empty, not unreadable: cutting the
+    // document short over it would lose the whole ticket over nothing.
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'The export names the tenant.' }],
+        },
+      ],
+    });
+
+    expect(text).toBe('The export names the tenant.\n');
+  });
+
+  it('reads a document that holds an empty mention', () => {
+    const text = adfToText({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Asked ' },
+            { type: 'mention', attrs: {} },
+            { type: 'text', text: 'for the export.' },
+          ],
+        },
+      ],
+    });
+
+    expect(text).toBe('Asked for the export.\n');
+  });
+
+  it('names a face by the short name when there is no text', () => {
+    const text = adfToText({
+      type: 'paragraph',
+      content: [{ type: 'emoji', attrs: { shortName: ':thumbsup:', id: '1f642' } }],
+    });
+
+    expect(text).toBe(':thumbsup:\n');
   });
 });

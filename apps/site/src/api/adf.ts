@@ -88,7 +88,7 @@ export function readTextField(value: unknown): string | null {
  * @returns the text of the document, or `null` when the value is not one or is not read whole
  */
 export function adfToText(value: unknown): string | null {
-  const words = adfText(value, 0);
+  const words = adfText(value, 0, null);
   if (words === null) return null;
   return words.cut ? null : words.text;
 }
@@ -104,9 +104,10 @@ export function adfToText(value: unknown): string | null {
  *
  * @param value the value to read
  * @param depth how deep this node is
+ * @param parentType the type of the node this one sits in, when it sits in one
  * @returns the words of the document, and whether the document was cut short
  */
-function adfText(value: unknown, depth: number): AdfWords | null {
+function adfText(value: unknown, depth: number, parentType: string | null): AdfWords | null {
   // The depth bound is reached: the words below it are left out, and the
   // document is not read whole.
   if (depth > MAX_DEPTH) return { text: '', cut: true };
@@ -127,8 +128,15 @@ function adfText(value: unknown, depth: number): AdfWords | null {
   }
   if (type === 'hardBreak') return { text: '\n', cut: false };
   if (type === 'mention' || type === 'emoji') {
-    const words = readString(readRecord(node['attrs'])?.['text']);
-    if (words === null) return { text: '', cut: true };
+    // A mention and an emoji name a person and a face, and the platform
+    // writes their names in different places: some carry the name in `text`,
+    // some only carry the short name or the id. A node that carries none of
+    // them is **empty**, not unreadable — the words of the document are all
+    // there, and cutting the document short over a name that was not written
+    // would lose the ticket over nothing.
+    const attrs = readRecord(node['attrs']);
+    const words =
+      readString(attrs?.['text']) ?? readString(attrs?.['shortName']) ?? readString(attrs?.['id']) ?? '';
     return { text: words, cut: false };
   }
   if (type === 'date') {
@@ -151,7 +159,7 @@ function adfText(value: unknown, depth: number): AdfWords | null {
   let text = '';
   let cut = false;
   for (const child of children ?? []) {
-    const part = adfText(child, depth + 1);
+    const part = adfText(child, depth + 1, type);
     // A child this client cannot read is a child whose words are missing:
     // the document is not read whole, and the field is named.
     if (part === null) {
@@ -167,7 +175,51 @@ function adfText(value: unknown, depth: number): AdfWords | null {
   if (type !== null && (INLINE_NODES.has(type) || CONTAINER_NODES.has(type))) {
     return { text, cut };
   }
-  return { text: `${text}\n`, cut };
+  // The words of a block that already end a line are not ended twice: the
+  // items of a list are blocks of their own, and a list that ended every one
+  // of them again would leave a blank line between every two items.
+  const block = text.endsWith('\n') ? text : `${text}\n`;
+  return { text: `${listPrefixOf(type, parentType, node)}${block}`, cut };
+}
+
+/**
+ * The mark an item of a list carries in the text.
+ *
+ * A list is written as a list and read as a list: the mark of the item is
+ * what says that the line is an item of a list, and it is what the readers
+ * above this boundary look for when they read the acceptance criteria of a
+ * ticket out of a description.
+ *
+ * - A **bullet** is `- `, the mark a person writes by hand.
+ * - An **ordered** item is `1. `, the mark of the first item.
+ * - A **task** is `[ ] `, and `[x] ` when the platform says the task is
+ *   **done** — a task that was ticked is a task that was finished, and the
+ *   text says so.
+ *
+ * An item that sits in no list carries no mark, and a list of a shape this
+ * client does not know carries no mark either: the words are still read.
+ *
+ * @param type the type of the node
+ * @param parentType the type of the list the node sits in
+ * @param node the node itself
+ * @returns the mark the item carries, or an empty text when it carries none
+ */
+function listPrefixOf(
+  type: string | null,
+  parentType: string | null,
+  node: Record<string, unknown>,
+): string {
+  if (type === 'listItem') {
+    if (parentType === 'bulletList') return '- ';
+    if (parentType === 'orderedList') return '1. ';
+    return '';
+  }
+  if (type === 'taskItem') {
+    if (parentType !== 'taskList') return '';
+    const state = readString(readRecord(node['attrs'])?.['state']);
+    return state === 'DONE' ? '[x] ' : '[ ] ';
+  }
+  return '';
 }
 
 /** The words of a document, and whether the depth bound cut them short. */

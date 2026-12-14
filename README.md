@@ -54,7 +54,7 @@ Pranata separates AI responsibilities into three lanes to balance automation, co
 
 - **Programmatic Lane (`@forge/llm`, `llm` module):** Event- and button-driven reasoning (`Check`, `Decide`, `Watch`, `Trace`). Uses Claude Haiku (`claude-haiku-4-5-20251001` / `claude-haiku-5-5`) for classification and ranking, and Claude Sonnet (`claude-sonnet-4-6` / `claude-sonnet-5`) for **Decide** reading guides—without default `temperature`/`top_p` parameters. Structured JSON outputs are enforced via single-tool `tool_choice` and validated by a TypeScript grounding gate (discarding findings outside `changedFiles`), using static-first prompt ordering and composite cache keys (`audit:{diffHash}:{contextDigest}`).
 - **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata PR Auditor*) whose actions read cached KVS verdicts as a single source of truth (0 extra `@forge/llm` tokens on cache hit).
-- **Tool Lane (`rovo:mcp`):** Exposes 4 MCP tools—3 outcome-oriented ones in the pull request app (`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`) and 1 in the site app (`compile-pr-brief`)—each with a description that states its purpose, when to call it, its limits, its parameters and its output, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and, for the pull request tools, `filePath`), and recoverable error objects. (The UI *"Copy fix instructions"* button is a clipboard helper and is not claimed as MCP.)
+- **Tool Lane (`rovo:mcp`):** Exposes 4 MCP tools—3 outcome-oriented ones in the pull request app (`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`) and 1 in the site app (`compile-pr-brief`)—each with a description that states its purpose, when to call it, its limits, its parameters and its output, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and, for the pull request tools, `filePath`), and recoverable error objects. (The things to fix are shown in a code block that carries the copy button of the platform, and that copy is not claimed as MCP.)
 
 ### The Deterministic Core & Degradation Contract
 
@@ -260,7 +260,7 @@ src/                       # The code both apps share
    An installation link is a share token: anyone who holds it may install the app. Both links can be revoked and reissued from the developer console at any time.
 
 8. **Stage the brief in the description of the pull request.** The Check module reads the acceptance criteria of the ticket out of the description of the pull request, and it reads them in two ways:
-   - **the envelope the site app compiles** — open the Jira issue, open the **Pranata Brief** panel, and press **Copy**. The whole envelope goes into the description of the pull request, unchanged, including the two markers that open and close it — `<!-- pranata:brief:v1 issue=… digest=… compiled=… -->` and `<!-- /pranata:brief -->`;
+   - **the envelope the site app compiles** — open the Jira issue, open the **Pranata Brief** panel, and copy the envelope out of its code block. The whole envelope goes into the description of the pull request, unchanged, including the two markers that open and close it — `<!-- pranata:brief:v1 issue=… digest=… compiled=… -->` and `<!-- /pranata:brief -->`;
    - **or a plain section, written by hand** — the shape below is read as a brief as well:
 
      ```markdown
