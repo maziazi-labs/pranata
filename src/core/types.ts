@@ -165,6 +165,57 @@ export interface PrRef {
   repoUuid: string;
   /** The number of the pull request. */
   prId: number;
+  /**
+   * The workspace the repository is in, when it is known.
+   *
+   * The platform addresses a repository under its workspace and its slug,
+   * and never under the repository alone: a read that names only the uuid
+   * is answered with "there is no such thing" (measured 2026-12-09 against
+   * the Bitbucket Cloud API). The workspace is the slug of the workspace or
+   * the uuid of it — the uuid with the braces the platform spells it with.
+   *
+   * It is optional because it is not always known: a panel whose context
+   * names no workspace knows only the repository, and a reference that
+   * carries a name the platform does not know is worse than one that
+   * carries none.
+   */
+  workspace?: string;
+}
+
+/**
+ * Where a repository lives, as far as the app knows it.
+ *
+ * The platform addresses a repository under its **workspace** and its
+ * **slug**, and never under the repository alone: a read that names only the
+ * uuid is answered with "there is no such thing" (measured 2026-12-09
+ * against the Bitbucket Cloud API). Every read therefore has to carry the
+ * workspace, and the app has to remember it — the pull request that a panel
+ * is about carries no workspace of its own, and neither does a scheduled run.
+ *
+ * The three fields are what the app learns about the address, and all three
+ * are optional: an address that is half known is still worth carrying, and a
+ * field that is not known is simply absent.
+ */
+export interface RepositoryAddress {
+  /**
+   * The workspace the repository is in.
+   *
+   * The workspace is known under its slug and under its uuid, and the uuid is
+   * spelled with the braces the platform spells it with. A uuid that lost its
+   * braces is a uuid and not a slug: the two are answered under two
+   * different paths.
+   */
+  workspace?: string | undefined;
+  /** The slug of the repository. */
+  slug?: string | undefined;
+  /**
+   * The spelling of the repository's path that the platform answered with —
+   * the text under `/2.0/repositories`.
+   *
+   * It is carried so that a later read of the same repository does not have
+   * to ask again for a spelling the platform has already refused.
+   */
+  root?: string | undefined;
 }
 
 /**

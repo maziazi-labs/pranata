@@ -10,8 +10,16 @@
  *
  * That text is this envelope. The site app compiles a ticket into it — the
  * acceptance criteria, the architecture rules written down behind the ticket,
- * and what the ticket says is out of scope — and the pull request app parses
- * it out of the description of a pull request and audits the diff against it.
+ * what the ticket says is out of scope, and the files that carried bugs
+ * before — and the pull request app parses it out of the description of a
+ * pull request and audits the diff against it.
+ *
+ * The section of the **historical bug risk** is the one that was added
+ * later, and it is **optional in both directions**: an envelope that does
+ * not carry it is read as it always was, and an envelope that carries it is
+ * read by a reader that does not know it as an envelope without it. The
+ * format is a published contract, and a contract that only grows keeps its
+ * readers.
  *
  * The envelope is written to be **read by a human** as well: the header is
  * an HTML comment, so it does not show up in the rendered description, and
@@ -75,6 +83,53 @@ const CHECKBOX = /^\[(?: |x|X)\]\s*/;
 const ITEM_ID = /^\[[A-Za-z]+-\d+\]\s*/;
 
 /**
+ * One entry of the historical bug risk of a file.
+ *
+ * The entry says how many bugs a file was blamed in, and when the last of
+ * them happened. The date is `null` when the history of the file carries
+ * none: an undated record is weaker than a dated one, and the date is said
+ * to be missing rather than invented.
+ */
+export interface BriefBugRisk {
+  /** The path of the file, as the history spells it. */
+  path: string;
+  /** How many bugs were blamed on the file. */
+  bugCount: number;
+  /** When the last of those bugs happened, as an ISO 8601 instant, or `null`. */
+  lastBugAt: string | null;
+}
+
+/**
+ * How many entries of the historical bug risk the envelope carries at most.
+ *
+ * The section is a hint and not a contract: the files that carried the most
+ * bugs are the ones worth naming, and ten of them are enough to point a
+ * reviewer at the hot part of a repository. The bound keeps the envelope a
+ * thing a person reads.
+ */
+export const MAX_BUG_HISTORY_ENTRIES = 10;
+
+/**
+ * The heading of the section of the historical bug risk.
+ */
+const BUG_RISK_HEADING = 'Historical Bug Risk';
+
+/**
+ * One entry of the section of the historical bug risk, as it is written.
+ *
+ * The entry is a path in backticks, the number of bugs, and the date of the
+ * last of them: `` `src/core/billing.ts` | bugs=3 | last=2026-01-02T03:04:05.000Z ``.
+ * A path in backticks cannot be confused with the rest of the envelope, and
+ * the two numbers of the entry are told apart by the words that name them.
+ */
+const BUG_RISK_ITEM = /^(?<path>`[^`]+`)\s*\|\s*bugs=(?<bugs>\d+)\s*\|\s*last=(?<last>\S+)$/;
+
+/**
+ * The word that is written when the history of a file carries no date.
+ */
+const BUG_RISK_UNDATED = 'unknown';
+
+/**
  * One architecture rule, and the page it was written on.
  *
  * The title is the title of the Confluence page: a rule without its page
@@ -111,6 +166,15 @@ export interface PrBrief {
   /** What the ticket says is out of scope. */
   outOfScope: string[];
   /**
+   * The files that carried bugs before, as the section of the historical bug
+   * risk spelled them.
+   *
+   * The list is **empty** for a brief that carries no such section: the
+   * section is optional, and a reader that does not know it reads a brief
+   * without it as it always did.
+   */
+  bugHistory: BriefBugRisk[];
+  /**
    * Where the brief was read from.
    *
    * `tag` is the envelope the builder wrote; `fallback` is a section a
@@ -132,6 +196,14 @@ export interface PrBriefInput {
   rules: readonly BriefRule[];
   /** What the ticket says is out of scope. */
   outOfScope?: readonly string[];
+  /**
+   * The files that carried bugs before, in the order they are to be written.
+   *
+   * The list is **optional**: an envelope without it carries no section of
+   * the historical bug risk, and a reader of such an envelope reads it as it
+   * always did.
+   */
+  bugHistory?: readonly BriefBugRisk[];
   /** When the brief was compiled, as an ISO 8601 timestamp. */
   compiledAt: string;
 }
@@ -182,6 +254,18 @@ export function formatPrBrief(input: PrBriefInput): string {
     lines.push('## Out of Scope');
     for (const item of outOfScope) {
       lines.push(`- ${item}`);
+    }
+  }
+
+  const bugHistory = (input.bugHistory ?? [])
+    .slice(0, MAX_BUG_HISTORY_ENTRIES)
+    .filter((entry) => entry.path.trim().length > 0 && entry.bugCount > 0);
+  if (bugHistory.length > 0) {
+    lines.push(`## ${BUG_RISK_HEADING}`);
+    for (const entry of bugHistory) {
+      lines.push(
+        `- \`${entry.path.trim()}\` | bugs=${entry.bugCount} | last=${entry.lastBugAt ?? BUG_RISK_UNDATED}`,
+      );
     }
   }
 
@@ -272,6 +356,7 @@ function readTaggedBrief(description: string): PrBrief | null {
     acceptanceCriteria: sections.criteria,
     rules: sections.rules,
     outOfScope: sections.outOfScope,
+    bugHistory: sections.bugHistory,
     source: 'tag',
   };
 }
@@ -283,21 +368,29 @@ function readTaggedBrief(description: string): PrBrief | null {
  * without the key of the ticket in brackets. The items are read until the
  * next heading, because a checklist that runs on is still a checklist.
  *
+ * The section of the **historical bug risk** is read as well when it is
+ * there: a person who wrote the criteria by hand may have written the files
+ * that carried bugs before, and the reader takes them the same way.
+ *
  * @param description the description of the pull request
  * @returns the brief, or `null` when the description carries no such section
  */
 function readFallbackBrief(description: string): PrBrief | null {
   const lines = description.split(/\r?\n/);
   const criteria: string[] = [];
-  let reading = false;
+  const bugHistory: BriefBugRisk[] = [];
+  let reading: 'criteria' | 'bug-risk' | null = null;
   let issueKey: string | null = null;
 
   for (const line of lines) {
     const heading = HEADING.exec(line);
     if (heading !== null) {
       const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
-      reading = name === 'acceptance criteria';
-      if (reading) {
+      reading = name === 'acceptance criteria' ? 'criteria' : null;
+      if (name === BUG_RISK_HEADING.toLowerCase()) {
+        reading = 'bug-risk';
+      }
+      if (reading === 'criteria') {
         // The heading of the section may name the ticket it belongs to:
         // `## Acceptance Criteria (KAN-1)`.
         const title = (heading.groups?.['title'] ?? '').trim();
@@ -307,7 +400,14 @@ function readFallbackBrief(description: string): PrBrief | null {
       }
       continue;
     }
-    if (!reading) continue;
+    if (reading === 'bug-risk') {
+      const risk = readBugRiskItem(line);
+      if (risk !== null && bugHistory.length < MAX_BUG_HISTORY_ENTRIES) {
+        bugHistory.push(risk);
+      }
+      continue;
+    }
+    if (reading !== 'criteria') continue;
     const item = readItem(line);
     if (item !== null) criteria.push(item);
   }
@@ -323,6 +423,7 @@ function readFallbackBrief(description: string): PrBrief | null {
     acceptanceCriteria: criteria,
     rules: [],
     outOfScope: [],
+    bugHistory,
     source: 'fallback',
   };
 }
@@ -337,17 +438,19 @@ interface BriefSections {
   rules: BriefRule[];
   /** The out-of-scope items. */
   outOfScope: string[];
+  /** The files that carried bugs before. */
+  bugHistory: BriefBugRisk[];
 }
 
 /**
  * Reads the sections of the body of an envelope.
  *
  * @param body the text between the opening tag and the closing tag
- * @returns the criteria, the rules and the out-of-scope items
+ * @returns the criteria, the rules, the out-of-scope items and the history
  */
 function readSections(body: string): BriefSections {
-  const sections: BriefSections = { criteria: [], rules: [], outOfScope: [] };
-  let section: 'criteria' | 'rules' | 'out-of-scope' | null = null;
+  const sections: BriefSections = { criteria: [], rules: [], outOfScope: [], bugHistory: [] };
+  let section: 'criteria' | 'rules' | 'out-of-scope' | 'bug-risk' | null = null;
   let title = '';
 
   for (const line of body.split(/\r?\n/)) {
@@ -361,8 +464,20 @@ function readSections(body: string): BriefSections {
         section = 'rules';
       } else if (name === 'out of scope') {
         section = 'out-of-scope';
+      } else if (name === BUG_RISK_HEADING.toLowerCase()) {
+        section = 'bug-risk';
       } else {
         section = null;
+      }
+      continue;
+    }
+
+    if (section === 'bug-risk') {
+      // The items of the historical bug risk carry their own shape, and an
+      // item that does not carry it is not one of them.
+      const risk = readBugRiskItem(line);
+      if (risk !== null && sections.bugHistory.length < MAX_BUG_HISTORY_ENTRIES) {
+        sections.bugHistory.push(risk);
       }
       continue;
     }
@@ -380,6 +495,40 @@ function readSections(body: string): BriefSections {
   }
 
   return sections;
+}
+
+/**
+ * Reads one entry of the historical bug risk.
+ *
+ * The entry is a dash and the shape the section writes: a path in
+ * backticks, the number of bugs, and the date of the last of them. An entry
+ * that does not carry that shape is not one of them, and it is left out.
+ *
+ * @param line the line of the entry
+ * @returns the entry, or `null` when the line carries none
+ */
+function readBugRiskItem(line: string): BriefBugRisk | null {
+  const item = ITEM.exec(line.trim());
+  if (item === null) {
+    return null;
+  }
+  const match = BUG_RISK_ITEM.exec((item.groups?.['item'] ?? '').trim());
+  if (match === null) {
+    return null;
+  }
+
+  const path = (match.groups?.['path'] ?? '').trim().replace(/^`|`$/g, '');
+  const bugCount = Number(match.groups?.['bugs']);
+  const last = (match.groups?.['last'] ?? '').trim();
+  if (path.length === 0 || !Number.isInteger(bugCount) || bugCount <= 0) {
+    return null;
+  }
+
+  return {
+    path,
+    bugCount,
+    lastBugAt: last === BUG_RISK_UNDATED || last.length === 0 ? null : last,
+  };
 }
 
 /**

@@ -44,7 +44,11 @@
 
 import type { PanelAnswer, PanelStateRead } from '../../../../src/core/checkPanel';
 import { issueKeyIn } from '../../../../src/core/issueKey';
-import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../src/core/panelContext';
+import {
+  readPanelContextTarget,
+  readPanelPayloadTarget,
+  readPanelWorkspace,
+} from '../../../../src/core/panelContext';
 import type { CheckOutcome, Degradation, PullRequestStatus, PrRef } from '../../../../src/core/types';
 import { unwrapUuid } from '../../../../src/core/uuid';
 import {
@@ -56,7 +60,7 @@ import type { CacheRead, LlmRunRead } from '../../../../src/data/kvsStore';
 import { cachedAuditParser } from '../../../../src/llm/schemas';
 import type { CachedAudit, PrAudit } from '../../../../src/llm/schemas';
 import { toPanelView } from '../modules/check/panel';
-import { readAccessOf, workspaceOfContext } from '../modules/readAccess';
+import { readAccessOf } from '../modules/readAccess';
 
 /**
  * The state-mutating actions the agent refuses to carry out.
@@ -254,7 +258,7 @@ export function readAgentRequest(input: unknown): AgentRequest {
   const pr = targetOf(payload, context, text);
   const confirmed = isConfirmed(payload, text);
   const mutation = mutationOf(payload, text);
-  const workspace = workspaceOfContext(context);
+  const workspace = readPanelWorkspace(context) ?? undefined;
 
   return { pr, question: text, confirmed, mutation, workspace };
 }
@@ -720,9 +724,11 @@ function targetOf(
   if (fromContext !== null) {
     return fromContext;
   }
+  const workspace = readPanelWorkspace(context);
+
   const fromPayload = readPanelPayloadTarget(payload);
   if (fromPayload !== null) {
-    return fromPayload;
+    return workspace === null ? fromPayload : { ...fromPayload, workspace };
   }
 
   const repoUuid = repoOf(context) ?? repoOf(payload);
@@ -730,7 +736,7 @@ function targetOf(
   if (repoUuid === null || prId === null) {
     return null;
   }
-  return { repoUuid, prId };
+  return workspace === null ? { repoUuid, prId } : { repoUuid, prId, workspace };
 }
 
 /**

@@ -90,7 +90,6 @@ vi.mock('../readAccess', () => ({
     access.workspace = workspace;
     return access.result;
   },
-  workspaceOfContext: () => WORKSPACE,
 }));
 
 /** The panel module, stood in for. */
@@ -160,6 +159,7 @@ function request(
 /** The context of a pull request panel. */
 function context(prId: number = 7): Record<string, unknown> {
   return {
+    workspaceId: WORKSPACE,
     extension: {
       pullRequest: { id: prId },
       repository: { uuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}' },
@@ -197,6 +197,7 @@ describe('reading the state of a pull request', () => {
     expect(panelModule.reads[0]).toEqual({
       repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
       prId: 7,
+      workspace: WORKSPACE,
     });
     expect(answer.view.outcome).toBe('pass');
   });
@@ -265,7 +266,11 @@ describe('reading the state of a pull request', () => {
     );
 
     expect(panelModule.reads).toEqual([
-      { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
+      {
+        repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
+        prId: 7,
+        workspace: '{11111111-2222-4333-8444-555555555555}',
+      },
     ]);
     expect(answer.view.outcome).toBe('pass');
   });

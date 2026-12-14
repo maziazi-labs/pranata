@@ -310,6 +310,11 @@ interface BugHistoryRow {
   last_bug_at: unknown;
 }
 
+/** The row of `pr_ownership_file`. */
+interface OwnershipFileRow {
+  file_path: unknown;
+}
+
 /** The row of `delivery_event`. */
 interface DeliveryEventRowRaw {
   id: unknown;
@@ -424,6 +429,29 @@ ON DUPLICATE KEY UPDATE detail = VALUES(detail)`,
   last_pr_key = IF(VALUES(last_bug_at) >= COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_pr_key), last_pr_key),
   last_bug_at = GREATEST(COALESCE(last_bug_at, VALUES(last_bug_at)), VALUES(last_bug_at))`,
   readBugHistory: `SELECT file_path, bug_count, last_bug_at FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path IN `,
+  /**
+   * The files that carried the most bugs.
+   *
+   * The order is the order of the risk: the most bugs first, and the most
+   * recent bug of the two first when the counts are the same. The list is
+   * bounded by the caller, and the bound is on the rows the engine returns.
+   */
+  readTopBugHistory: `SELECT file_path, bug_count, last_bug_at FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path IS NOT NULL ORDER BY bug_count DESC, last_bug_at DESC LIMIT ?`,
+  /**
+   * The files of one module that carried bugs.
+   *
+   * The module is a **prefix** of the path of a file, and the pattern is
+   * matched with `LIKE`: the wildcards of the prefix are escaped, and the
+   * escape character is named in the statement.
+   */
+  readBugHistoryByPrefix: `SELECT file_path, bug_count, last_bug_at FROM ${FILE_BUG_HISTORY_TABLE} WHERE file_path LIKE ? ESCAPE '\\\\' ORDER BY bug_count DESC, last_bug_at DESC LIMIT ?`,
+  /**
+   * The files one pull request changed.
+   *
+   * The row of a pull request names the files it changed, and the list is
+   * bounded by the caller.
+   */
+  readOwnershipFilesByPrKey: `SELECT file_path FROM ${PR_OWNERSHIP_FILE_TABLE} WHERE pr_key = ? LIMIT ?`,
   /**
    * The attribution lookup.
    *
@@ -1503,21 +1531,130 @@ export async function readBugHistory(paths: readonly string[]): Promise<BugHisto
   );
   const rows = chunksOfRows.flat();
 
-  return rows.map((row) => {
-    const bugCount = asCount(row.bug_count);
-    if (typeof row.file_path !== 'string' || bugCount === null) {
-      throw new SqlDataError('invalid', 'The bug history row does not make sense.');
+  return rows.map((row) => bugHistoryEntryOf(row));
+}
+
+/**
+ * The files that carried the most bugs.
+ *
+ * This is the answer for a caller that names no file: the hot part of the
+ * installation, as the history of it knows it. The list is bounded, and the
+ * bound is on the rows the engine returns.
+ *
+ * @param limit how many files are to be read at most
+ * @returns the files that carried the most bugs, the worst first
+ */
+export async function readTopBugHistory(limit: number): Promise<BugHistoryEntry[]> {
+  await ensureSchema();
+  const rows = await selectRows<BugHistoryRow>(
+    STATEMENTS.readTopBugHistory,
+    [boundedLimit(limit)],
+    'the bug history of the whole installation',
+  );
+
+  return rows.map((row) => bugHistoryEntryOf(row));
+}
+
+/**
+ * The files of one module that carried bugs.
+ *
+ * The module is a prefix of the path of a file: `src/core` names the files
+ * under `src/core/`. The wildcards of the prefix are escaped, so that a
+ * module whose name carries one does not match a file of another module.
+ *
+ * @param prefix the module to look for
+ * @param limit how many files are to be read at most
+ * @returns the files of the module that carried bugs, the worst first
+ */
+export async function readBugHistoryByPrefix(
+  prefix: string,
+  limit: number,
+): Promise<BugHistoryEntry[]> {
+  const normalized = normalizePath(prefix);
+  if (normalized.length === 0) {
+    return [];
+  }
+
+  await ensureSchema();
+  const rows = await selectRows<BugHistoryRow>(
+    STATEMENTS.readBugHistoryByPrefix,
+    [`${escapeLikeWildcards(normalized)}/%`, boundedLimit(limit)],
+    'the bug history of the files of a module',
+  );
+
+  return rows.map((row) => bugHistoryEntryOf(row));
+}
+
+/**
+ * The files one pull request changed.
+ *
+ * @param prKey the pull request, as `{repoUuid}:{prId}`
+ * @param limit how many files are to be read at most
+ * @returns the paths of the files the pull request changed
+ */
+export async function readOwnershipFilesByPrKey(
+  prKey: string,
+  limit: number,
+): Promise<string[]> {
+  await ensureSchema();
+  const rows = await selectRows<OwnershipFileRow>(
+    STATEMENTS.readOwnershipFilesByPrKey,
+    [prKey, boundedLimit(limit)],
+    'the files of a pull request',
+  );
+
+  const files: string[] = [];
+  for (const row of rows) {
+    if (typeof row.file_path !== 'string') {
+      throw new SqlDataError('invalid', 'The file row of a pull request does not make sense.');
     }
-    const lastBugAt = fromSqlDateTime(row.last_bug_at);
-    if (lastBugAt === null && row.last_bug_at !== null && row.last_bug_at !== undefined) {
-      throw new SqlDataError('invalid', 'The bug history row does not make sense.');
-    }
-    return {
-      path: row.file_path,
-      bugCount,
-      lastBugAt,
-    };
-  });
+    if (!files.includes(row.file_path)) files.push(row.file_path);
+  }
+
+  return files;
+}
+
+/**
+ * The bound of a read that asks for a number of rows.
+ *
+ * A bound that is not a whole number, or that is not positive, is refused:
+ * a read of no rows answers a question nobody asked, and a read of every
+ * row is the read that a `SELECT` has to finish inside five seconds.
+ *
+ * @param limit the bound the caller asked for
+ * @returns the bound to bind
+ */
+function boundedLimit(limit: number): number {
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new SqlDataError('refused', 'The number of rows to read has to be a whole number.');
+  }
+  return Math.min(limit, FILES_PER_STATEMENT);
+}
+
+/**
+ * One entry of the bug history, as a row spells it.
+ *
+ * A row that does not make sense is refused rather than repaired: a count of
+ * bugs that is not a number, or a date that is neither a date nor nothing,
+ * is a row this version cannot read.
+ *
+ * @param row the row of the history
+ * @returns the entry of the history
+ */
+function bugHistoryEntryOf(row: BugHistoryRow): BugHistoryEntry {
+  const bugCount = asCount(row.bug_count);
+  if (typeof row.file_path !== 'string' || bugCount === null) {
+    throw new SqlDataError('invalid', 'The bug history row does not make sense.');
+  }
+  const lastBugAt = fromSqlDateTime(row.last_bug_at);
+  if (lastBugAt === null && row.last_bug_at !== null && row.last_bug_at !== undefined) {
+    throw new SqlDataError('invalid', 'The bug history row does not make sense.');
+  }
+  return {
+    path: row.file_path,
+    bugCount,
+    lastBugAt,
+  };
 }
 
 /**

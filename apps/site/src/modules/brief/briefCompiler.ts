@@ -36,6 +36,7 @@
 import { readJiraComments, readJiraIssue, readJiraRemoteLinks } from '../../api/jira';
 import { isAccountNotReadable } from '../../api/permissions';
 import { readConfluencePage } from '../../api/confluence';
+import { readTextField } from '../../api/adf';
 import {
   findConfluencePageInRemoteLinks,
   pickAcceptanceCriteriaField,
@@ -47,12 +48,21 @@ import type {
   JiraIssuePayload,
 } from '../../../../../src/core/contextSlice';
 import { formatPrBrief } from '../../../../../src/core/pranataBrief';
-import type { BriefRule } from '../../../../../src/core/pranataBrief';
+import type { BriefBugRisk, BriefRule } from '../../../../../src/core/pranataBrief';
 import type { Degradation } from '../../../../../src/core/types';
+import type { BugHistoryEntry } from '../../../../../src/core/riskRank';
+import {
+  readBugHistory,
+  readBugHistoryByPrefix,
+  readTopBugHistory,
+} from '../../../../../src/data/ownershipRepo';
+import { extractBugScope } from '../trace/attribution';
+import type { BugScope } from '../trace/attribution';
 import {
   PANEL_BADGE_COMPILED,
   PANEL_BADGE_EMPTY,
   PANEL_BADGE_UNKNOWN,
+  REASON_BUG_HISTORY_UNREADABLE,
   REASON_COMMENTS_NOT_READABLE,
   REASON_COMMENTS_PARTIAL,
   REASON_COMMENTS_UNREADABLE,
@@ -112,6 +122,23 @@ const ACCEPTANCE_CRITERIA_HEADINGS: readonly string[] = [
   'criteria',
   'definition of done',
 ];
+
+/**
+ * How many files of the historical bug risk the envelope carries.
+ *
+ * The bound is the one the format fixes: the envelope names the files that
+ * carried the most bugs, and ten of them are enough to point a reviewer at
+ * the hot part of a repository.
+ */
+const MAX_HISTORY_FILES = 10;
+
+/**
+ * How many modules of a ticket are looked for in the history of the bugs.
+ *
+ * A ticket may name many modules, and every module of them is another read
+ * of the database. The bound keeps the read of one brief bounded.
+ */
+const MAX_HISTORY_MODULES = 3;
 
 /** The state a compiled brief is in. */
 export type BriefState = 'compiled' | 'empty' | 'unknown';
@@ -200,6 +227,15 @@ export interface BriefInput {
   page: ConfluencePagePayload | null;
   /** Whether the page of the ticket could be named. */
   pageKnown: boolean;
+  /**
+   * Whether the ticket links to a Confluence page at all.
+   *
+   * A ticket that links to no page is not a ticket whose page could not be
+   * read: there is no page to read. The two are kept apart, because a ticket
+   * that links to no page carries no warning — and a warning about a page
+   * that was never there is a warning about nothing.
+   */
+  pageLinked: boolean;
   /** Whether the page could be read. */
   pageReadable: boolean;
   /**
@@ -212,6 +248,22 @@ export interface BriefInput {
   pageNotReadable?: boolean;
   /** The moment the brief was compiled, as an ISO timestamp. */
   compiledAt: string;
+  /**
+   * The files that carried bugs before, as the history of the app knows them.
+   *
+   * The list is empty when the history holds nothing about the files of the
+   * ticket: an empty history is an answer, and the envelope carries no
+   * section of the historical bug risk.
+   */
+  bugHistory?: readonly BriefBugRisk[];
+  /**
+   * Whether the history of the files could be read.
+   *
+   * A history that could not be read is **not** a history of no bugs: the
+   * panel says that it does not know, and the envelope carries no section of
+   * the historical bug risk.
+   */
+  bugHistoryReadable?: boolean;
 }
 
 /**
@@ -247,6 +299,7 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
       linksReadable: false,
       page: null,
       pageKnown: false,
+      pageLinked: false,
       pageReadable: false,
       compiledAt: new Date().toISOString(),
     });
@@ -256,6 +309,7 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
   // follows them.
   let page: ConfluencePagePayload | null = null;
   let pageKnown = false;
+  let pageLinked = false;
   let pageReadable = false;
   let pageNotReadable = false;
   if (links.ok) {
@@ -265,6 +319,10 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
       links.value.complete,
     );
     pageKnown = answer.known;
+    // A link that was read names a page, and the id of it is a fact: the
+    // ticket links to a page. A ticket that links to no page has no page to
+    // read, and nothing to warn about.
+    pageLinked = answer.pageId !== null;
     if (answer.pageId !== null) {
       const read = await readConfluencePage(answer.pageId);
       if (read.ok) {
@@ -280,6 +338,11 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
   } else {
     console.warn(`pranata: the links of ${issueKey} could not be read: ${links.failure.code}`);
   }
+
+  // The history of the files is read out of **this app's own** database, and
+  // it does not depend on the links: the ticket names the files, and the
+  // database knows what they carried.
+  const history = await readHistoryOf(issueKey, ticket.value.issue);
 
   return compileBrief({
     issueKey,
@@ -299,10 +362,119 @@ export async function readBrief(issueKey: string): Promise<BriefAnswer> {
     linksNotReadable: links.ok ? false : isAccountNotReadable(links.failure),
     page,
     pageKnown,
+    pageLinked,
     pageReadable,
     pageNotReadable,
+    bugHistory: history.entries,
+    bugHistoryReadable: history.readable,
     compiledAt: new Date().toISOString(),
   });
+}
+
+/**
+ * What the history of the files of a ticket held.
+ */
+interface HistoryRead {
+  /** The files that carried bugs, the worst first. */
+  entries: BriefBugRisk[];
+  /** Whether the history could be read at all. */
+  readable: boolean;
+}
+
+/**
+ * Reads the history of the files a ticket is about.
+ *
+ * The ticket names the files, and the history of the files is read from the
+ * database of this app. A ticket that names no file but names modules is
+ * read by its modules, and a ticket that names neither is read by the hot
+ * files of the installation — the risk a reviewer of it should know about.
+ *
+ * The read never throws: a history that could not be read is a history the
+ * brief says nothing about, and the panel says that it does not know.
+ *
+ * @param issueKey the key of the ticket, such as `PROJ-114`
+ * @param issue the ticket
+ * @returns what the history held, and whether it could be read
+ */
+async function readHistoryOf(issueKey: string, issue: JiraIssuePayload): Promise<HistoryRead> {
+  const text = [
+    typeof issue.fields?.summary === 'string' ? issue.fields.summary : '',
+    readTextField(issue.fields?.description) ?? '',
+  ].join('\n');
+  const scope = extractBugScope(text);
+
+  try {
+    const entries = await readEntriesOf(scope);
+    return { entries, readable: true };
+  } catch (error) {
+    console.warn(`pranata: the bug history of ${issueKey} could not be read: ${messageOf(error)}`);
+    return { entries: [], readable: false };
+  }
+}
+
+/**
+ * The files that carried bugs, for the scope of a ticket.
+ *
+ * The files the ticket names are read first: they are the files the ticket
+ * is about. The modules are read when the ticket names no file, and the hot
+ * files of the installation are read when the ticket names neither.
+ *
+ * @param scope the files and the modules the ticket names
+ * @returns the entries of the history, the worst first
+ */
+async function readEntriesOf(scope: BugScope): Promise<BriefBugRisk[]> {
+  if (scope.paths.length > 0) {
+    const found = await readBugHistory(scope.paths.slice(0, MAX_HISTORY_FILES));
+    return entriesOf(found);
+  }
+
+  if (scope.modulePrefixes.length > 0) {
+    // The modules are independent of one another, so they are asked at once.
+    const reads = await Promise.all(
+      scope.modulePrefixes
+        .slice(0, MAX_HISTORY_MODULES)
+        .map(async (prefix) => await readBugHistoryByPrefix(prefix, MAX_HISTORY_FILES)),
+    );
+    return entriesOf(reads.flat());
+  }
+
+  const found = await readTopBugHistory(MAX_HISTORY_FILES);
+  return entriesOf(found);
+}
+
+/**
+ * The entries of the history, the worst first.
+ *
+ * The order is the order of the risk: the most bugs first, and the most
+ * recent bug of the two first when the counts are the same.
+ *
+ * @param found the entries the database held
+ * @returns the entries, the worst first
+ */
+function entriesOf(found: readonly BugHistoryEntry[]): BriefBugRisk[] {
+  return found
+    .map((entry) => ({
+      path: entry.path,
+      bugCount: entry.bugCount,
+      lastBugAt: entry.lastBugAt,
+    }))
+    .sort((left, right) => {
+      if (left.bugCount !== right.bugCount) return right.bugCount - left.bugCount;
+      return (right.lastBugAt ?? '').localeCompare(left.lastBugAt ?? '');
+    })
+    .slice(0, MAX_HISTORY_FILES);
+}
+
+/**
+ * The message of what was thrown.
+ *
+ * @param error what the platform threw
+ * @returns the message, or a short line when there is none
+ */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return 'the failure was not a message';
 }
 
 /**
@@ -377,6 +549,7 @@ export function compileBrief(input: BriefInput): BriefAnswer {
     acceptanceCriteria: criteria,
     rules,
     outOfScope,
+    bugHistory: input.bugHistory ?? [],
     compiledAt: input.compiledAt,
   });
 
@@ -427,13 +600,22 @@ function degradationsOf(input: BriefInput): Degradation[] {
   }
   if (!input.pageKnown) {
     degradations.push({ status: 'unknown', reason: REASON_PAGE_UNKNOWN });
-  } else if (!input.pageReadable) {
+  } else if (input.pageLinked && !input.pageReadable) {
+    // A page that could not be read is a page that **is** there: the ticket
+    // links to it, and the words of it are missing. A ticket that links to no
+    // page at all has no page to miss, and the panel says nothing about it.
     degradations.push({
       status: 'unknown',
       reason: input.pageNotReadable === true
         ? REASON_PAGE_NOT_READABLE
         : REASON_PAGE_UNREADABLE,
     });
+  }
+  if (input.bugHistoryReadable === false) {
+    // The history of the files could not be read. The brief carries no
+    // section of the historical bug risk, and the panel says that it does
+    // not know — the brief is not a promise that no file carried a bug.
+    degradations.push({ status: 'unknown', reason: REASON_BUG_HISTORY_UNREADABLE });
   }
 
   return degradations;
@@ -522,9 +704,10 @@ function outOfScopeOf(
 /**
  * The items of the sections of a text that carry one of the headings.
  *
- * A heading is a line of its own, and the items are the bullets that follow
- * it. A line that is not a bullet ends the section: a heading that follows a
- * section is not one of its items, and a paragraph is not one either.
+ * A heading is a line of its own, and the items are the marked lines that
+ * follow it. A line that carries no mark ends the section: a heading that
+ * follows a section is not one of its items, and a paragraph is not one
+ * either.
  *
  * @param text the text to read
  * @param headings the headings of the sections to read
@@ -549,16 +732,32 @@ function itemsOfSection(text: string, headings: readonly string[]): string[] {
 
     if (!inSection) continue;
 
-    const bullet = bulletOf(trimmed);
-    if (bullet === null) {
+    const item = itemOf(trimmed);
+    if (item === null) {
       // The section ended: what follows is something else.
       inSection = false;
       continue;
     }
-    items.push(bullet);
+    items.push(item);
   }
 
   return items;
+}
+
+/**
+ * The item a line of a section carries.
+ *
+ * A line of a section carries its item in one of three marks: the mark of a
+ * bullet (`- `), the mark of an ordered item (`1. `) and the mark of a
+ * checklist (`[ ] `, or `[x] ` for a task that is done). These are the marks
+ * the rich text of Jira carries, and a section that was written in rich text
+ * keeps them.
+ *
+ * @param line the line to read
+ * @returns the text of the item, or `null` when the line carries none
+ */
+function itemOf(line: string): string | null {
+  return bulletOf(line) ?? orderedOf(line) ?? checkboxOf(line);
 }
 
 /**
@@ -622,6 +821,19 @@ function itemAfterColon(line: string): string | null {
  */
 function bulletOf(line: string): string | null {
   const match = /^[-*+]\s+(.*)$/.exec(line);
+  if (match === null) return null;
+  const text = (match[1] ?? '').trim();
+  return text === '' ? null : text;
+}
+
+/**
+ * The text of an ordered item.
+ *
+ * @param line the line to read
+ * @returns the text of the item, or `null` when the line carries none
+ */
+function orderedOf(line: string): string | null {
+  const match = /^\d+\.\s+(.*)$/.exec(line);
   if (match === null) return null;
   const text = (match[1] ?? '').trim();
   return text === '' ? null : text;

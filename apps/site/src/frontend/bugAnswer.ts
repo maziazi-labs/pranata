@@ -15,10 +15,15 @@
 import type {
   BugAssignAnswer,
   BugAssignResult,
+  BugAttributionView,
   BugOwnerState,
   BugTraceAnswer,
   BugTraceView,
   LikelyOwner,
+  RankedOwner,
+  TriageCandidateView,
+  TriageReason,
+  TriageRecommendation,
   WorkloadView,
 } from '../../../../src/core/bugTrace';
 import type { Degradation } from '../../../../src/core/types';
@@ -28,6 +33,12 @@ const STATES: readonly string[] = ['named', 'none', 'unknown'];
 
 /** The results an assignment can have. */
 const RESULTS: readonly string[] = ['assigned', 'refused', 'unavailable'];
+
+/** The sources an attribution can have come from. */
+const ATTRIBUTION_SOURCES: readonly string[] = ['model', 'fallback'];
+
+/** The reasons the triage can recommend a person for. */
+const TRIAGE_REASONS: readonly string[] = ['top-candidate', 'balanced', 'no-other-known'];
 
 /**
  * A record, when the value is one.
@@ -144,6 +155,27 @@ function viewOf(value: unknown): BugTraceView | null {
   const workload = record['workload'];
   if (workload !== null && workload !== undefined && workloadOf(workload) === null) return null;
 
+  const attribution = record['attribution'];
+  if (
+    attribution !== null &&
+    attribution !== undefined &&
+    attributionOf(attribution) === null
+  ) {
+    return null;
+  }
+
+  const candidates = candidatesOf(record['candidates']);
+  if (candidates === null) return null;
+
+  const recommendation = record['recommendation'];
+  if (
+    recommendation !== null &&
+    recommendation !== undefined &&
+    recommendationOf(recommendation) === null
+  ) {
+    return null;
+  }
+
   return {
     state: state as BugOwnerState,
     badge,
@@ -151,8 +183,140 @@ function viewOf(value: unknown): BugTraceView | null {
     owner: owner === null || owner === undefined ? null : ownerOf(owner),
     modules,
     workload: workload === null || workload === undefined ? null : workloadOf(workload),
+    attribution: attribution === null || attribution === undefined ? null : attributionOf(attribution),
+    candidates,
+    recommendation:
+      recommendation === null || recommendation === undefined
+        ? null
+        : recommendationOf(recommendation),
     assignable: record['assignable'] === true,
     issueKey,
+  };
+}
+
+/**
+ * The candidate of the triage, when the answer carries one.
+ *
+ * @param value the value to read
+ * @returns the candidate, or `null` when the value is not one
+ */
+function rankedOwnerOf(value: unknown): RankedOwner | null {
+  const record = recordOf(value);
+  if (record === null) return null;
+  const owner = ownerOf(value);
+  if (owner === null) return null;
+  const mentions = record['mentions'];
+  if (typeof mentions !== 'number' || !Number.isInteger(mentions) || mentions < 0) return null;
+
+  return { accountId: owner.accountId, displayName: owner.displayName, mentions };
+}
+
+/**
+ * The candidates of the triage, when the answer carries them.
+ *
+ * @param value the value to read
+ * @returns the candidates, or `null` when the value is not a list of them
+ */
+function candidatesOf(value: unknown): TriageCandidateView[] | null {
+  if (!Array.isArray(value)) return null;
+  const candidates: TriageCandidateView[] = [];
+  for (const entry of value) {
+    const record = recordOf(entry);
+    if (record === null) return null;
+    const owner = rankedOwnerOf(record['owner']);
+    if (owner === null) return null;
+
+    const workload = record['workload'];
+    if (workload !== null && workload !== undefined && workloadOf(workload) === null) return null;
+
+    const count = record['activeCount'];
+    if (count !== null && count !== undefined && (typeof count !== 'number' || count < 0)) {
+      return null;
+    }
+
+    candidates.push({
+      owner,
+      workload: workload === null || workload === undefined ? null : workloadOf(workload),
+      activeCount: typeof count === 'number' ? count : null,
+      overloaded: record['overloaded'] === true,
+    });
+  }
+  return candidates;
+}
+
+/**
+ * The recommendation of the triage, when the answer carries one.
+ *
+ * @param value the value to read
+ * @returns the recommendation, or `null` when the value is not one
+ */
+function recommendationOf(value: unknown): TriageRecommendation | null {
+  if (value === null || value === undefined) return null;
+  const record = recordOf(value);
+  if (record === null) return null;
+  const owner = rankedOwnerOf(record['owner']);
+  if (owner === null) return null;
+  const reason = record['reason'];
+  if (typeof reason !== 'string' || !TRIAGE_REASONS.includes(reason)) return null;
+
+  const count = record['activeCount'];
+  if (count !== null && count !== undefined && (typeof count !== 'number' || count < 0)) {
+    return null;
+  }
+
+  return {
+    owner,
+    reason: reason as TriageReason,
+    activeCount: typeof count === 'number' ? count : null,
+  };
+}
+
+/**
+ * The attribution of the bug, when the answer carries one.
+ *
+ * @param value the value to read
+ * @returns the attribution, or `null` when the value is not one
+ */
+function attributionOf(value: unknown): BugAttributionView | null {
+  if (value === null || value === undefined) return null;
+  const record = recordOf(value);
+  if (record === null) return null;
+
+  const prKey = textOf(record['prKey']);
+  const occurredAt = textOf(record['occurredAt']);
+  if (prKey === null || occurredAt === null) return null;
+
+  const number = record['prNumber'];
+  if (number !== null && number !== undefined && textOf(number) === null) return null;
+
+  const source = record['source'];
+  if (
+    source !== null &&
+    source !== undefined &&
+    (typeof source !== 'string' || !ATTRIBUTION_SOURCES.includes(source))
+  ) {
+    return null;
+  }
+
+  const summary = record['summary'];
+  if (summary !== null && summary !== undefined && textOf(summary) === null) return null;
+
+  const files = modulesOf(record['files']);
+  if (files === null) return null;
+
+  const prior = record['priorBugCount'];
+  if (prior !== null && prior !== undefined && (typeof prior !== 'number' || prior < 0)) {
+    return null;
+  }
+
+  return {
+    prKey,
+    prNumber: typeof number === 'string' ? number : null,
+    occurredAt,
+    source: source === 'model' || source === 'fallback' ? source : null,
+    summary: typeof summary === 'string' ? summary : null,
+    files,
+    priorBugCount: typeof prior === 'number' ? prior : null,
   };
 }
 

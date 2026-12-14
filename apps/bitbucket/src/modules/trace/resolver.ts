@@ -102,6 +102,7 @@ import {
   type ForgetProposalRecord,
 } from '../../../../../src/data/kvsStore';
 import { canReadPullRequest, readForgetRights } from '../../api/bitbucket';
+import { repositoryRefOf } from '../../api/repositoryRef';
 import { forgetTrail } from './forget';
 
 
@@ -221,7 +222,13 @@ export function defineForgetSurface(resolver: Resolver): void {
       if (target === null) {
         return refusedForgetView(REASON_FORGET_NO_TARGET, authority);
       }
-      const access = await canReadPullRequest({ uuid: target.repoUuid }, target.prId);
+      // The workspace comes with the target: the platform answers a
+      // repository under its workspace and its slug and never under the
+      // repository alone.
+      const access = await canReadPullRequest(
+        repositoryRefOf(target.repoUuid, { workspace: target.workspace }),
+        target.prId,
+      );
       if (!access.ok) {
         if (access.failure.code === 'forbidden' || access.failure.code === 'not_found') {
           // One sentence for both causes: an answer that named the cause would
@@ -367,7 +374,12 @@ async function authorityOf(context: unknown): Promise<ForgetAuthority> {
   if (target === null) {
     return { administrator: 'unknown' };
   }
-  const rights = await readForgetRights({ uuid: target.repoUuid });
+  // The workspace comes with the target: the read of the rights is
+  // addressed to the workspace, and the platform answers a repository
+  // under its workspace and its slug and never under the repository alone.
+  const rights = await readForgetRights(
+    repositoryRefOf(target.repoUuid, { workspace: target.workspace }),
+  );
   if (!rights.ok) {
     return { administrator: 'unknown' };
   }

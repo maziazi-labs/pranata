@@ -165,7 +165,6 @@ vi.mock('../modules/readAccess', () => ({
     access.workspace = workspace;
     return access.result;
   },
-  workspaceOfContext: () => WORKSPACE,
 }));
 
 import {
@@ -260,7 +259,10 @@ function storeCachedAudit(diffHash: string, contextDigest: string): void {
 
 /** A context that names the pull request of the tests. */
 function context(prId: number = 7): unknown {
-  return { extension: { pullRequest: { id: prId }, repository: { uuid: `{${REPO_UUID}}` } } };
+  return {
+    workspaceId: WORKSPACE,
+    extension: { pullRequest: { id: prId }, repository: { uuid: `{${REPO_UUID}}` } },
+  };
 }
 
 /** A request of the agent, as the platform may deliver it. */
@@ -516,7 +518,7 @@ describe('the request, as it is read', () => {
   it('names the pull request the context names', () => {
     const read = readAgentRequest(request('Audit PR #7'));
 
-    expect(read.pr).toEqual(TARGET);
+    expect(read.pr).toEqual({ ...TARGET, workspace: WORKSPACE });
     expect(read.mutation).toBeNull();
     expect(read.confirmed).toBe(false);
   });
@@ -539,7 +541,7 @@ describe('the request, as it is read', () => {
 
     const answer = await answerAgent(payload);
 
-    expect(answer.pr).toEqual(TARGET);
+    expect(answer.pr).toEqual({ ...TARGET, workspace: WORKSPACE });
     expect(answer.outcome).toBe('fail');
   });
 

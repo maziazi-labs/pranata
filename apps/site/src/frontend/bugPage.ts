@@ -21,10 +21,23 @@ import type {
   BugAssignAnswer,
   BugOwnerState,
   BugTraceAnswer,
+  BugTraceView,
+  TriageCandidateView,
   WorkloadView,
 } from '../../../../src/core/bugTrace';
 import type { Degradation } from '../../../../src/core/types';
-import { LABEL_WORKLOAD_SOURCE_TWG, REASON_BUG_PANEL_FAILED } from '../modules/trace/reasons';
+import {
+  LABEL_WORKLOAD_SOURCE_TWG,
+  REASON_ATTRIBUTION_SOURCE_FALLBACK,
+  REASON_ATTRIBUTION_SOURCE_MODEL,
+  REASON_ATTRIBUTION_SOURCE_UNKNOWN,
+  REASON_BUG_PANEL_FAILED,
+  REASON_RECOMMENDATION_BALANCED,
+  REASON_RECOMMENDATION_NO_OTHER,
+  REASON_RECOMMENDATION_TOP,
+  REASON_RECOMMENDATION_UNKNOWN,
+  assignButtonLabel,
+} from '../modules/trace/reasons';
 
 /**
  * The answers the page holds.
@@ -187,6 +200,93 @@ export function appearanceOf(
     default:
       return assertNever(state);
   }
+}
+
+/**
+ * The line the page shows for one candidate of the triage.
+ *
+ * The line says two things about the person: how much of the module they
+ * carry, and how much work they carry now. A workload that could not be read
+ * is **not** an empty workload, and the line says that it is not known.
+ *
+ * The count is the number of the work items **assigned** to the person. The
+ * graph does not say which of them are still open, so the line does not call
+ * them active.
+ *
+ * @param candidate the candidate the page shows
+ * @returns the line
+ */
+export function candidateText(candidate: TriageCandidateView): string {
+  const who = candidate.owner.displayName ?? candidate.owner.accountId;
+  const mentions = candidate.owner.mentions;
+  const relevance = `${mentions} issue${mentions === 1 ? '' : 's'} mention the module`;
+
+  if (candidate.activeCount === null) {
+    return `${who} — ${relevance} — the workload could not be read`;
+  }
+
+  const items = `${candidate.activeCount} assigned item${candidate.activeCount === 1 ? '' : 's'}`;
+  return `${who} — ${relevance} — ${items}`;
+}
+
+/**
+ * The sentence the page shows for the recommendation of the triage.
+ *
+ * A recommendation whose workload could not be read says so: the panel does
+ * not know whether the person it recommends is overloaded, and it does not
+ * say that they are not.
+ *
+ * @param view the view the page shows
+ * @returns the sentence, or `null` when there is no recommendation
+ */
+export function recommendationText(view: BugTraceView): string | null {
+  const recommendation = view.recommendation;
+  if (recommendation === null) return null;
+
+  const who = recommendation.owner.displayName ?? recommendation.owner.accountId;
+
+  if (recommendation.activeCount === null) {
+    return `${who} — ${REASON_RECOMMENDATION_UNKNOWN}`;
+  }
+
+  switch (recommendation.reason) {
+    case 'top-candidate':
+      return `${who} — ${REASON_RECOMMENDATION_TOP}`;
+    case 'balanced':
+      return `${who} — ${REASON_RECOMMENDATION_BALANCED}`;
+    case 'no-other-known':
+      return `${who} — ${REASON_RECOMMENDATION_NO_OTHER}`;
+    default:
+      return assertNever(recommendation.reason);
+  }
+}
+
+/**
+ * The sentence the page shows about where the ranking of the attribution came
+ * from.
+ *
+ * @param source where the ranking came from
+ * @returns the sentence
+ */
+export function attributionSourceText(
+  source: 'model' | 'fallback' | null,
+): string {
+  if (source === 'model') return REASON_ATTRIBUTION_SOURCE_MODEL;
+  if (source === 'fallback') return REASON_ATTRIBUTION_SOURCE_FALLBACK;
+  return REASON_ATTRIBUTION_SOURCE_UNKNOWN;
+}
+
+/**
+ * The label of the button that gives the bug to the person the panel
+ * recommends.
+ *
+ * @param view the view the page shows
+ * @returns the label of the button
+ */
+export function assignLabelOf(view: BugTraceView): string {
+  const recommendation = view.recommendation;
+  if (recommendation === null) return assignButtonLabel(null);
+  return assignButtonLabel(recommendation.owner.displayName);
 }
 
 /**

@@ -59,9 +59,10 @@ import {
   REASON_MODAL_UNVERIFIED,
 } from '../../../../../src/core/decideModal';
 import type { LeadModalPayload, LeadModalView } from '../../../../../src/core/decideModal';
-import { readPanelContextTarget } from '../../../../../src/core/panelContext';
+import { readPanelContextTarget, readPanelWorkspace } from '../../../../../src/core/panelContext';
 import { leadPressScope } from '../../../../../src/data/kvsStore';
-import { readAccessOf, workspaceOfContext } from '../readAccess';
+import { repositoryRefOf } from '../../api/repositoryRef';
+import { readAccessOf } from '../readAccess';
 import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
 import type { LeadModalTarget } from './modal';
 
@@ -215,6 +216,11 @@ export const handler = resolver.getDefinitions();
  * from them would be a target the app reads for a person who may not read it
  * (ECOHELP-195876).
  *
+ * The repository carries the **workspace** whenever the context names one:
+ * the platform answers a repository under its workspace and its slug and
+ * never under the repository alone, and the workspace of the site is in the
+ * context.
+ *
  * @param context the context the platform delivered
  * @returns the pull request, or `null` when none is named
  */
@@ -223,7 +229,9 @@ function targetOf(context: unknown): LeadModalTarget | null {
   if (fromContext === null) return null;
   return {
     pr: { repoUuid: fromContext.repoUuid, prId: fromContext.prId },
-    repository: { uuid: fromContext.repoUuid },
+    repository: repositoryRefOf(fromContext.repoUuid, {
+      workspace: fromContext.workspace ?? readPanelWorkspace(context) ?? undefined,
+    }),
   };
 }
 
@@ -255,7 +263,7 @@ async function answerOf(context: unknown): Promise<TargetAnswer> {
   if (target === null) {
     return { ok: false, view: emptyView() };
   }
-  const access = await readAccessOf(target.pr.repoUuid, target.pr.prId, workspaceOfContext(context));
+  const access = await readAccessOf(target.pr.repoUuid, target.pr.prId, target.repository.workspace);
   if (access !== 'allowed') {
     return {
       ok: false,

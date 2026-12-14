@@ -238,7 +238,7 @@ describe('the reads of a person', () => {
       for (const node of nodesOf(source)) {
         if (ts.isIdentifier(node)) names.push(node.text);
       }
-      expect(names, file).toContain('workspaceOfContext');
+      expect(names, file).toContain('readPanelWorkspace');
     }
   });
 

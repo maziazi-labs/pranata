@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readAccessOf, workspaceOfContext } from './readAccess';
+import { readPanelWorkspace } from '../../../../src/core/panelContext';
+import { readAccessOf } from './readAccess';
 
 /**
  * The guard of the pull request app.
@@ -96,25 +97,25 @@ describe('the guard of a pull request', () => {
 
 describe('the workspace of the context', () => {
   it('is the one the context names', () => {
-    expect(workspaceOfContext({ workspaceId: WORKSPACE })).toBe(WORKSPACE);
+    expect(readPanelWorkspace({ workspaceId: WORKSPACE })).toBe(WORKSPACE);
   });
 
   it('is the one the trigger context names, with the braces put back', () => {
     // The trigger context carries the same id under the name of the cloud,
     // without the braces. A uuid that is read as a slug is a path of a
     // repository that is not there.
-    expect(workspaceOfContext({ cloudId: '11111111-2222-4333-8444-555555555555' })).toBe(
+    expect(readPanelWorkspace({ cloudId: '11111111-2222-4333-8444-555555555555' })).toBe(
       WORKSPACE,
     );
   });
 
   it('is the one the extension names', () => {
-    expect(workspaceOfContext({ extension: { workspace: { uuid: WORKSPACE } } })).toBe(WORKSPACE);
+    expect(readPanelWorkspace({ extension: { workspace: { uuid: WORKSPACE } } })).toBe(WORKSPACE);
   });
 
   it('is none when the context names none', () => {
-    expect(workspaceOfContext({})).toBeUndefined();
-    expect(workspaceOfContext(null)).toBeUndefined();
-    expect(workspaceOfContext('not a context')).toBeUndefined();
+    expect(readPanelWorkspace({})).toBeNull();
+    expect(readPanelWorkspace(null)).toBeNull();
+    expect(readPanelWorkspace('not a context')).toBeNull();
   });
 });

@@ -58,7 +58,6 @@ vi.mock('../readAccess', () => ({
     access.workspace = workspace;
     return access.result;
   },
-  workspaceOfContext: () => WORKSPACE,
 }));
 
 const modal = vi.hoisted(() => ({
@@ -113,6 +112,7 @@ function request(
 /** The context of a pull request. */
 function context(prId: number = 7): Record<string, unknown> {
   return {
+    workspaceId: WORKSPACE,
     extension: {
       pullRequest: { id: prId },
       repository: { uuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}' },
@@ -150,7 +150,7 @@ describe('reading the modal', () => {
     expect(modal.reads).toHaveLength(1);
     expect(modal.reads[0]).toEqual({
       pr: { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
-      repository: { uuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789' },
+      repository: { uuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', workspace: WORKSPACE },
     });
     expect(answer.stage).toBe('reading');
   });

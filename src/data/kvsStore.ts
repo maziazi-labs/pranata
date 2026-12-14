@@ -53,7 +53,7 @@ import {
   FORGET_WRITE_ACTIONS,
 } from '../core/forgetSurface';
 import { isPanelPressAction, readPanelAction } from '../core/panelContext';
-import { type PullRequestStatus } from '../core/types';
+import { type PullRequestStatus, type RepositoryAddress } from '../core/types';
 import { unwrapUuid } from '../core/uuid';
 
 /** The prefix every key of one pull request shares. */
@@ -61,6 +61,9 @@ export const PR_KEY_PREFIX = 'pr:';
 
 /** The prefix every key of the open-pull-request index shares. */
 export const OPEN_PR_KEY_PREFIX = 'openpr:';
+
+/** The prefix of the key that holds the address of a repository. */
+export const REPOSITORY_ADDRESS_KEY_PREFIX = 'repo:';
 
 /**
  * The key that holds the list of the keys of the open-pull-request index.
@@ -131,6 +134,9 @@ export const MAX_PATH_BYTES = 512;
 /** The most bytes the assignee hint may hold. */
 export const MAX_ASSIGNEE_BYTES = 128;
 
+/** The most bytes one field of a repository's address may hold. */
+export const MAX_ADDRESS_BYTES = 256;
+
 /** The most changed paths one pull request's file list may hold. */
 export const MAX_PR_FILES = 200;
 
@@ -159,7 +165,7 @@ const MANIFEST_ATTEMPTS = 3;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** The state of one pull request, as the merge check and the panel read it. */
-export interface PrState {
+export interface PrState extends RepositoryAddress {
   /** Where the pull request stands in the Check → Decide loop. */
   status: PullRequestStatus;
   /** The commit the state was reached at. */
@@ -225,7 +231,7 @@ export interface FilesWrite {
 }
 
 /** One pull request the index knows to be open. */
-export interface OpenPrEntry {
+export interface OpenPrEntry extends RepositoryAddress {
   /** The repository the pull request lives in, unwrapped. */
   repoUuid: string;
   /** The pull request's number. */
@@ -1909,6 +1915,22 @@ export function openPrKey(repoUuid: string, prId: number | string): string {
 }
 
 /**
+ * The key that holds the address of a repository.
+ *
+ * The address is held under the **repository** and not under a pull request:
+ * a caller that holds the uuid of a repository — a tool of the model, a
+ * panel — needs the address before it may read anything of the pull request,
+ * and a read of the pull request's own record before the permission is
+ * checked is a read of the thing the permission is about.
+ *
+ * @param repoUuid the repository
+ * @returns the key that holds its address
+ */
+export function repositoryAddressKey(repoUuid: string): string {
+  return `${REPOSITORY_ADDRESS_KEY_PREFIX}${unwrapUuid(repoUuid)}`;
+}
+
+/**
  * The key that holds a cached model verdict for a diff and a context.
  *
  * The format is written down once, in the deterministic core, next to the
@@ -1968,6 +1990,67 @@ export async function readPrState(
     };
   }
   return { kind: 'found', state };
+}
+
+/**
+ * Read the address of a repository.
+ *
+ * The platform answers a repository under its workspace and its slug, and
+ * never under the repository alone, so a caller that holds only the uuid of
+ * a repository cannot read it. The check that ran on the repository learned
+ * the address and wrote it down; a caller that comes later — a tool of the
+ * model, a panel that asks — reads it here.
+ *
+ * The answer is `null` when the store holds no address: a repository the app
+ * has never read, a store that could not be reached, and a repository that
+ * was written before the app learned to keep the address are all one answer,
+ * and the answer says that the app does not know where the repository is.
+ *
+ * @param repoUuid the repository
+ * @returns the address, or `null` when the store holds none
+ */
+export async function readRepositoryAddress(
+  repoUuid: string,
+): Promise<RepositoryAddress | null> {
+  let stored: unknown;
+  try {
+    stored = await kvs.get<unknown>(repositoryAddressKey(repoUuid));
+  } catch {
+    return null;
+  }
+  if (stored === undefined || stored === null) {
+    return null;
+  }
+  if (typeof stored !== 'object' || Array.isArray(stored)) {
+    return null;
+  }
+  const address = addressOfStored(stored as Record<string, unknown>);
+  return Object.keys(address).length > 0 ? address : null;
+}
+
+/**
+ * Remember the address of a repository.
+ *
+ * The write is skipped when the store already holds it: the address of a
+ * repository does not change, and a write costs twenty times a read.
+ *
+ * @param scope the scope the write is made under
+ * @param repoUuid the repository
+ * @param address where the repository lives, as far as the app knows it
+ * @returns whether the address was written
+ */
+export async function saveRepositoryAddress(
+  scope: WriteScope,
+  repoUuid: string,
+  address: RepositoryAddress,
+): Promise<boolean> {
+  requireWriteScope(scope);
+  const bounded = boundedAddress(address);
+  if (Object.keys(bounded).length === 0) return false;
+  const current = await readRepositoryAddress(repoUuid);
+  if (current !== null && sameAddress(current, bounded)) return false;
+  await setValue(repositoryAddressKey(repoUuid), bounded);
+  return true;
 }
 
 /** What a read of the stale reminder of a pull request found. */
@@ -2176,16 +2259,55 @@ export async function savePrState(
   requireState(state);
   const bounded = boundState(state);
   const current = await readPrState(repoUuid, prId);
-  if (current.kind === 'found' && sameDecision(current.state, bounded.state)) {
+  const merged = mergeAddress(bounded.state, current.kind === 'found' ? current.state : null);
+  if (current.kind === 'found' && sameDecision(current.state, merged) && sameAddress(current.state, merged)) {
     return { written: false, droppedFindings: 0, droppedLines: 0, truncatedValues: 0 };
   }
-  await setValue(prStateKey(repoUuid, prId), bounded.state);
+  await setValue(prStateKey(repoUuid, prId), merged);
   return {
     written: true,
     droppedFindings: bounded.droppedFindings,
     droppedLines: bounded.droppedLines,
     truncatedValues: bounded.truncatedValues,
   };
+}
+
+/**
+ * The state that is written, with the address it keeps.
+ *
+ * A write that carries no address keeps the address that is stored: the
+ * address says where the repository is, and a decision that is written
+ * without it — by the lead, by the radar, by anything that decides rather
+ * than checks — does not make the repository any less findable. A write that
+ * carries an address replaces the stored one: the platform answered with it,
+ * and the platform is the truth about where a repository is.
+ *
+ * @param state the state that is being written
+ * @param current the state that is stored, when there is one
+ * @returns the state that is written
+ */
+function mergeAddress(state: PrState, current: PrState | null): PrState {
+  if (current === null) return state;
+  const address: RepositoryAddress = {};
+  const fields: [keyof RepositoryAddress, string | undefined][] = [
+    ['workspace', state.workspace ?? current.workspace],
+    ['slug', state.slug ?? current.slug],
+    ['root', state.root ?? current.root],
+  ];
+  for (const [field, value] of fields) {
+    if (value === undefined) continue;
+    address[field] = value;
+  }
+  return { ...state, ...address };
+}
+
+/** Whether two states carry the same address. */
+function sameAddress(left: RepositoryAddress, right: RepositoryAddress): boolean {
+  return (
+    left.workspace === right.workspace &&
+    left.slug === right.slug &&
+    left.root === right.root
+  );
 }
 
 /**
@@ -2681,6 +2803,12 @@ export async function readOpenPrIndex(): Promise<OpenPrIndex> {
  * The entry expires on its own after a month, so an entry whose pull request
  * was closed without an event does not stay in the store forever.
  *
+ * The entry carries the **address** of the repository when the caller knows
+ * it: a watcher that runs later — the sweep of the stale pull requests, the
+ * radar of the overlap — holds the uuid of the repository and nothing else,
+ * and the platform answers a repository under its workspace and its slug and
+ * never under the repository alone.
+ *
  * Returns whether the platform will expire the entry on its own.
  */
 export async function upsertOpenPr(
@@ -2688,6 +2816,7 @@ export async function upsertOpenPr(
   repoUuid: string,
   prId: number | string,
   now: number = Date.now(),
+  address?: RepositoryAddress,
 ): Promise<boolean> {
   requireEventScope(scope);
   const id = normalizePrId(prId);
@@ -2708,6 +2837,7 @@ export async function upsertOpenPr(
       repoUuid: bare,
       prId: id,
       updatedAt: new Date(at).toISOString(),
+      ...boundedAddress(address ?? {}),
     },
     OPEN_PR_TTL_DAYS,
   );
@@ -3030,6 +3160,9 @@ export async function cleanupPullRequest(
     prFilesKey(repoUuid, id),
     prLastLlmRunAtKey(repoUuid, id),
     prClaimKey(repoUuid, id),
+    prStaleReminderKey(repoUuid, id),
+    prOverlapCommentKey(repoUuid, id),
+    prOverlapClaimKey(repoUuid, id),
   ];
   const deleted = new Set<string>();
   const failed = new Set<string>();
@@ -3113,6 +3246,9 @@ function parsePrState(stored: unknown): PrState | null {
     decidedAt?: unknown;
     failures?: unknown;
     assigneeHint?: unknown;
+    workspace?: unknown;
+    slug?: unknown;
+    root?: unknown;
   };
   if (!isPullRequestStatus(candidate.status)) {
     return null;
@@ -3144,7 +3280,39 @@ function parsePrState(stored: unknown): PrState | null {
     ...(typeof candidate.assigneeHint === 'string'
       ? { assigneeHint: candidate.assigneeHint }
       : {}),
+    ...addressOfStored(candidate),
   };
+}
+
+/**
+ * The address of a stored value, when it carries one.
+ *
+ * A field of the address that is not a text is **ignored** rather than
+ * refused: the address says where the repository is, and a decision that was
+ * reached is still a decision that was reached when the address beside it is
+ * not a text. The address is lost, and the decision is not.
+ *
+ * @param stored the value that was read
+ * @returns the address it carries
+ */
+function addressOfStored(stored: {
+  workspace?: unknown;
+  slug?: unknown;
+  root?: unknown;
+}): RepositoryAddress {
+  const address: RepositoryAddress = {};
+  const fields: [keyof RepositoryAddress, unknown][] = [
+    ['workspace', stored.workspace],
+    ['slug', stored.slug],
+    ['root', stored.root],
+  ];
+  for (const [field, value] of fields) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length === 0) continue;
+    address[field] = trimmed;
+  }
+  return address;
 }
 
 /**
@@ -3206,6 +3374,7 @@ function boundState(state: PrState): BoundedState {
     decidedAt: state.decidedAt,
     failures,
     ...(assigneeHint !== undefined ? { assigneeHint } : {}),
+    ...boundedAddress(state),
   };
   return {
     state: bounded,
@@ -3213,6 +3382,31 @@ function boundState(state: PrState): BoundedState {
     droppedLines,
     truncatedValues,
   };
+}
+
+/**
+ * The address of a state, bounded.
+ *
+ * The address is short — a workspace, a slug and a path — and it is cut
+ * down anyway: the store is a place for the app's own words, and a value
+ * that does not fit is a value that is not written.
+ *
+ * @param state the state that is being bounded
+ * @returns the address of the state, bounded
+ */
+function boundedAddress(state: RepositoryAddress): RepositoryAddress {
+  const address: RepositoryAddress = {};
+  const fields: [keyof RepositoryAddress, string | undefined][] = [
+    ['workspace', state.workspace],
+    ['slug', state.slug],
+    ['root', state.root],
+  ];
+  for (const [field, value] of fields) {
+    if (value === undefined) continue;
+    const cut = truncateBytes(value, MAX_ADDRESS_BYTES);
+    address[field] = cut.text;
+  }
+  return address;
 }
 
 /**
@@ -3891,7 +4085,14 @@ function parseOpenPrEntry(stored: unknown, key: string): OpenPrEntry | null {
   if (typeof stored !== 'object' || stored === null) {
     return null;
   }
-  const candidate = stored as { repoUuid?: unknown; prId?: unknown; updatedAt?: unknown };
+  const candidate = stored as {
+    repoUuid?: unknown;
+    prId?: unknown;
+    updatedAt?: unknown;
+    workspace?: unknown;
+    slug?: unknown;
+    root?: unknown;
+  };
   if (typeof candidate.repoUuid !== 'string' || candidate.repoUuid.length === 0) {
     return null;
   }
@@ -3909,6 +4110,7 @@ function parseOpenPrEntry(stored: unknown, key: string): OpenPrEntry | null {
     repoUuid: candidate.repoUuid,
     prId: candidate.prId,
     updatedAt: candidate.updatedAt,
+    ...addressOfStored(candidate),
   };
   // The entry has to be the entry of the key it was found under: an entry
   // that names another pull request would send a watcher to the wrong one.
@@ -4079,6 +4281,12 @@ function requireState(state: PrState): void {
   }
   if (state.assigneeHint !== undefined && typeof state.assigneeHint !== 'string') {
     throw new KvsStoreError('the assignee hint is not text', 'bad-state');
+  }
+  for (const field of ['workspace', 'slug', 'root'] as const) {
+    const value = state[field];
+    if (value !== undefined && typeof value !== 'string') {
+      throw new KvsStoreError(`the ${field} of the repository is not text`, 'bad-state');
+    }
   }
 }
 

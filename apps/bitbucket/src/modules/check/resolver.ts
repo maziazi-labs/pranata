@@ -59,9 +59,10 @@ import {
   isPanelPressAction,
   readPanelAction,
   readPanelContextTarget,
+  readPanelWorkspace,
 } from '../../../../../src/core/panelContext';
 import type { PanelPayload } from '../../../../../src/core/panelContext';
-import { readAccessOf, workspaceOfContext } from '../readAccess';
+import { readAccessOf } from '../readAccess';
 import type { PullRequestAccess } from '../readAccess';
 import {
   failedPressWithoutTarget,
@@ -98,7 +99,7 @@ resolver.define<PanelPayload, PanelAnswer>('getCheckStatus', async ({ context })
   if (target === null) {
     return noTargetAnswer();
   }
-  const access = await readAccessOf(target.repoUuid, target.prId, workspaceOfContext(context));
+  const access = await readAccessOf(target.repoUuid, target.prId, readPanelWorkspace(context) ?? undefined);
   if (access !== 'allowed') {
     return refusedAnswer(access);
   }
@@ -137,7 +138,7 @@ resolver.define<PanelPayload, PanelAnswer>('runCheckNow', async (request) => {
   // The person is asked before anything is read and before the run: a run
   // spends a credit and writes down what the check found, and the state of
   // a pull request the person may not read is not read for them at all.
-  const access = await readAccessOf(target.repoUuid, target.prId, workspaceOfContext(request.context));
+  const access = await readAccessOf(target.repoUuid, target.prId, readPanelWorkspace(request.context) ?? undefined);
   if (access !== 'allowed') {
     return refusedAnswer(access, true);
   }

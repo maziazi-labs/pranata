@@ -34,7 +34,9 @@ import {
   resolveRepository,
   upsertPullRequestComment,
 } from '../../api/bitbucket';
+import type { RepositoryRef } from '../../api/bitbucket';
 import { repositoryRefOfEvent } from '../../api/repositoryRef';
+import { addressOf } from '../../../../../src/core/address';
 import { issueKeyIn } from '../../../../../src/core/issueKey';
 import { formatTrailEnvelope, TRAIL_TAG } from '../../../../../src/core/traceEnvelope';
 import { cleanupPullRequest, eventScope } from '../../../../../src/data/kvsStore';
@@ -143,7 +145,7 @@ export async function onMergedFanout(event: MergedEvent): Promise<void> {
     const record = await recordOwnership(prKey, ownershipRead.value, files, mergedAt);
     // 2. The trail of the work, in a comment on the pull request, for a
     // person to carry into the ticket of the bug.
-    await writeTrailComment(prKey, repository.uuid, prId, record, commentsRead);
+    await writeTrailComment(prKey, resolved.value, prId, record, commentsRead);
   }
 
   // 3. The decision in the delivery log.
@@ -152,7 +154,7 @@ export async function onMergedFanout(event: MergedEvent): Promise<void> {
   // 4. The overlap radar of the Watch module. It runs even when the writes
   // above failed: a pull request that landed is a fact whether the app
   // managed to write it down or not.
-  await warnAboutOverlaps(prKey, repository.uuid, prId, files, mergedAt, scope);
+  await warnAboutOverlaps(prKey, resolved.value, prId, files, mergedAt, scope);
 
   // 5. The store is cleaned of everything the pull request left behind.
   await cleanUp(scope, prKey, repository.uuid, prId);
@@ -218,7 +220,7 @@ async function recordOwnership(
  * leave two comments behind.
  *
  * @param prKey the pull request, as `{repoUuid}:{prId}`
- * @param repoUuid the repository the pull request landed in
+ * @param repository the repository the pull request landed in, with its address
  * @param prId its number
  * @param record the ownership of the pull request
  * @param commentsRead the comments the pull request holds
@@ -226,7 +228,7 @@ async function recordOwnership(
  */
 async function writeTrailComment(
   prKey: string,
-  repoUuid: string,
+  repository: RepositoryRef,
   prId: number,
   record: OwnershipRecord,
   commentsRead: Awaited<ReturnType<typeof readPullRequestComments>>,
@@ -249,7 +251,7 @@ async function writeTrailComment(
   }
 
   try {
-    const written = await upsertPullRequestComment({ uuid: repoUuid }, prId, body, existing.id);
+    const written = await upsertPullRequestComment(repository, prId, body, existing.id);
     if (!written.ok) {
       console.warn(`pranata: the trail of ${prKey} was not written: ${written.failure.code}`);
     }
@@ -367,7 +369,7 @@ async function recordMerge(prKey: string, fileCount: number, mergedAt: Date): Pr
  * Runs the overlap radar and writes down what it found.
  *
  * @param prKey the pull request that landed, as `{repoUuid}:{prId}`
- * @param repoUuid the repository it landed in
+ * @param repository the repository it landed in, with its address
  * @param prId its number
  * @param files the files it changed
  * @param mergedAt when it landed
@@ -376,7 +378,7 @@ async function recordMerge(prKey: string, fileCount: number, mergedAt: Date): Pr
  */
 async function warnAboutOverlaps(
   prKey: string,
-  repoUuid: string,
+  repository: RepositoryRef,
   prId: number,
   files: string[],
   mergedAt: Date,
@@ -387,17 +389,23 @@ async function warnAboutOverlaps(
     return;
   }
 
-  const result = await radar({ repoUuid, prId, files }, scope, mergedAt.getTime());
+  const result = await radar(
+    { repoUuid: repository.uuid, prId, files, ...addressOf(repository) },
+    scope,
+    mergedAt.getTime(),
+  );
   if (result === null) {
     // The radar fell over. The cleanup of the store still has to happen, so
     // the failure is said out loud and the handler goes on.
     return;
   }
-  if (result.state !== 'compared') {
-    console.warn(`pranata: the overlap of ${prKey} was not checked whole: ${result.reason}`);
-  }
-  if (result.reason !== null) {
-    console.warn(`pranata: the overlap radar of ${prKey} had gaps: ${result.reason}`);
+  if (result.state !== 'compared' || result.reason !== null) {
+    // The state says whether the comparison happened whole, and the reason
+    // says what was missing. They are one thing to say, not two: a warning
+    // that names the same gap twice is noise that hides the other gaps.
+    console.warn(
+      `pranata: the overlap radar of ${prKey} was not checked whole: ${result.reason ?? 'the comparison was not complete'}`,
+    );
   }
 
   for (const collision of result.collisions) {
@@ -558,11 +566,17 @@ function mergedAtOf(updatedOn: string | null): Date {
  */
 function fitSummary(title: string, fixed: OwnershipParts): string {
   const budget = summaryBudget(fixed);
+  // The other parts of the row are longer than the row itself: there is no
+  // room for a summary at all, and a summary that is cut to a room of zero
+  // bytes is cut for ever.
+  if (budget <= 0) return '';
   let summary = title.trim();
   if (summary.length > COLUMN_LIMITS.summary) {
     summary = [...summary].slice(0, COLUMN_LIMITS.summary).join('');
   }
-  while (byteLength(summary) > budget) {
+  // The summary is cut until it fits, and it is cut one character at a time:
+  // a summary that is already empty is not cut any further.
+  while (summary.length > 0 && byteLength(summary) > budget) {
     const points = [...summary];
     points.pop();
     summary = points.join('');
