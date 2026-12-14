@@ -255,9 +255,6 @@ export const REASON_MERGE_NOT_BLOCKING = 'Not blocking.';
 /** The button that runs the check again. */
 export const PANEL_BUTTON_RUN_CHECK = 'Run check';
 
-/** The button that takes the things to fix to the clipboard. */
-export const PANEL_BUTTON_COPY_FIX = 'Copy fix instructions';
-
 /**
  * The panel says the check found nothing to fix.
  *
@@ -301,11 +298,6 @@ export const REASON_PANEL_HOLD_NO_FIX = 'Holding — it did not say what to fix.
 export const REASON_PANEL_RUNNING = 'Running the check…';
 
 /**
- * The clipboard took the instructions.
- */
-export const REASON_PANEL_COPIED = 'Copied to the clipboard.';
-
-/**
  * The panel could not tell which pull request it is about.
  *
  * The context of the panel names the pull request, and a context that could
@@ -338,15 +330,6 @@ export const REASON_PANEL_RUN_FAILED = "Couldn't run the check — the app could
  */
 export const REASON_PANEL_WATCH_BLIND =
   "Couldn't see the whole list of open pull requests — the rebase radar and the stale watchdog could not compare them.";
-
-/**
- * The clipboard was not reachable.
- *
- * The instructions are on the screen either way, so the person can take
- * them by hand.
- */
-export const REASON_PANEL_COPY_FAILED =
-  "Couldn't reach the clipboard — copy the text above.";
 
 /**
  * The badges of the panel and of the card.
