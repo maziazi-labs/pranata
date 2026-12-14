@@ -256,7 +256,7 @@ describe('the candidates of the triage', () => {
 
     expect(text).toContain('Sam Lee');
     expect(text).toContain('2 issues mention the module');
-    expect(text).toContain('3 active items');
+    expect(text).toContain('3 assigned items');
   });
 
   it('says that the workload could not be read when it could not be read', () => {
@@ -276,6 +276,23 @@ describe('the candidates of the triage', () => {
 describe('the recommendation of the triage', () => {
   it('is nothing when the panel recommends nobody', () => {
     expect(recommendationText(answerOf().view)).toBeNull();
+  });
+
+  it('says that it does not know when the workload could not be read', () => {
+    const answer = answerOf();
+    const text = recommendationText({
+      ...answer.view,
+      recommendation: {
+        owner: { accountId: '5b10a2844c20165700ede21g', displayName: 'Sam Lee', mentions: 2 },
+        reason: 'top-candidate',
+        activeCount: null,
+      },
+    });
+
+    // A workload that could not be read is not a workload of nothing: the
+    // panel does not say that the likely owner is not overloaded.
+    expect(text).toContain('could not be read');
+    expect(text).not.toContain('they are not carrying');
   });
 
   it('names the person the panel recommends', () => {

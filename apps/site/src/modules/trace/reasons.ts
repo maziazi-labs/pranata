@@ -120,8 +120,14 @@ export function attributionHeadline(prNumber: string | null): string {
 /** The label of the files the pull request changed. */
 export const LABEL_ATTRIBUTION_FILES = 'The files it changed';
 
-/** The label of the number of bugs the files of the bug had carried. */
-export const LABEL_ATTRIBUTION_PRIOR = 'Bugs these files carried before';
+/**
+ * The label of the number of bugs the files of the bug had carried.
+ *
+ * The count is about the **files the report names**, and not about the files
+ * the pull request changed: the label says which of the two it is about, so
+ * that the number beside it is not read as the number of the other.
+ */
+export const LABEL_ATTRIBUTION_PRIOR = 'Bugs the files of the report carried before';
 
 /**
  * The sentence that says where the ranking that named the pull request came
@@ -175,6 +181,16 @@ export const REASON_RECOMMENDATION_BALANCED =
  */
 export const REASON_RECOMMENDATION_NO_OTHER =
   'The likely owner is already carrying more than the panel recommends, and the workload of the other candidates could not be read.';
+
+/**
+ * The sentence that says the workload of the likely owner could not be read.
+ *
+ * A workload that could not be read is **not** a workload of nothing: the
+ * panel does not know whether the likely owner is overloaded, and it says so
+ * rather than claiming that they are not.
+ */
+export const REASON_RECOMMENDATION_UNKNOWN =
+  'The workload of the likely owner could not be read, so the panel cannot tell whether they are overloaded.';
 
 /** The button that assigns the bug to the likely owner. */
 export const BUTTON_ASSIGN_TO_OWNER = 'Assign to the owner';

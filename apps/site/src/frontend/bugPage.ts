@@ -35,6 +35,7 @@ import {
   REASON_RECOMMENDATION_BALANCED,
   REASON_RECOMMENDATION_NO_OTHER,
   REASON_RECOMMENDATION_TOP,
+  REASON_RECOMMENDATION_UNKNOWN,
   assignButtonLabel,
 } from '../modules/trace/reasons';
 
@@ -208,6 +209,10 @@ export function appearanceOf(
  * carry, and how much work they carry now. A workload that could not be read
  * is **not** an empty workload, and the line says that it is not known.
  *
+ * The count is the number of the work items **assigned** to the person. The
+ * graph does not say which of them are still open, so the line does not call
+ * them active.
+ *
  * @param candidate the candidate the page shows
  * @returns the line
  */
@@ -220,12 +225,16 @@ export function candidateText(candidate: TriageCandidateView): string {
     return `${who} — ${relevance} — the workload could not be read`;
   }
 
-  const items = `${candidate.activeCount} active item${candidate.activeCount === 1 ? '' : 's'}`;
+  const items = `${candidate.activeCount} assigned item${candidate.activeCount === 1 ? '' : 's'}`;
   return `${who} — ${relevance} — ${items}`;
 }
 
 /**
  * The sentence the page shows for the recommendation of the triage.
+ *
+ * A recommendation whose workload could not be read says so: the panel does
+ * not know whether the person it recommends is overloaded, and it does not
+ * say that they are not.
  *
  * @param view the view the page shows
  * @returns the sentence, or `null` when there is no recommendation
@@ -235,6 +244,11 @@ export function recommendationText(view: BugTraceView): string | null {
   if (recommendation === null) return null;
 
   const who = recommendation.owner.displayName ?? recommendation.owner.accountId;
+
+  if (recommendation.activeCount === null) {
+    return `${who} — ${REASON_RECOMMENDATION_UNKNOWN}`;
+  }
+
   switch (recommendation.reason) {
     case 'top-candidate':
       return `${who} — ${REASON_RECOMMENDATION_TOP}`;

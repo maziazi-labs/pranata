@@ -163,6 +163,17 @@ const App = () => {
               <Text>{attributionHeadline(view.attribution.prNumber)}</Text>
               {view.attribution.summary !== null && <Text>{view.attribution.summary}</Text>}
               <Text>{attributionSourceText(view.attribution.source)}</Text>
+              {/*
+                The number of bugs is about the files the **report** names,
+                so it is written before the list of the files the pull
+                request changed: a number beside that list would be read as
+                a number about it.
+              */}
+              {view.attribution.priorBugCount !== null && (
+                <Text>
+                  {LABEL_ATTRIBUTION_PRIOR}: {view.attribution.priorBugCount}
+                </Text>
+              )}
               {view.attribution.files.length > 0 && (
                 <>
                   <Text>{LABEL_ATTRIBUTION_FILES}</Text>
@@ -170,11 +181,6 @@ const App = () => {
                     <Text key={file}>{file}</Text>
                   ))}
                 </>
-              )}
-              {view.attribution.priorBugCount !== null && (
-                <Text>
-                  {LABEL_ATTRIBUTION_PRIOR}: {view.attribution.priorBugCount}
-                </Text>
               )}
             </Stack>
           )}

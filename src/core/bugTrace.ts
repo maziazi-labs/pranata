@@ -285,11 +285,15 @@ export interface WorkloadView {
 }
 
 /**
- * How many active work items make a person **overloaded**.
+ * How many of the work items **assigned** to a person make them overloaded.
  *
  * The number is a line the panel draws, not a rule of the platform: a person
  * who already carries eight work items is a person who cannot be given one
  * more today without something else waiting.
+ *
+ * The count is the number of the work items assigned to the person. The
+ * graph does not say which of them are still open, and the number is not
+ * read as one that does.
  */
 export const OVERLOAD_THRESHOLD = 8;
 
@@ -326,7 +330,7 @@ export interface TriageDecision {
   overloaded: boolean;
   /** Why the panel recommends the person it recommends. */
   reason: TriageReason;
-  /** How many active work items the recommendation carries. */
+  /** How many work items are assigned to the person the panel recommends. */
   activeCount: number | null;
 }
 
@@ -450,7 +454,12 @@ export interface TriageCandidateView {
   owner: RankedOwner;
   /** The workload of the candidate, when it could be read. */
   workload: WorkloadView | null;
-  /** How many work items the candidate is carrying. */
+  /**
+   * How many work items are assigned to the candidate.
+   *
+   * `null` means the workload could not be read: the app does not know what
+   * the candidate carries, and a zero would say they carry nothing.
+   */
   activeCount: number | null;
   /** Whether the candidate carries more than the threshold. */
   overloaded: boolean;
