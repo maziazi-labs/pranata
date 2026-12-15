@@ -10,8 +10,8 @@ measured yet**, **no public video has been published**, and **the public
 installation links of the judge evaluation copies have not been issued yet** —
 this repository does not publish a number that has not been measured, and it
 does not publish a link that does not resolve. Fill each slot from
-`MEASUREMENT-LOG.md` once the thing it holds exists, and delete the line that
-says it is missing.
+`docs/MEASUREMENT-LOG.md` once the thing it holds exists, and delete the
+line that says it is missing.
 
 ---
 
@@ -82,7 +82,7 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 ## 3. Design (20%)
 
 **One product, eight surfaces, and nothing that acts on its own**
-(the eight of `../CLEARED.md` § 3).
+(the eight of `CLEARED.md` § 3).
 
 | Surface | What a person does there |
 |---|---|
@@ -109,7 +109,7 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
   screen, and a person takes it by hand.
 - The wording is written down once — in the `reasons.ts` of the modules that
   have one and in `src/core/decideModal.ts` for the Decide module
-  (`../CLEARED.md` § 8) — and the codes travel beside the sentences so a
+  (`CLEARED.md` § 8) — and the codes travel beside the sentences so a
   cause is in the logs without being a sentence of its own.
 
 ## 4. Potential impact (20%)
@@ -152,15 +152,15 @@ the thing we asked for?**
   A file that has carried a bug is read first. The two apps keep two
   databases, because the platform does not let one app hold both a pull
   request scope and a site scope; the bridge between them is the envelope of
-  text (`../README.md`, `../CLEARED.md` § 1).
+  text (`README.md`, `CLEARED.md` § 1).
 - Every number the product could show is an **aggregate over
   `delivery_event` computed at read time**, never stored pre-computed.
 
 **And it refuses to claim what it does not have.** There is no figure of a
 latency or a time saved anywhere in this repository, because none has been
 measured. The procedure that produces them is written down
-(`../README.md` § "Measuring Credits and Handler Timings"), and the log they go
-into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`.
+(`README.md` § "Measuring Credits and Handler Timings"), and the log they go
+into is `docs/MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`.
 
 ## 5. Innovation (20%)
 
@@ -211,11 +211,11 @@ checked against and what it could not be told
 
 The data is seeded and the app is pre-warmed before the recording, so the
 first frame is an answer rather than a spinner
-(`../README.md` § "The Five-Minute Demo"). No performance figure appears in the
+(`README.md` § "The Five-Minute Demo"). No performance figure appears in the
 video, because none has been measured.
 
 **Link to the video:** `—` *(public, under five minutes, English — the link is
-written into `MEASUREMENT-LOG.md` § 5 once the recording is published)*
+written into `docs/MEASUREMENT-LOG.md` § 5 once the recording is published)*
 
 ## 7. The bonus prizes
 
@@ -306,7 +306,7 @@ the status, the reason, the findings, the gaps, their counts, the artifact of
 the answer and the degradation list — and in that answer the two lists of
 findings and gaps are capped at five, each with its total beside it. The full
 steps, the discovery address and the shape of the answer are in
-`JUDGE-GUIDE.md` § 6.
+`docs/JUDGE-GUIDE.md` § 6.
 
 ### Bonus 3 — Best apps with Teamwork Graph integration
 
@@ -341,30 +341,30 @@ the workload comes from Jira."*); when Jira is denied too, it fails and
 A valid review ticket is what this prize asks for; the live listing follows
 when Atlassian approves it. The listing copy, the answers of the Privacy &
 Security tab and the console steps of the resubmission are written down in
-`../MARKETPLACE.md`.
+`MARKETPLACE.md`.
 
 ## 8. What the product does not do
 
 Four things are outside it on purpose, and each of them is a decision the
 platform forced rather than a hole behind a claim.
 
-The paths under `src/` and `apps/` in the last column are relative to the root
-of the repository; a path that names another document is relative to this one.
+Every path in the last column is written from the root of the repository, the
+same convention as § 9 — so a row can be pasted as it stands.
 
 | It is not there | Why | Where it is decided |
 |---|---|---|
-| a delivery dashboard on a Jira project | the delivery events are written by the pull request app, in the pull request app's own database, and a Jira page lives in the site app, which may not read that database. The counts are computed from `delivery_event` at read time wherever they are shown | `../CLEARED.md` § 7 |
+| a delivery dashboard on a Jira project | the delivery events are written by the pull request app, in the pull request app's own database, and a Jira page lives in the site app, which may not read that database. The counts are computed from `delivery_event` at read time wherever they are shown | `CLEARED.md` § 7 |
 | a pull request named on the Jira issue panel **when this app did not trace the bug to one** | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment. It names a pull request **only when this app traced the bug to one itself**, out of its own `delivery_event` table | `apps/site/src/modules/trace/bugPanel.ts`, `src/core/bugTrace.ts` |
-| a live read of the ticket from the pull request app | that app declares no Jira scope, so the ticket and its comments cannot be read there. The **criteria** reach it as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
-| any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
+| a live read of the ticket from the pull request app | that app declares no Jira scope, so the ticket and its comments cannot be read there. The **criteria** reach it as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
+| any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `docs/MEASUREMENT-LOG.md` |
 
 ## 9. The form, field by field
 
 | Field | What to put |
 |---|---|
-| Title | *Pranata — PR context engineering for Atlassian* |
-| Tagline | the one sentence of `MARKETPLACE.md` § "Tagline" — 109 characters |
-| Description | the text of `MARKETPLACE.md` § "Description" |
+| Title | *Pranata — PR Context Engineering for Atlassian* — 46 characters |
+| Tagline | the one sentence of `MARKETPLACE.md` § "The Devpost submission" → "Tagline" — 109 characters |
+| Description | the text of `MARKETPLACE.md` § "The Devpost submission" → "Description" |
 | Category | Apps for Software Teams |
 | Installation link | the public link of the **Pranata Bitbucket** evaluation copy (`README.md` § setup, step 8) — `—` until it is issued |
 | Instructions | the second link (the site app) **and** `docs/JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
@@ -388,7 +388,7 @@ sections of this repository's own documents.
       instructions field with the seed data.
 - [ ] The video is **public**, **under five minutes**, narrated, and shows
       one continuous run.
-- [ ] Every number in the write-up comes from `MEASUREMENT-LOG.md`.
+- [ ] Every number in the write-up comes from `docs/MEASUREMENT-LOG.md`.
 - [ ] The Marketplace review ticket link is in § 7, or the listing link is.
 - [ ] The five criteria and the four bonuses each have a paragraph that a
       judge can follow to a file.
