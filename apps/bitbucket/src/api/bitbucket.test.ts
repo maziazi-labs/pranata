@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   approvePullRequest,
+  createPullRequestTask,
   listRepositoryPaths,
   postPullRequestComment,
   readForgetRights,
@@ -11,7 +12,9 @@ import {
   readPullRequestDiff,
   readPullRequestDiffstat,
   readPullRequestOwnership,
+  readPullRequestTasks,
   resolveRepository,
+  setPullRequestTaskState,
 } from './bitbucket';
 import { repositoryRefOfEvent } from './repositoryRef';
 import type { RepositoryRef } from './bitbucket';
@@ -159,8 +162,8 @@ vi.mock('@forge/api', () => {
           respond('confluence', urlOf(path)),
       }),
       asUser: () => ({
-        requestBitbucket: (path: { value: string } | string) =>
-          respond('bitbucket', urlOf(path), undefined, 'user'),
+        requestBitbucket: (path: { value: string } | string, init?: { method?: string; body?: unknown }) =>
+          respond('bitbucket', urlOf(path), init, 'user'),
       }),
     },
     route: buildRoute,
@@ -1729,30 +1732,33 @@ describe('the spelling of the repository the caller carries', () => {
       expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7');
     }
   });
-  it('approves a pull request', async () => {
+  it('approves a pull request as the person who asked', async () => {
     queue('bitbucket', 200, JSON.stringify({ id: 7 }));
 
-    const answer = await approvePullRequest(repository, 7);
+    const answer = await approvePullRequest(repository, 7, 'user');
 
     expect(answer.ok).toBe(true);
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7/approve');
     expect(fake.calls[0]?.init?.method).toBe('POST');
+    // The approval is the Lead's own act, so it is made as the Lead: the
+    // platform holds it against the person, not against the app.
+    expect(fake.calls[0]?.as).toBe('user');
   });
 
   it('says why a pull request could not be approved', async () => {
     queue('bitbucket', 403, JSON.stringify({ error: 'forbidden' }));
 
-    const answer = await approvePullRequest(repository, 7);
+    const answer = await approvePullRequest(repository, 7, 'user');
 
     expect(answer.ok).toBe(false);
     if (answer.ok) return;
     expect(answer.failure.code).toBe('forbidden');
   });
 
-  it('posts a comment on a pull request', async () => {
+  it('posts a comment on a pull request as the person who asked', async () => {
     queue('bitbucket', 201, JSON.stringify({ id: 3 }));
 
-    const answer = await postPullRequestComment(repository, 7, 'Sent back — here is the plan.');
+    const answer = await postPullRequestComment(repository, 7, 'Sent back — here is the plan.', 'user');
 
     expect(answer.ok).toBe(true);
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/pullrequests/7/comments');
@@ -1760,12 +1766,13 @@ describe('the spelling of the repository the caller carries', () => {
     expect(fake.calls[0]?.init?.body).toBe(
       JSON.stringify({ content: { raw: 'Sent back — here is the plan.' } }),
     );
+    expect(fake.calls[0]?.as).toBe('user');
   });
 
   it('says why a comment could not be posted', async () => {
     queue('bitbucket', 500, JSON.stringify({ error: 'server' }));
 
-    const answer = await postPullRequestComment(repository, 7, 'A comment.');
+    const answer = await postPullRequestComment(repository, 7, 'A comment.', 'user');
 
     expect(answer.ok).toBe(false);
     if (answer.ok) return;
@@ -1773,7 +1780,7 @@ describe('the spelling of the repository the caller carries', () => {
   });
 
   it('refuses a write to a pull request that has no number', async () => {
-    const answer = await approvePullRequest(repository, 0);
+    const answer = await approvePullRequest(repository, 0, 'user');
 
     expect(answer.ok).toBe(false);
     expect(fake.calls).toHaveLength(0);
@@ -2070,5 +2077,88 @@ describe('the rights of the person asking to forget', () => {
     const rights = await readForgetRights(repository);
 
     expect(rights).toEqual({ ok: false, failure: { code: 'server', status: 500 } });
+  });
+});
+
+describe('the tasks of a pull request', () => {
+  beforeEach(() => {
+    fake.calls.length = 0;
+    fake.queues.clear();
+    fake.handlers.clear();
+  });
+
+  it('reads the tasks of the pull request', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { id: 3, state: 'UNRESOLVED', content: { raw: '[Pranata] A blocker.' } },
+          { id: 4, state: 'RESOLVED', content: { raw: 'A task of a person.' } },
+        ],
+        pagelen: 100,
+        page: 1,
+      }),
+    );
+
+    const answer = await readPullRequestTasks(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toEqual([
+      { id: 3, state: 'UNRESOLVED', body: '[Pranata] A blocker.' },
+      { id: 4, state: 'RESOLVED', body: 'A task of a person.' },
+    ]);
+    expect(fake.calls[0]?.url).toContain('/pullrequests/7/tasks');
+  });
+
+  it('leaves out a task it cannot read', async () => {
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ id: 3, content: { raw: '[Pranata] A blocker.' } }, { id: 4 }],
+        pagelen: 100,
+        page: 1,
+      }),
+    );
+
+    const answer = await readPullRequestTasks(repository, 7);
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toEqual([{ id: 3, state: 'UNRESOLVED', body: '[Pranata] A blocker.' }]);
+  });
+
+  it('creates a task and reads back its id', async () => {
+    queue('bitbucket', 201, JSON.stringify({ id: 9, state: 'UNRESOLVED' }));
+
+    const answer = await createPullRequestTask(repository, 7, '[Pranata] A blocker.');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value).toBe(9);
+    expect(fake.calls[0]?.init?.method).toBe('POST');
+    expect(fake.calls[0]?.init?.body).toBe(
+      JSON.stringify({ content: { raw: '[Pranata] A blocker.' } }),
+    );
+  });
+
+  it('sets the state of a task', async () => {
+    queue('bitbucket', 200, JSON.stringify({ id: 9, state: 'RESOLVED' }));
+
+    const answer = await setPullRequestTaskState(repository, 7, 9, 'RESOLVED');
+
+    expect(answer.ok).toBe(true);
+    expect(fake.calls[0]?.init?.method).toBe('PUT');
+    expect(fake.calls[0]?.init?.body).toBe(JSON.stringify({ state: 'RESOLVED' }));
+    expect(fake.calls[0]?.url).toContain('/pullrequests/7/tasks/9');
+  });
+
+  it('refuses a task that has no id', async () => {
+    const answer = await setPullRequestTaskState(repository, 7, 0, 'RESOLVED');
+
+    expect(answer.ok).toBe(false);
+    expect(fake.calls).toHaveLength(0);
   });
 });

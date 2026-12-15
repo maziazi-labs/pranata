@@ -56,6 +56,14 @@ export interface AuditPromptInput {
   issueKey: string;
   /** The acceptance criteria on the ticket, in the ticket's order. */
   acceptanceCriteria: readonly string[];
+  /**
+   * What the ticket says is out of scope.
+   *
+   * The model reads it so that it does not ask about work the ticket says is
+   * not wanted: a criterion that is out of scope is not a criterion the diff
+   * failed to cover.
+   */
+  outOfScope?: readonly string[];
   /** The decisions that were written down about this work. */
   writtenRules: readonly WrittenRule[];
   /** The files the pull request changed. */
@@ -88,6 +96,7 @@ export function buildAuditPrompt(input: AuditPromptInput): BuiltPrompt {
     user: [
       writtenRulesSection(input.writtenRules),
       acceptanceCriteriaSection(input.issueKey, criteria),
+      outOfScopeSection(input.outOfScope ?? []),
       commentsSection(input.comments ?? []),
       diffSection(input.changedFiles, input.packedDiff, input.packedNote),
     ]
@@ -196,6 +205,7 @@ function otherSections(input: AuditPromptInput): string {
   return [
     writtenRulesSection(input.writtenRules),
     acceptanceCriteriaSection(input.issueKey, criteria),
+    outOfScopeSection(input.outOfScope ?? []),
     commentsSection(input.comments ?? []),
   ]
     .filter((section): section is string => section !== null)
@@ -283,6 +293,25 @@ function acceptanceCriteriaSection(issueKey: string, criteria: readonly string[]
     `### Acceptance criteria on ${issueKey}`,
     ...fence('acceptance-criteria', lines.join('\n')),
   ].join('\n');
+}
+
+/**
+ * The section with what the ticket says is out of scope.
+ *
+ * It comes after the criteria: the model reads the criteria and the things
+ * that are not wanted together, so that it does not report a criterion that
+ * the ticket itself left out. The text is written by people who are not the
+ * app, so it is fenced between markers for the same reason the others are.
+ *
+ * @param items what the ticket says is out of scope
+ * @returns the section, or `null` when the ticket says nothing about it
+ */
+function outOfScopeSection(items: readonly string[]): string | null {
+  if (items.length === 0) {
+    return null;
+  }
+  const lines = items.map((item) => `- ${item}`);
+  return ['### Out of scope', ...fence('out-of-scope', lines.join('\n'))].join('\n');
 }
 
 /**

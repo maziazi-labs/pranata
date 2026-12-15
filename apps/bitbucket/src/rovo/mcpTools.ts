@@ -707,6 +707,13 @@ export async function probableCauseResult(
       throw error;
     }
 
+    // The pull request itself is not a probable cause of itself. The lookup
+    // reads the pull requests that touched the same files, and a merged pull
+    // request is one of them — it touched its own files — so it is left out
+    // of the answer.
+    const itself = `${request.repoUuid}:${request.prId}`;
+    candidates = candidates.filter((candidate) => candidate.prKey !== itself);
+
     return {
       ok: true,
       tool,
@@ -915,8 +922,16 @@ export function clearanceGapsOf(audit: PrAudit): ClearanceGap[] {
  * The files the probable-cause lookup is about.
  *
  * A caller that names a file is about that file. A caller that names none
- * is about every file the pull request changed — and a pull request whose
- * file list is not in the store has not been checked.
+ * is about every file the pull request changed.
+ *
+ * The file list is read from the store of the app, and the store forgets it
+ * when the check of a pull request is done with it. A **merged** pull
+ * request is still known to the ownership table, and the files it touched
+ * are read from there — so a lookup about a pull request that landed
+ * answers instead of saying that the pull request was never checked.
+ *
+ * A pull request that is in neither of the two has not been checked, and
+ * that is what the lookup says.
  *
  * @param request the request the tool is answering
  * @returns the files, or the failure that stands in for them
@@ -928,13 +943,32 @@ async function pathsOf(
     return { ok: true, paths: [request.filePath] };
   }
   const files = await readPrFiles(request.repoUuid, request.prId);
-  if (files.kind === 'missing') {
-    return { ok: false, error: notChecked() };
+  if (files.kind === 'found') {
+    return { ok: true, paths: [...files.files] };
   }
-  if (files.kind !== 'found') {
+  if (files.kind !== 'missing') {
     return { ok: false, error: storeUnreadable() };
   }
-  return { ok: true, paths: [...files.files] };
+
+  // The store does not hold the file list any more. The ownership table may
+  // still hold the files of the pull request, and a database that cannot be
+  // read is not a pull request that was never checked.
+  try {
+    const owned = await readOwnershipFilesByPrKey(
+      `${request.repoUuid}:${request.prId}`,
+      MAX_ATTRIBUTION_ITEMS,
+    );
+    if (owned.length > 0) {
+      return { ok: true, paths: owned };
+    }
+  } catch (error) {
+    if (error instanceof SqlDataError) {
+      console.warn(`pranata: the mcp cause tool could not read the database: ${error.message}`);
+    } else {
+      throw error;
+    }
+  }
+  return { ok: false, error: notChecked() };
 }
 
 /**

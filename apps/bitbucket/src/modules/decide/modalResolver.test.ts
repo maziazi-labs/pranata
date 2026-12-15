@@ -30,6 +30,31 @@ vi.mock('@forge/kvs', () => ({
 }));
 
 /** The modal module, stood in for. */
+/**
+ * The access guard, stood in for.
+ *
+ * The guard asks the platform — **as the person** — whether the person may
+ * read the pull request. The stand-in answers what the test arranged, so
+ * the resolver's own rule (ask before anything is read) is what is under
+ * test here.
+ */
+const access = vi.hoisted(() => ({
+  result: 'allowed' as 'allowed' | 'refused' | 'unverified',
+  workspace: undefined as string | undefined,
+}));
+
+/**
+ * The workspace of the site, as the context of the platform spells it.
+ */
+const WORKSPACE = vi.hoisted(() => '{11111111-2222-4333-8444-555555555555}');
+
+vi.mock('../readAccess', () => ({
+  readAccessOf: async (_repoUuid: string, _prId: number, workspace?: string) => {
+    access.workspace = workspace;
+    return access.result;
+  },
+}));
+
 const modal = vi.hoisted(() => ({
   reads: [] as unknown[],
   proposals: [] as unknown[],
@@ -97,6 +122,7 @@ function request(
 /** The context of a pull request. */
 function context(prId: number = 7): Record<string, unknown> {
   return {
+    workspaceId: WORKSPACE,
     extension: {
       pullRequest: { id: prId },
       repository: { uuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}' },
@@ -135,21 +161,22 @@ describe('reading the modal', () => {
     expect(modal.reads).toHaveLength(1);
     expect(modal.reads[0]).toEqual({
       pr: { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 7 },
-      repository: { uuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789' },
+      repository: { uuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', workspace: WORKSPACE },
     });
     expect(answer.stage).toBe('reading');
   });
 
-  it('falls back to the words of the page', async () => {
-    await answerOf('getDecideModal', {
+  it('does not read what the words of the page name', async () => {
+    // The words of the page are not a fallback: the page is not trusted to
+    // name a pull request, and a pull request named by it would be one the
+    // app reads for a person who may not read it.
+    const answer = await answerOf('getDecideModal', {
       repositoryUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}',
       prId: 3,
     });
 
-    expect(modal.reads[0]).toEqual({
-      pr: { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 3 },
-      repository: { uuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789' },
-    });
+    expect(modal.reads).toHaveLength(0);
+    expect(answer.sentence).toBe(REASON_MODAL_NO_TARGET);
   });
 
   it('says that it could not tell when nothing names a pull request', async () => {
@@ -157,6 +184,41 @@ describe('reading the modal', () => {
 
     expect(modal.reads).toHaveLength(0);
     expect(answer.sentence).toBe(REASON_MODAL_NO_TARGET);
+  });
+});
+
+describe('the permission of the person', () => {
+  it('is asked before the modal reads anything', async () => {
+    access.result = 'refused';
+
+    const answer = await answerOf('getDecideModal', {}, context());
+
+    // The state of a pull request the person may not see is not read for
+    // them, and the sentence names neither the pull request nor the cause.
+    expect(modal.reads).toHaveLength(0);
+    expect(answer.sentence).toBe(REASON_MODAL_REFUSED);
+  });
+
+  it('says that the app could not check the access when it could not', async () => {
+    access.result = 'unverified';
+
+    const answer = await answerOf('getDecideModal', {}, context());
+
+    expect(modal.reads).toHaveLength(0);
+    expect(answer.sentence).toBe(REASON_MODAL_UNVERIFIED);
+  });
+
+  it('keeps the write of the Lead from happening when the person may not read', async () => {
+    access.result = 'refused';
+
+    await answerOf(
+      'confirmLeadAction',
+      { [LEAD_ACTION_FIELD]: 'confirm', intent: 'split' },
+      context(),
+    );
+
+    expect(modal.confirmations).toHaveLength(0);
+    expect(modal.proposals).toHaveLength(0);
   });
 });
 

@@ -556,11 +556,12 @@ describe('confirming a decision', () => {
     });
 
     expect(view.stage).toBe('done');
-    expect(approvePullRequest).toHaveBeenCalledWith(target.repository, 7);
+    expect(approvePullRequest).toHaveBeenCalledWith(target.repository, 7, 'user');
     expect(postPullRequestComment).toHaveBeenCalledWith(
       target.repository,
       7,
       expect.stringContaining('Follow-up'),
+      'user',
     );
   });
 });

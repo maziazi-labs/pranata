@@ -32,6 +32,7 @@ import {
   REASON_OUT_OF_BUDGET,
 } from '../../../../../src/llm/reasons';
 import { estimateTokens } from '../../../../../src/core/contextPacker';
+import { rankByRisk } from '../../../../../src/core/riskRank';
 import { criteriaDigest, formatPrBrief } from '../../../../../src/core/pranataBrief';
 import { auditUserMessageBudget } from '../../../../../src/llm/prompts';
 
@@ -88,6 +89,26 @@ const store = vi.hoisted(() => ({
   refuse: null as string | null,
 }));
 
+/** What the clearance of a pull request was asked to write. */
+const clearance = vi.hoisted(() => ({
+  calls: [] as {
+    prId: number;
+    input: {
+      status: string;
+      blockers: { message: string; files: string[] }[];
+      criteria: string[];
+      rules: { title: string; rule: string }[];
+      bugHistory: { path: string; bugCount: number }[];
+      degradations: string[];
+    };
+  }[],
+}));
+
+/** The history of the bugs a brief carries, when a test gives it one. */
+const briefs = vi.hoisted(() => ({
+  bugHistory: null as { path: string; bugCount: number; lastBugAt: string }[] | null,
+}));
+
 /** What the claim says, and how often the claim was released. */
 const claims = vi.hoisted(() => ({
   mode: 'real' as 'real' | 'already-audited',
@@ -102,6 +123,36 @@ vi.mock('../../api/bitbucket', () => ({
   readPullRequestCommits: async () => clients.commits,
   listRepositoryPaths: async () => clients.tree,
 }));
+
+vi.mock('./clearance', () => ({
+  writeClearance: async (_repository: unknown, prId: number, input: unknown) => {
+    clearance.calls.push({
+      prId,
+      input: input as (typeof clearance.calls)[number]['input'],
+    });
+    return { comment: true, tasks: 0 };
+  },
+}));
+
+// The brief is read as it always was — and a test may give it the history
+// of the bugs it carries, which is the part of the contract another wave
+// adds to it.
+vi.mock('../../../../../src/core/pranataBrief', async () => {
+  const actual = (await vi.importActual('../../../../../src/core/pranataBrief')) as {
+    parsePrBrief: (description: string) => unknown;
+  };
+
+  return {
+    ...(actual as object),
+    parsePrBrief: (description: string) => {
+      const brief = actual.parsePrBrief(description) as
+        | (Record<string, unknown> & { bugHistory?: unknown })
+        | null;
+      if (brief === null || briefs.bugHistory === null) return brief;
+      return { ...brief, bugHistory: briefs.bugHistory };
+    },
+  };
+});
 
 vi.mock('../../api/jira', async () => {
   const actual = await vi.importActual('../../api/jira');
@@ -119,6 +170,16 @@ vi.mock('../../api/jira', async () => {
 vi.mock('../../api/confluence', () => ({
   readConfluencePage: async () => clients.page,
 }));
+
+// The ranking of the files is watched: the history of the bugs that the brief
+// carries has to reach it, because the ranking is where the weight of a file
+// comes from.
+vi.mock('../../../../../src/core/riskRank', async () => {
+  const actual = (await vi.importActual('../../../../../src/core/riskRank')) as {
+    rankByRisk: typeof rankByRisk;
+  };
+  return { ...actual, rankByRisk: vi.fn(actual.rankByRisk) };
+});
 
 /** What the history of the bugs answers, and whether it can be read. */
 const history = vi.hoisted(() => ({
@@ -452,6 +513,9 @@ beforeEach(() => {
 
   history.entries = [];
   history.fails = false;
+
+  clearance.calls.length = 0;
+  briefs.bugHistory = null;
 
   store.entries.clear();
   store.setCalls.length = 0;
@@ -1617,7 +1681,31 @@ describe('the brief in the description of the pull request', () => {
     expect(clients.issueReads).toBe(0);
   });
 
-  it('keys the audit by the diff and the criteria of the brief', async () => {
+  it('feeds the history of the bugs the brief carries into the ranking', async () => {
+    // The brief carries the history of the bugs of another app, and the
+    // ranking is where the weight of a file comes from: a file that carried
+    // bugs before is read before the file that did not.
+    briefs.bugHistory = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-12-01T00:00:00.000Z' },
+    ];
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const calls = vi.mocked(rankByRisk).mock.calls;
+    const last = calls[calls.length - 1];
+    expect(last?.[0].bugHistory).toContainEqual({
+      path: 'src/export/report.ts',
+      bugCount: 3,
+      lastBugAt: '2026-12-01T00:00:00.000Z',
+    });
+  });
+
+  it('keys the audit by the diff and the whole contract of the brief', async () => {
     withBrief();
 
     await runCheck({
@@ -1630,8 +1718,64 @@ describe('the brief in the description of the pull request', () => {
       diffHash: string;
       contextDigest: string;
     };
-    expect(record.contextDigest).toBe(criteriaDigest(CRITERIA));
-    expect(reasoning.requests[0]?.contextDigest).toBe(criteriaDigest(CRITERIA));
+    // The contract of the brief is more than its criteria: the decisions
+    // written down behind them and what the ticket says is out of scope are
+    // part of the question, and the answer of a question that changed may
+    // not be served from the cache of the answer to the older one.
+    expect(record.contextDigest).not.toBe(criteriaDigest(CRITERIA));
+    expect(reasoning.requests[0]?.contextDigest).toBe(record.contextDigest);
+  });
+
+  it('answers the question again when what is out of scope changed', async () => {
+    withBrief();
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+    const before = reasoning.requests[0]?.contextDigest;
+
+    store.entries.clear();
+    reasoning.requests.length = 0;
+    withBrief(
+      formatPrBrief({
+        issueKey: 'PROJ-114',
+        acceptanceCriteria: CRITERIA,
+        rules: [{ title: 'Payments Architecture', text: 'Never place the conversion in controllers.' }],
+        outOfScope: ['Do not refactor the PDF renderer in this change.'],
+        compiledAt: '2026-12-05T07:30:00.000Z',
+      }),
+    );
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests[0]?.contextDigest).not.toBe(before);
+  });
+
+  it('asks the model what is out of scope, so it does not judge it', async () => {
+    withBrief(
+      formatPrBrief({
+        issueKey: 'PROJ-114',
+        acceptanceCriteria: CRITERIA,
+        rules: [],
+        outOfScope: ['Do not refactor the PDF renderer in this change.'],
+        compiledAt: '2026-12-05T07:30:00.000Z',
+      }),
+    );
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(reasoning.requests[0]?.prompt.user).toContain('### Out of scope');
+    expect(reasoning.requests[0]?.prompt.user).toContain(
+      'Do not refactor the PDF renderer in this change.',
+    );
   });
 
   it('clears a pull request whose criteria the brief covers', async () => {
@@ -1827,5 +1971,140 @@ describe('the trace of the check', () => {
     });
 
     expect(said[0]).not.toMatch(/credit|duration|second|millisecond|\bms\b/i);
+  });
+});
+
+describe('the clearance of a pull request', () => {
+  /**
+   * The pull request of every test of this block.
+   *
+   * The run is made at the same moment every time and ignores the cooldown
+   * of the burst of pushes, so that two runs of the same pull request reach
+   * the same verdict: the second one writes no state, and there is no
+   * transition to write a clearance for.
+   */
+  function pullRequest(): {
+    repository: { uuid: string };
+    pr: { repoUuid: string; prId: number };
+    scope: WriteScope;
+    now: number;
+    bypassCooldown: boolean;
+  } {
+    return {
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+      now: 1_800_000_000_000,
+      bypassCooldown: true,
+    };
+  }
+
+  it('is written when the state of the pull request changed', async () => {
+    await runCheck(pullRequest());
+
+    expect(clearance.calls).toHaveLength(1);
+    expect(clearance.calls[0]?.prId).toBe(2);
+    expect(clearance.calls[0]?.input.status).toBe('READY_FOR_LEAD');
+  });
+
+  it('is not written when the state of the pull request did not change', async () => {
+    await runCheck(pullRequest());
+    await runCheck(pullRequest());
+
+    // The second run wrote no state, so there is no transition and nothing
+    // to say: a comment that says the same thing again is noise.
+    expect(clearance.calls).toHaveLength(1);
+  });
+
+  it('says what holds a pull request that is held', async () => {
+    clients.diffstat = {
+      ok: true,
+      value: {
+        files: [{ path: 'src/export/report.ts', status: 'modified', linesAdded: 1, linesRemoved: 0 }],
+        complete: true,
+      },
+      status: 200,
+    };
+
+    await runCheck(pullRequest());
+
+    expect(clearance.calls[0]?.input.status).toBe('NEEDS_FIX');
+    expect(clearance.calls[0]?.input.blockers.length).toBeGreaterThan(0);
+  });
+
+  it('carries the criteria the diff was checked against', async () => {
+    await runCheck(pullRequest());
+
+    expect(clearance.calls[0]?.input.criteria).toEqual([
+      'The export writes one file per invoice.',
+    ]);
+  });
+
+  it('carries the criteria of the brief when the model could not be reached', async () => {
+    // The model was not reached and the run could not tell what the diff
+    // covers. The contract is still known — the brief carries it, and it was
+    // read before the model was asked — so the scorecard shows the criteria
+    // unticked rather than not at all.
+    reasoning.fails = true;
+    clients.pullRequest = {
+      ok: true,
+      value: {
+        id: 2,
+        title: 'PROJ-114 export the invoice timezone',
+        description: formatPrBrief({
+          issueKey: 'PROJ-114',
+          acceptanceCriteria: ['The export writes one file per invoice.'],
+          rules: [],
+          compiledAt: '2026-12-05T07:30:00.000Z',
+        }),
+        sourceBranch: 'feature/PROJ-114-export',
+        destinationBranch: 'main',
+        headCommit: 'abc1234',
+      },
+      status: 200,
+    };
+
+    await runCheck(pullRequest());
+
+    expect(clearance.calls[0]?.input.status).toBe('CHECKED_WITH_GAPS');
+    expect(clearance.calls[0]?.input.criteria).toEqual([
+      'The export writes one file per invoice.',
+    ]);
+  });
+
+  it('carries the files that carried bugs, whether the brief says so or the database does', async () => {
+    // The brief carries the history of another app, and the database carries
+    // the history of this one. Both are the history of the same files, and
+    // the ranking counts the bugs of both.
+    briefs.bugHistory = [
+      { path: 'src/export/report.ts', bugCount: 3, lastBugAt: '2026-12-01T00:00:00.000Z' },
+    ];
+    history.entries = [
+      { path: 'src/export/report.test.ts', bugCount: 1, lastBugAt: '2026-12-02T00:00:00.000Z' },
+    ];
+    clients.pullRequest = {
+      ok: true,
+      value: {
+        id: 2,
+        title: 'PROJ-114 export the invoice timezone',
+        description: formatPrBrief({
+          issueKey: 'PROJ-114',
+          acceptanceCriteria: ['The export writes one file per invoice.'],
+          rules: [],
+          compiledAt: '2026-12-05T07:30:00.000Z',
+        }),
+        sourceBranch: 'feature/PROJ-114-export',
+        destinationBranch: 'main',
+        headCommit: 'abc1234',
+      },
+      status: 200,
+    };
+
+    await runCheck(pullRequest());
+
+    expect(clearance.calls[0]?.input.bugHistory).toEqual([
+      { path: 'src/export/report.ts', bugCount: 3 },
+      { path: 'src/export/report.test.ts', bugCount: 1 },
+    ]);
   });
 });

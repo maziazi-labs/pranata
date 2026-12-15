@@ -79,7 +79,8 @@ modules:
     # The handler of the Rovo agent. It answers one question — what the check
     # found in a pull request — out of the store, and it reads: a pull request
     # the app already checked costs no model call at all, and a pull request
-    # nobody checked is checked the way the panel's button checks it.
+    # nobody checked is not checked here either — the action reads the app's
+    # own cache and says that the check has not run yet.
     - key: pranata-rovo-agent
       handler: rovo/agent.handler
     # The hourly sweep of the Watch module. It looks at the index of the open
@@ -122,15 +123,17 @@ modules:
           title: Repository UUID
           description: The UUID of the Bitbucket repository that holds the pull request.
           type: string
+          required: true
         prId:
           title: Pull request id
           description: The number of the pull request to read the verdict of.
           type: integer
+          required: true
 
     # The three actions of the MCP server. Every one of them names the pull
-    # request to read and takes the same two optional arguments: how much of
-    # the answer to give (`detailLevel`) and which file to narrow it to
-    # (`filePath`). They read; they never write.
+    # request to read — required, both of them — and takes the same two
+    # optional arguments: how much of the answer to give (`detailLevel`) and
+    # which file to narrow it to (`filePath`). They read; they never write.
     - key: get-pr-clearance
       function: pranata-mcp-clearance
       actionVerb: GET
@@ -144,10 +147,12 @@ modules:
           title: Repository UUID
           description: The UUID of the Bitbucket repository that holds the pull request.
           type: string
+          required: true
         prId:
           title: Pull request id
           description: The number of the pull request to read the verdict of.
           type: integer
+          required: true
         detailLevel:
           title: Detail level
           description: 'How much of the answer to give: compact (five findings at most) or
@@ -171,10 +176,12 @@ modules:
           title: Repository UUID
           description: The UUID of the Bitbucket repository that holds the pull request.
           type: string
+          required: true
         prId:
           title: Pull request id
           description: The number of the pull request to read the guide of.
           type: integer
+          required: true
         detailLevel:
           title: Detail level
           description: 'How much of the answer to give: compact (five entries at most) or
@@ -198,10 +205,12 @@ modules:
           title: Repository UUID
           description: The UUID of the Bitbucket repository that holds the pull request.
           type: string
+          required: true
         prId:
           title: Pull request id
           description: The number of the pull request to look for the cause of.
           type: integer
+          required: true
         detailLevel:
           title: Detail level
           description: 'How much of the answer to give: compact (five candidates at most)
@@ -326,7 +335,7 @@ modules:
         Check module find in this pull request?
 
         How you answer:
-        - Call the `pranata-rovo-agent` action to read the verdict. Answer only
+        - Call the `pranata-rovo-action` action to read the verdict. Answer only
           from what that action returns.
         - The verdict is the one the Bitbucket pull request panel shows. If the
           panel says the pull request is holding, say it is holding; if the

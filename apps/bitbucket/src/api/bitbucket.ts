@@ -11,6 +11,13 @@
  * an app read cannot answer either: the app holds the site's own permission
  * and would say yes to everybody.
  *
+ * The **writes** of a person are the third place `asUser()` is used: the
+ * approval and the comment of a Lead run under the name of the person who
+ * confirmed them, because a Lead's decision is a person's decision
+ * (ECOHELP-195876). The grant of a call is named by its caller — see
+ * {@link BitbucketGrant} — and a trigger, which has no person behind it,
+ * keeps the app's own.
+ *
  * The repository is addressed by its **path**. The pull request event carries
  * the repository's UUID and slug, and the workspace's UUID, so the path
  * `/2.0/repositories/{workspace}/{slug}` is the one that is tried first
@@ -51,6 +58,42 @@ import type { RepositoryRef } from './repositoryRef';
 
 export type { RepositoryRef } from './repositoryRef';
 export { repositoryRefOfEvent } from './repositoryRef';
+
+/**
+ * The grant a call to Bitbucket runs under.
+ *
+ * - `user` — the call runs **as the person who asked**. The platform answers
+ *   with that person's own permissions, refuses what they may not see, and
+ *   attributes the write to them. A Lead action is a person's action, and it
+ *   is carried out under their name.
+ * - `app` — the call runs **as the app**. It is the only grant a trigger
+ *   has: a trigger has no person behind it, and `asUser()` is not available
+ *   there. The writes of the triggers — the trail, the overlap radar, the
+ *   stale sweep — are the app's own work.
+ *
+ * The grant is **named by the caller** and never guessed: a write that a
+ * person asked for is made under that person, and a write the app made on its
+ * own is made under the app.
+ */
+export type BitbucketGrant = 'app' | 'user';
+
+/**
+ * The Bitbucket caller of one grant.
+ *
+ * It is the one method a grant needs, so that the two grants answer with the
+ * same type and a caller of this file may hold either of them.
+ */
+type BitbucketCaller = Pick<ReturnType<typeof api.asUser>, 'requestBitbucket'>;
+
+/**
+ * The caller of one grant.
+ *
+ * @param grant the grant the call runs under
+ * @returns the Bitbucket caller of that grant
+ */
+function clientOf(grant: BitbucketGrant): BitbucketCaller {
+  return grant === 'user' ? api.asUser() : api.asApp();
+}
 
 /** How many files one page of a list holds. */
 const PAGE_SIZE = 100;
@@ -445,13 +488,20 @@ export async function readPullRequest(
  * the **status** is the fact, and a body that cannot be parsed does not
  * unwrite what the platform already did.
  *
+ * The approval runs **as the person who confirmed it**: an approval is a
+ * person's decision, and the platform attributes it to them and refuses it
+ * when they may not approve. An approval made as the app would be an
+ * approval nobody made (AMS-80761, ECOHELP-195876).
+ *
  * @param repository the repository the pull request is in
  * @param prId the pull request's number
+ * @param grant the grant the approval runs under
  * @returns whether the pull request was approved, and the reason it was not
  */
 export async function approvePullRequest(
   repository: RepositoryRef,
   prId: number,
+  grant: BitbucketGrant,
 ): Promise<ApiResult<null>> {
   const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
@@ -459,11 +509,10 @@ export async function approvePullRequest(
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
+  const client = clientOf(grant);
   const first = await firstAnswering(spellings, (root) =>
     writeBitbucket(() =>
-      api
-        .asApp()
-        .requestBitbucket(route`${root}/pullrequests/${target}/approve`, { method: 'POST' }),
+      client.requestBitbucket(route`${root}/pullrequests/${target}/approve`, { method: 'POST' }),
     ),
   );
   return first.answer;
@@ -476,15 +525,21 @@ export async function approvePullRequest(
  * under `content.raw`. The body of the answer is not read — for a write, the
  * **status** is the fact.
  *
+ * The comment runs under the grant the caller names: the comment of a Lead
+ * is the Lead's own comment (`user`), and the reminder of the stale sweep is
+ * the app's own comment (`app`) — a trigger has no person behind it.
+ *
  * @param repository the repository the pull request is in
  * @param prId the pull request's number
  * @param body the text of the comment
+ * @param grant the grant the comment runs under
  * @returns whether the comment was posted, and the reason it was not
  */
 export async function postPullRequestComment(
   repository: RepositoryRef,
   prId: number,
   body: string,
+  grant: BitbucketGrant,
 ): Promise<ApiResult<null>> {
   const spellings = repositorySpellings(repository);
   const target = pullRequestId(prId);
@@ -492,9 +547,10 @@ export async function postPullRequestComment(
     return { ok: false, failure: { code: 'unreadable', status: null } };
   }
 
+  const client = clientOf(grant);
   const first = await firstAnswering(spellings, (root) =>
     writeBitbucket(() =>
-      api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/comments`, {
+      client.requestBitbucket(route`${root}/pullrequests/${target}/comments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: { raw: body } }),
@@ -671,6 +727,187 @@ function readCommentEntry(entry: unknown): PullRequestComment | null {
   const body = readString(readRecord(record['content'])?.['raw']);
   if (body === null) return null;
   return { id, body };
+}
+
+/**
+ * One task on a pull request.
+ */
+export interface PullRequestTask {
+  /** The id of the task. */
+  id: number;
+  /** Whether the task is still open. */
+  state: 'RESOLVED' | 'UNRESOLVED';
+  /** The text of the task. */
+  body: string;
+}
+
+/**
+ * Reads the tasks of one pull request.
+ *
+ * The tasks are read so that a module that keeps tasks on a pull request can
+ * find the ones it kept: a task of this module is found by what it says, and
+ * it is resolved in its place rather than a second one being written beside
+ * it.
+ *
+ * Every page is read: a pull request may hold more tasks than one page holds,
+ * and a task of this module may be on the last page.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns the tasks of the pull request, or the reason there are none
+ */
+export async function readPullRequestTasks(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<PullRequestTask[]>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const tasks: PullRequestTask[] = [];
+  let status = 200;
+  let settled: RepositorySpelling | undefined;
+
+  for (let number = 1; number <= MAX_PAGES; number += 1) {
+    const read = (candidate: Route): Promise<ApiResult<unknown>> =>
+      readJson(
+        () =>
+          api
+            .asApp()
+            .requestBitbucket(route`${candidate}/pullrequests/${target}/tasks?${pageOf(number)}`),
+        isPagedList,
+      );
+
+    let answer: ApiResult<unknown>;
+    if (settled === undefined) {
+      const first = await firstAnswering(spellings, read);
+      settled = first.spelling;
+      answer = first.answer;
+    } else {
+      answer = await read(settled.route);
+    }
+    if (!answer.ok) {
+      // A page that could not be read fails the whole list: the tasks of a
+      // pull request are read to find one of them, and a list that is a part
+      // of one may not answer for the one that is looked for.
+      return { ok: false, failure: answer.failure };
+    }
+    status = answer.status;
+
+    const envelope = readRecord(answer.value);
+    const entries = readArray(envelope?.['values']) ?? [];
+    for (const entry of entries) {
+      const task = readTaskEntry(entry);
+      if (task !== null) tasks.push(task);
+    }
+
+    const page = readPage(envelope, entries.length);
+    if (!page.next) return { ok: true, value: tasks, status };
+  }
+
+  return { ok: true, value: tasks, status };
+}
+
+/**
+ * Creates one task on a pull request.
+ *
+ * The body of the answer is read — the id is in it, and the id is what makes
+ * the task findable later.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @param body the text of the task
+ * @returns the id of the task that was created, and the reason it was not
+ */
+export async function createPullRequestTask(
+  repository: RepositoryRef,
+  prId: number,
+  body: string,
+): Promise<ApiResult<number | null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const payload = JSON.stringify({ content: { raw: body } });
+  const first = await firstAnswering(spellings, (root) =>
+    readJson(
+      () =>
+        api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/tasks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+        }),
+      isRecord,
+    ),
+  );
+
+  if (!first.answer.ok) return first.answer;
+  const read = readNumber(readRecord(first.answer.value)?.['id']);
+  const id = read !== null && Number.isSafeInteger(read) && read > 0 ? read : null;
+  return { ok: true, value: id, status: first.answer.status };
+}
+
+/**
+ * Sets the state of one task of a pull request.
+ *
+ * The body of the answer is not read: for a write, the **status** is the
+ * fact, and a body that cannot be parsed does not unwrite what the platform
+ * already did.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @param taskId the id of the task
+ * @param state the state the task is put in
+ * @returns whether the task was written, and the reason it was not
+ */
+export async function setPullRequestTaskState(
+  repository: RepositoryRef,
+  prId: number,
+  taskId: number,
+  state: 'RESOLVED' | 'UNRESOLVED',
+): Promise<ApiResult<null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null || !Number.isSafeInteger(taskId) || taskId <= 0) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const payload = JSON.stringify({ state });
+  const first = await firstAnswering(spellings, (root) =>
+    writeBitbucket(() =>
+      api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/tasks/${taskId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      }),
+    ),
+  );
+  return first.answer;
+}
+
+/**
+ * Reads one task of a pull request.
+ *
+ * A task whose id cannot be read is a task that cannot be resolved, and a
+ * task whose text cannot be read is a task that cannot be recognised: both
+ * are left out of the list.
+ *
+ * @param entry the entry of the answer
+ * @returns the task, or `null` when the entry cannot be read
+ */
+function readTaskEntry(entry: unknown): PullRequestTask | null {
+  const record = readRecord(entry);
+  if (record === null) return null;
+  const id = readNumber(record['id']);
+  if (id === null || !Number.isSafeInteger(id) || id <= 0) return null;
+  const body = readString(readRecord(record['content'])?.['raw']);
+  if (body === null) return null;
+  const state = readString(record['state']) === 'RESOLVED' ? 'RESOLVED' : 'UNRESOLVED';
+  return { id, state, body };
 }
 
 /**

@@ -64,6 +64,30 @@ describe('the audit prompt', () => {
     expect(prompt.user).not.toContain('### Comments on the ticket');
   });
 
+  it('carries what is out of scope, so the model does not judge it', () => {
+    const withScope = buildAuditPrompt({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: ['The export writes one file per invoice.'],
+      writtenRules: [],
+      outOfScope: ['Do not refactor the PDF renderer in this change.'],
+      changedFiles: ['src/export/report.ts'],
+      packedDiff: '@@ -1,2 +1,3 @@\n+const file = writeInvoice(invoice);',
+      packedNote: null,
+    });
+
+    const criteria = withScope.user.indexOf('### Acceptance criteria on PROJ-114');
+    const scope = withScope.user.indexOf('### Out of scope');
+    const diff = withScope.user.indexOf('### Changed files');
+
+    expect(scope).toBeGreaterThan(criteria);
+    expect(diff).toBeGreaterThan(scope);
+    expect(withScope.user).toContain('Do not refactor the PDF renderer in this change.');
+  });
+
+  it('leaves what is out of scope out when the ticket names none', () => {
+    expect(prompt.user).not.toContain('### Out of scope');
+  });
+
   it('names the tool the model has to fill, and the rule about changed files', () => {
     expect(prompt.system).toContain('submit_pr_audit');
     expect(prompt.system).toContain('Name only the files the diff changed.');
