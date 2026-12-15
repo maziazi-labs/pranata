@@ -86,7 +86,16 @@ The answer, on success:
   so).
 - `envelope` — the text to carry into the pull request description, **byte for
   byte** as the panel of the ticket copies it. This is the whole point of the
-  tool: the pull request app reads that text and nothing else.
+  tool: the pull request app reads that text and nothing else. It carries the
+  criteria, one `## Architecture Rules (<page>)` section per rule, the
+  `## Out of Scope` items when the ticket names any, and the
+  `## Historical Bug Risk` section — the history of the files the site app
+  attributed bugs to — which the pull request app weighs when it ranks the
+  diff.
+- `outOfScopeCount` — how many out-of-scope items the envelope carries. They
+  are part of the contract the check hashes: the audit is cached under a
+  digest over the criteria, the rules and the out-of-scope items together, so
+  a change to any of the three is a different question.
 - `digest` — twelve hexadecimal characters: the digest of the acceptance
   criteria alone. It tells two briefs apart, and it is kept as the brief the
   pull request was opened with. The audit is cached under a different

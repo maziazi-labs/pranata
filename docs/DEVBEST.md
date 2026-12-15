@@ -189,8 +189,10 @@ into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`.
 - **A judge can check the claim of honesty itself:** the **Pranata Trace**
   panel of a Jira issue names **no pull request of the pull request app** —
   the site app may not read Bitbucket at all. It names only the pull request
-  **this app traced the bug to**, out of its own database, and it answers the
-  question it *can* answer: who likely owns this bug.
+  **this app traced the bug to**, out of its own `delivery_event` table and
+  its own `pr_ownership` rows (`apps/site/src/modules/trace/bugPanel.ts`,
+  `src/core/bugTrace.ts`), and it answers the question it *can* answer: who
+  likely owns this bug.
 
 ## 6. Presentation (20%)
 
@@ -253,6 +255,18 @@ read it** — an unauthorised caller gets a controlled failure, never data.
 *Where:* `apps/bitbucket/src/rovo/mcpTools.ts`, `apps/site/src/rovo/mcpTools.ts`,
 the `rovo:mcp` modules of both manifests.
 
+**And the tools ship with their skills, in the open.** The repository carries
+two agent skills next to the tools, because a tool an agent cannot be told when
+to call is a tool it will not call:
+
+| Skill | What it teaches an agent to do |
+|---|---|
+| `skills/pranata-ship/SKILL.md` | prepare a pull request against a Jira ticket: call `compile-pr-brief`, audit the local diff against the criteria, the rules and the out-of-scope items, carry the envelope into the description **verbatim**, then read `get-pr-clearance` and fix what holds the pull request until `status` is `READY_FOR_LEAD` |
+| `skills/pranata-triage/SKILL.md` | trace a bug to the pull request that caused it: call `find-probable-cause` for the merged pull requests that touched the same files, carry the trail into the bug ticket, and report the cause and its author |
+
+Both are plain Markdown the judge can read, and both state the rules the tools
+keep: read-only, no model, no credit, never a `pass` for a silence.
+
 **How a client connects — the three steps, in order.**
 
 1. **The endpoint is the app's own:**
@@ -296,15 +310,24 @@ steps, the discovery address and the shape of the answer are in
 
 ### Bonus 3 — Best apps with Teamwork Graph integration
 
-The bug panel reads the **workload of the likely owner from the Teamwork
+The bug panel reads the **workload of the likely owners from the Teamwork
 Graph**, and it reads it **as the person looking at the panel** — the graph
-is a user-context API, and a trigger has no person to answer as. When the
-graph read is denied, the product falls back to the Jira REST API and
-**says where the workload came from**; when Jira is denied too, it fails and
+is a user-context API, and a trigger has no person to answer as. The panel
+does not stop at one name: it ranks the **three** people who carry the tickets
+about the module the bug names, then reads the **three workloads in parallel**
+(one `Promise.all`, `apps/site/src/modules/trace/bugPanel.ts`), and when the
+first candidate already carries `OVERLOAD_THRESHOLD` work items
+(`src/core/bugTrace.ts`) it says so and points at the candidate who carries
+less — *"The likely owner is already carrying more than the panel recommends,
+and this person carries less."* (`apps/site/src/modules/trace/reasons.ts`).
+When the graph read is denied, the product falls back to the Jira REST API and
+**says where the workload came from** (*"The Teamwork Graph did not answer, so
+the workload comes from Jira."*); when Jira is denied too, it fails and
 **never as an empty list** — "this person has no work" would be a lie, and
 "we could not read it" is not.
 
-*Where:* `apps/site/src/data/twgClient.ts`, `apps/site/src/data/twgFallback.test.ts`.
+*Where:* `apps/site/src/data/twgClient.ts`, `apps/site/src/modules/trace/bugPanel.ts`,
+`src/core/bugTrace.ts`, `apps/site/src/data/twgFallback.test.ts`.
 
 ### Bonus 4 — Best Marketplace published app
 
@@ -331,7 +354,7 @@ of the repository; a path that names another document is relative to this one.
 | It is not there | Why | Where it is decided |
 |---|---|---|
 | a delivery dashboard on a Jira project | the delivery events are written by the pull request app, in the pull request app's own database, and a Jira page lives in the site app, which may not read that database. The counts are computed from `delivery_event` at read time wherever they are shown | `../CLEARED.md` § 7 |
-| a pull request named on the Jira issue panel | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment | `apps/site/src/modules/trace/README.md` |
+| a pull request named on the Jira issue panel **when this app did not trace the bug to one** | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment. It names a pull request **only when this app traced the bug to one itself**, out of its own `delivery_event` table | `apps/site/src/modules/trace/bugPanel.ts`, `src/core/bugTrace.ts` |
 | a live read of the ticket from the pull request app | that app declares no Jira scope, so the ticket and its comments cannot be read there. The **criteria** reach it as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 | any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
 
@@ -340,18 +363,22 @@ of the repository; a path that names another document is relative to this one.
 | Field | What to put |
 |---|---|
 | Title | *Pranata — PR context engineering for Atlassian* |
-| Tagline | the one sentence of `../MARKETPLACE.md` § "Tagline" |
-| Description | the text of `../MARKETPLACE.md` § "Description" |
+| Tagline | the one sentence of `MARKETPLACE.md` § "Tagline" — 109 characters |
+| Description | the text of `MARKETPLACE.md` § "Description" |
 | Category | Apps for Software Teams |
-| Installation link | the public link of the **Pranata Bitbucket** evaluation copy (`../README.md` § setup, step 8) — `—` until it is issued |
-| Instructions | the second link (the site app) **and** `JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
+| Installation link | the public link of the **Pranata Bitbucket** evaluation copy (`README.md` § setup, step 8) — `—` until it is issued |
+| Instructions | the second link (the site app) **and** `docs/JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
 | Technologies | Forge, `@forge/llm`, `@forge/kvs`, `@forge/sql`, `rovo:agent`, `rovo:mcp`, Teamwork Graph, Jira REST fallback |
 | Repository | `https://github.com/maziazi-labs/pranata` |
 | Privacy policy | `https://github.com/maziazi-labs/pranata-policies/blob/main/PRIVACY.md` |
 | Terms of service | `https://github.com/maziazi-labs/pranata-policies/blob/main/TERMS.md` |
 | Support page | `https://github.com/maziazi-labs/pranata-policies/blob/main/SUPPORT.md` |
-| Video | `—` — the public link of the recording, once it is published (`MEASUREMENT-LOG.md` § 5) |
+| Video | `—` — the public link of the recording, once it is published (`docs/MEASUREMENT-LOG.md` § 5) |
 | The bonus prizes | § 7 of this document, one paragraph each |
+
+Every path in this table is written from the root of the repository, so the
+row can be pasted into the form as it stands; the sections it names are the
+sections of this repository's own documents.
 
 ## 10. The checklist before the submission is sent
 
