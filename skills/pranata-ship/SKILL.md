@@ -87,8 +87,11 @@ The answer, on success:
 - `envelope` — the text to carry into the pull request description, **byte for
   byte** as the panel of the ticket copies it. This is the whole point of the
   tool: the pull request app reads that text and nothing else.
-- `digest` — twelve hexadecimal characters. The digest of the criteria, and
-  part of the cache key of the audit. Do not write it by hand.
+- `digest` — twelve hexadecimal characters: the digest of the acceptance
+  criteria alone. It tells two briefs apart, and it is kept as the brief the
+  pull request was opened with. The audit is cached under a different
+  digest, one taken over the criteria, the rules and the out-of-scope items
+  together. Do not write it by hand.
 - `criteria`, `rules`, `outOfScope` — one by one, in the `full` answer only.
   `rules` carry the **Confluence page** each rule is written on, as `title`.
 - `degraded` — what the compiler could not read (the comments, the links, the
@@ -118,19 +121,23 @@ and hold it against the four things the brief carries:
    written on). A diff that contradicts a written rule is a gap too. Quote the
    rule and name the page when you report it — a finding that names a rule
    has to name the page the rule lives on.
-3. **The out-of-scope items** (`outOfScope`). The check audits the diff
-   against the **criteria** and the **written rules** — the out-of-scope items
-   are not part of that audit, so nothing will tell you that the diff broke
-   them. Honour them yourself: the diff must not do what the ticket says is
-   out of scope.
+3. **The out-of-scope items** (`outOfScope`). They are part of the question
+   the check asks — the model reads them so that it does not report an
+   out-of-scope criterion as uncovered — but the answer of the audit has no
+   field for an out-of-scope violation, so nothing will tell you that the
+   diff broke them. Honour them yourself: the diff must not do what the
+   ticket says is out of scope.
 4. **The historical bug risk** — the risk that this change touches code that
    a past bug came from. The pull request app answers the **code** half of
    that question: `find-probable-cause` names the merged pull requests that
    touched the same files, with the author, the tickets they carried and
    when they landed. The **bug** half is the site app's own attribution: when
-   it attributes a bug it counts the bugs the files carried before and uses
-   that count when it ranks the candidates. That count is not exposed by a
-   tool, so read the bugs where the bugs are — the Jira issues that name
+   it attributes a bug it counts the bugs the files carried before and writes
+   that count down — no ranking weighs that count yet, the site's own
+   ranking of the candidates is the model's, with recency as its fallback.
+   The count reaches you through the brief: the `## Historical Bug Risk`
+   section of the envelope names the files with `bugs=N`. Where the section
+   is missing, read the bugs where the bugs are — the Jira issues that name
    those files — and say plainly when you could not read them. Never guess
    that a file is clean because nothing was found: an empty answer is an
    answer, not a clearance.
@@ -155,8 +162,21 @@ HTML comments: the header is what a reader (and the parser) needs.
 
 - [RULE-1] Every write goes through the statement builder
 
+## Out of Scope
+
+- The currency of the invoice is not part of this ticket
+
+## Historical Bug Risk
+
+- `src/billing/invoice.ts` | bugs=2 | last=2026-11-30
+
 <!-- /pranata:brief -->
 ```
+
+The two last sections are there when the ticket names what is out of scope,
+and when the site app could read the history of the files. Every rule gets
+its own `## Architecture Rules (<page>)` heading. Take the envelope
+**verbatim** — do not rebuild it out of this example.
 
 The write is yours — the tools never write. In Bitbucket it is the
 description field of the pull request; the client you are running in may
@@ -170,8 +190,10 @@ Two facts about the format that are worth keeping:
   tick. Leave both.
 - **A hand-written section works too.** A description that carries a plain
   `## Acceptance Criteria` section and no envelope is read as a contract as
-  well — but it carries no digest and no rules, so the envelope is the
-  better contract. Prefer the envelope.
+  well — it carries no digest, but hand-written `## Architecture Rules
+  (<page>)` and `## Out of Scope` sections are read as well, so the envelope
+  is still the better contract: it is the one that carries the digest, and
+  the one the history of the files rides in. Prefer the envelope.
 
 The pull request app runs the check when a pull request is opened **and** when
 it is pushed to. A change to the description alone is not a push: when the
@@ -230,12 +252,15 @@ The failures:
 | Code | What it means | What to do |
 | --- | --- | --- |
 | `not_checked` | the app has not checked this pull request | the check runs when the pull request is opened or pushed to; a person may also press **Run check** in the Bitbucket panel. Wait, then ask again |
-| `cache_missing` | the answer of an earlier check is no longer in the cache | the gaps could not be read; the verdict still stands |
 | `store_unreadable` | the store or the database could not be read | retry — the hint says so |
 | `forbidden` | the caller may not read this pull request | the tool reads the pull request **as the caller**; the caller has to be able to read it |
 | `permission_unverified` | the permission check itself could not be carried out | this is not a refusal: nothing was learned about what the caller may read. Retry |
 | `invalid_input` | the request names no pull request, or `detailLevel` is not one of the two | fix the request |
 | `run_failed` | the app fell over | retry; report it as unknown |
+
+When the cached answer of the last model run is gone, the tool does not
+fail: the verdict stands, the gaps are empty, and `degraded` carries the
+reason.
 
 ## Step 5 — Fix what holds the pull request
 
@@ -256,16 +281,17 @@ Stop when `status` is `READY_FOR_LEAD`.
 ### The reading guide
 
 `get-reading-guide` takes the same arguments as `get-pr-clearance` and
-answers `summary`, `entries` (`path`, `lookFor`, `question`), `entryCount`
-and `droppedPaths`.
+answers `summary`, `entries` (`path`, `lookFor`, `question`), `entryCount`,
+`droppedPaths`, `source` and `degraded`.
 
 **Know this before you call it:** the guide cache is written by the Decide
-module's guide run, and nothing in the app calls that run yet — so until a
-Decide surface does, this tool answers `cache_missing` with the hint *"the
-reading guide is built by the Decide module; it is not cached for this diff
-yet"*. That is the app's state, not a fault of the tool: treat it as
-optional, use the guide when it is there, and never present a missing guide
-as a reading order you produced.
+module, by the *Generate reading guide* button of the Lead modal. Until that
+button has been pressed for this diff, the tool does **not** fail: it builds
+the order itself out of the risk order of the changed files and answers with
+`source: 'deterministic-fallback'` and a `degraded` entry that says the
+model was not asked. The `cache_missing` failure comes only when the app
+knows no changed file at all. Use the guide when it is there, and never
+present the deterministic order as the reading order the model wrote.
 
 ## Step 6 — Report
 
