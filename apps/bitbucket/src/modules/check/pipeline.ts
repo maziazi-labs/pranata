@@ -51,7 +51,7 @@ import type { JiraCommentPayload } from '../../../../../src/core/contextSlice';
 import type { ApiResult } from '../../../../../src/api/http';
 import { readConfluencePage } from '../../api/confluence';
 import { canonicalJson, contextDigest, diffHash } from '../../../../../src/core/diffHash';
-import { parsePrBrief } from '../../../../../src/core/pranataBrief';
+import { criteriaDigest, parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { PrBrief } from '../../../../../src/core/pranataBrief';
 import { filterCleanDiff } from '../../../../../src/core/filterCleanDiff';
 import type { FilteredFile } from '../../../../../src/core/filterCleanDiff';

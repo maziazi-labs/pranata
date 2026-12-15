@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handler } from './modalResolver';
-import { LEAD_ACTION_FIELD, REASON_MODAL_NO_ACCESS, REASON_MODAL_NO_TARGET } from '../../../../../src/core/decideModal';
+import {
+  LEAD_ACTION_FIELD,
+  REASON_MODAL_NO_TARGET,
+  REASON_MODAL_REFUSED,
+  REASON_MODAL_UNVERIFIED,
+} from '../../../../../src/core/decideModal';
 import type { LeadModalView } from '../../../../../src/core/decideModal';
 
 /** A stand-in for `@forge/kvs`, so the store module loads outside the platform. */
@@ -81,16 +86,6 @@ vi.mock('./modal', () => ({
   },
 }));
 
-/** The read of the pull request, stood in for. */
-const access = vi.hoisted(() => ({ allowed: true }));
-
-vi.mock('../../api/bitbucket', () => ({
-  canReadPullRequest: async () =>
-    access.allowed
-      ? { ok: true, value: true, status: 200 }
-      : { ok: false, failure: { code: 'forbidden', status: 403 } },
-}));
-
 /**
  * A view of the modal, as the module answers with.
  *
@@ -151,7 +146,7 @@ beforeEach(() => {
   modal.proposals.length = 0;
   modal.confirmations.length = 0;
   modal.guides.length = 0;
-  access.allowed = true;
+  access.result = 'allowed';
 });
 
 describe('reading the modal', () => {
@@ -411,7 +406,7 @@ describe('writing the reading guide', () => {
   });
 
   it('writes nothing when the person may not read the pull request', async () => {
-    access.allowed = false;
+    access.result = 'refused';
 
     const answer = await answerOf(
       'generateReadingGuide',
@@ -420,7 +415,7 @@ describe('writing the reading guide', () => {
     );
 
     expect(modal.guides).toHaveLength(0);
-    expect(answer.sentence).toBe(REASON_MODAL_NO_ACCESS);
+    expect(answer.sentence).toBe(REASON_MODAL_REFUSED);
   });
 
   it('writes nothing when the request names another action', async () => {

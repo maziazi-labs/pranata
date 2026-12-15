@@ -54,7 +54,14 @@ import {
   readRepositoryAddress,
 } from '../../../../src/data/kvsStore';
 import type { CacheRead, LlmRunRead } from '../../../../src/data/kvsStore';
-import { SqlDataError, modulePrefixOf, readBugHistory, topBugAttribution } from '../../../../src/data/ownershipRepo';
+import {
+  SqlDataError,
+  MAX_ATTRIBUTION_ITEMS,
+  modulePrefixOf,
+  readBugHistory,
+  readOwnershipFilesByPrKey,
+  topBugAttribution,
+} from '../../../../src/data/ownershipRepo';
 import type { AttributionCandidate } from '../../../../src/data/ownershipRepo';
 import { rankByRisk } from '../../../../src/core/riskRank';
 import type { BugHistoryEntry } from '../../../../src/core/riskRank';

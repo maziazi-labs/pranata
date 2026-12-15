@@ -54,7 +54,6 @@ import {
   readLeadLines,
   readLeadOwner,
   readLeadProposalId,
-  REASON_MODAL_NO_ACCESS,
   REASON_MODAL_NO_GUIDE,
   REASON_MODAL_NO_TARGET,
   REASON_MODAL_REFUSED,
@@ -63,8 +62,8 @@ import {
 import type { LeadModalPayload, LeadModalView } from '../../../../../src/core/decideModal';
 import { readPanelContextTarget, readPanelWorkspace } from '../../../../../src/core/panelContext';
 import { leadPressScope } from '../../../../../src/data/kvsStore';
-import { canReadPullRequest } from '../../api/bitbucket';
 import { repositoryRefOf } from '../../api/repositoryRef';
+import { readAccessOf } from '../readAccess';
 import {
   confirmLeadAction,
   generateReadingGuide,
@@ -224,8 +223,8 @@ resolver.define<LeadModalPayload, LeadModalView>('confirmLeadAction', async (req
  *   a cache, and a page may not name a pull request the server does not
  *   know;
  * - the **person's own read** of the pull request is checked
- *   (`canReadPullRequest`, which reads as the person): the app's own read
- *   would pass every time and guard nothing.
+ *   (`readAccessOf`, which reads as the person): the app's own read would
+ *   pass every time and guard nothing.
  *
  * A refusal says one sentence for both causes — a pull request that may not
  * be read and a pull request that is not there — so that the answer does not
@@ -237,21 +236,16 @@ resolver.define<LeadModalPayload, LeadModalView>('confirmLeadAction', async (req
 resolver.define<LeadModalPayload, LeadModalView>('generateReadingGuide', async (request) => {
   const action = readLeadAction(request.payload);
   if (action !== LEAD_ACTION_GENERATE_GUIDE) {
-    const target = targetOf(request.payload, request.context);
-    return target === null ? emptyView() : readLeadModal(target);
+    const answer = await answerOf(request.context);
+    return answer.ok ? readLeadModal(answer.target) : answer.view;
   }
 
-  const target = contextTargetOf(request.context);
-  if (target === null) {
-    return emptyView();
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
   }
 
-  const access = await canReadPullRequest(target.repository, target.pr.prId);
-  if (!access.ok) {
-    return refusedView();
-  }
-
-  return generateReadingGuide(target, leadPressScope(request));
+  return generateReadingGuide(answer.target, leadPressScope(request));
 });
 
 export const handler = resolver.getDefinitions();
@@ -322,29 +316,6 @@ async function answerOf(context: unknown): Promise<TargetAnswer> {
 }
 
 /**
- * The pull request the **server's own context** names.
- *
- * The words of the page are not read at all: a press that spends a credit
- * may not name its own target, because a page may name any pull request it
- * likes. The context of the platform names the one the modal was opened for,
- * and when it names none, the press is answered with nothing.
- *
- * @param context the context the platform delivered
- * @returns the pull request, or `null` when the context names none
- */
-function contextTargetOf(context: unknown): LeadModalTarget | null {
-  const fromContext = readPanelContextTarget(context);
-  if (fromContext === null) return null;
-  const workspace = readPanelWorkspace(context);
-  return {
-    pr: { repoUuid: fromContext.repoUuid, prId: fromContext.prId },
-    repository: repositoryRefOf(fromContext.repoUuid, {
-      workspace: fromContext.workspace ?? workspace ?? undefined,
-    }),
-  };
-}
-
-/**
  * What the modal shows when it does not know which pull request it is about.
  *
  * @returns the view
@@ -363,15 +334,16 @@ function emptyView(): LeadModalView {
 }
 
 /**
- * What the modal shows when the pull request may not be read by this person.
+ * What the modal shows when the person may not read the pull request.
  *
- * The sentence is the same one for a pull request that may not be read and a
- * pull request that is not there, so that the answer does not tell the
- * caller whether a pull request they cannot see exists.
+ * The pull request is not read at all: the state of a pull request the person
+ * may not see is not read for them, and the sentence names neither the pull
+ * request nor the cause of the refusal.
  *
+ * @param reason the sentence the modal shows
  * @returns the view
  */
-function refusedView(): LeadModalView {
+function refusedView(reason: string): LeadModalView {
   return {
     stage: 'reading',
     status: null,
@@ -380,6 +352,6 @@ function refusedView(): LeadModalView {
     drift: { notices: [], reason: null, criteria: [], read: false },
     failures: [],
     draft: null,
-    sentence: REASON_MODAL_NO_ACCESS,
+    sentence: reason,
   };
 }

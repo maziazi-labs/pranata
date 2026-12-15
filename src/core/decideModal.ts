@@ -538,8 +538,6 @@ export const REASON_MODAL_UNVERIFIED =
 export const REASON_MODAL_DRIFT_UNREADABLE =
   "Couldn't tell the drift — the ticket could not be read.";
 export const REASON_MODAL_NO_DRIFT = 'No requirement drift detected.';
-export const REASON_MODAL_NO_ACCESS =
-  "Couldn't do that — this pull request may not be read by you.";
 export const REASON_MODAL_DRAFT_CHANGED =
   'Nothing was done — the draft changed before it was confirmed.';
 export const REASON_MODAL_NO_DRAFT =
