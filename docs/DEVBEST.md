@@ -81,7 +81,8 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 
 ## 3. Design (20%)
 
-**One product, eight surfaces, and nothing that acts on its own.**
+**One product, eight surfaces, and nothing that acts on its own**
+(the eight of `../CLEARED.md` § 3).
 
 | Surface | What a person does there |
 |---|---|
