@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.18.0](https://github.com/maziazi-labs/pranata/compare/v1.17.0...v1.18.0) (2026-12-15)
+
+
+### Features
+
+* **check:** the clearance of a pull request, the contract of the brief and the closed loop ([#236](https://github.com/maziazi-labs/pranata/issues/236), [#237](https://github.com/maziazi-labs/pranata/issues/237), [#234](https://github.com/maziazi-labs/pranata/issues/234)) ([#248](https://github.com/maziazi-labs/pranata/issues/248)) ([ebd6aca](https://github.com/maziazi-labs/pranata/commit/ebd6acaf38188c4130237e45b43007c7592998cc))
+* **decide:** the reading guide, the live drift, and a tidier panel ([#249](https://github.com/maziazi-labs/pranata/issues/249)) ([8a26d80](https://github.com/maziazi-labs/pranata/commit/8a26d804675a97f78d4b1539baa5408e01ef99aa))
+* **site:** the brief carries the bug history, the panel names the pull request and the three who could take the bug ([#247](https://github.com/maziazi-labs/pranata/issues/247)) ([915b917](https://github.com/maziazi-labs/pranata/commit/915b917793767cf7db78c188070d00488f6f90ef)), refs [#238](https://github.com/maziazi-labs/pranata/issues/238)
+* **skills:** the open-source ship and triage skills of the MCP orchestrator ([#244](https://github.com/maziazi-labs/pranata/issues/244)) ([26d82dd](https://github.com/maziazi-labs/pranata/commit/26d82dd2b33bc2ebf0cbdedadb7347336e001741))
+
+
+### Bug Fixes
+
+* **bitbucket:** the repository is addressed, the tree is deeper, the summary is bounded ([#245](https://github.com/maziazi-labs/pranata/issues/245)) ([2b49e83](https://github.com/maziazi-labs/pranata/commit/2b49e835788ef443e7c188eb86f120af0aaa4173))
+* **security:** the pull request app asks the person before it reads their pull request ([#228](https://github.com/maziazi-labs/pranata/issues/228), [#230](https://github.com/maziazi-labs/pranata/issues/230)) ([#246](https://github.com/maziazi-labs/pranata/issues/246)) ([ff0b378](https://github.com/maziazi-labs/pranata/commit/ff0b37821accf35a887353d1a09aef33250549fa))
+* **site:** the ADF lists of a ticket, the false page warning, and the copy that always failed ([#243](https://github.com/maziazi-labs/pranata/issues/243)) ([992a98a](https://github.com/maziazi-labs/pranata/commit/992a98afdf794de563454e0a96ef24d4940ce570))
+* **trace:** legacy account ids, the bug out of its own ranking, and the TWG source ([#241](https://github.com/maziazi-labs/pranata/issues/241)) ([c4c46f3](https://github.com/maziazi-labs/pranata/commit/c4c46f3c2900f14e7216eeb457897d17c8a62d88))
+
 ## [1.17.0](https://github.com/maziazi-labs/pranata/compare/v1.16.0...v1.17.0) (2026-12-12)
 
 
