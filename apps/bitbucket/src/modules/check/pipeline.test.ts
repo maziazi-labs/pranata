@@ -1662,6 +1662,45 @@ describe('the brief in the description of the pull request', () => {
     );
   });
 
+  it('keeps the brief the pull request was opened with', async () => {
+    // The drift of the requirements is measured against the brief of the
+    // open: the check that finds the brief is the one that keeps it, and
+    // the drift reads it later.
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const snapshot = store.entries.get('pr:repo-uuid:2:briefAtOpen') as {
+      digest: string;
+      criteria: string[];
+      compiledAt: string | null;
+    };
+    expect(snapshot.criteria).toEqual(CRITERIA);
+    expect(snapshot.digest).toBe(criteriaDigest(CRITERIA));
+    expect(snapshot.compiledAt).toBe('2026-12-05T07:30:00.000Z');
+  });
+
+  it('keeps the changed files of the pull request', async () => {
+    // The reading guide of a pull request is ranked over the files that
+    // changed, so the check keeps the list for the Lead to read.
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const files = store.entries.get('pr:repo-uuid:2:diffstat') as {
+      path: string;
+    }[];
+    expect(files.map((file) => file.path)).toContain('src/export/report.ts');
+  });
+
   it('asks nothing when the description carries no brief and no ticket', async () => {
     // The app may not read the ticket, and there is no brief: there are no
     // criteria to audit the diff against, and the model is not asked.

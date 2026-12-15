@@ -41,7 +41,7 @@ import { readPullRequest, readPullRequestDiff, readPullRequestDiffstat } from '.
 import type { RepositoryRef } from '../../api/bitbucket';
 import { ACCEPTANCE_CRITERIA_FIELDS, sliceExternalContext } from '../../../../../src/core/contextSlice';
 import { diffHash } from '../../../../../src/core/diffHash';
-import { filterCleanDiff } from '../../../../../src/core/filterCleanDiff';
+import { dropReasonForPath, filterCleanDiff } from '../../../../../src/core/filterCleanDiff';
 import { issueKeyIn } from '../../../../../src/core/issueKey';
 import { parsePrBrief } from '../../../../../src/core/pranataBrief';
 import type { PrBrief } from '../../../../../src/core/pranataBrief';
@@ -56,7 +56,9 @@ import type {
 import {
   REASON_MODAL_DRIFT_UNREADABLE,
   REASON_MODAL_DRAFT_CHANGED,
+  REASON_MODAL_NO_DIFF,
   REASON_MODAL_NO_DRAFT,
+  REASON_MODAL_NO_FILES,
   REASON_MODAL_NO_GUIDE,
   REASON_MODAL_NO_STATE,
   REASON_MODAL_STATE_UNREADABLE,
@@ -198,24 +200,33 @@ async function writeGuideOf(
 ): Promise<{ guide: ReadingGuide | null; reason: string | null }> {
   const diff = facts.diff;
   if (!diff.ok) {
-    return { guide: null, reason: REASON_MODAL_NO_GUIDE };
+    return { guide: null, reason: REASON_MODAL_NO_DIFF };
   }
   const filtered = filterCleanDiff(diff.value);
-  if (filtered.unsupported || filtered.diff.trim() === '') {
+  if (filtered.unsupported) {
+    // The diff is in a format this app does not read: the changes are
+    // unknown, and the sentence says so.
+    return { guide: null, reason: REASON_MODAL_NO_DIFF };
+  }
+  if (filtered.diff.trim() === '') {
     return { guide: null, reason: REASON_MODAL_NO_GUIDE };
   }
 
   const hash = diffHash(filtered.diff);
   const diffstat = await readPullRequestDiffstat(target.repository, target.pr.prId);
   if (!diffstat.ok) {
-    return { guide: null, reason: REASON_MODAL_NO_GUIDE };
+    return { guide: null, reason: REASON_MODAL_NO_FILES };
   }
 
   // The files the guide may name are the files the **filtered** diff holds:
   // a lockfile or a generated file is not a file a reviewer may be told to
-  // read, and the ranking is about the same files.
+  // read, and the ranking is about the same files. The path rule is the one
+  // the tool of the model applies too, so that one pull request has one
+  // reading order.
   const dropped = new Set(filtered.dropped.map((file) => file.path));
-  const changed = diffstat.value.files.filter((file) => !dropped.has(file.path));
+  const changed = diffstat.value.files.filter(
+    (file) => !dropped.has(file.path) && dropReasonForPath(file.path) === undefined,
+  );
 
   const history = await readHistoryOf(changed.map((file) => file.path));
   const brief = facts.brief;
@@ -552,6 +563,10 @@ async function readDriftOf(
  * the open carries a different digest — and the criteria it holds now that
  * the snapshot does not hold are the criteria that drifted.
  *
+ * The detector is the one that decides: the criteria the split is built of
+ * are the ones it found to have drifted, and the view says no more and no
+ * less than it concluded.
+ *
  * @param target the pull request the modal is about
  * @param pull the pull request, when it could be read
  * @param facts the facts read so far
@@ -581,7 +596,15 @@ async function readDriftOfBrief(
     comments: [],
   });
 
-  const drifted = atOpen === null ? [] : driftedCriteria(brief.acceptanceCriteria, atOpen);
+  // The criteria the split is built of are the ones the **detector** found
+  // to have drifted: the detector is what decides that the criteria changed
+  // after the pull request was opened, and a list that was worked out from
+  // the texts alone would fill the split with a drift the modal says
+  // nothing about.
+  const drifted =
+    atOpen !== null && result.notices.some((notice) => notice.kind === 'criteria-changed')
+      ? driftedCriteria(brief.acceptanceCriteria, atOpen)
+      : [];
 
   return {
     notices: result.notices.map((notice) => ({

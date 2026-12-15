@@ -53,6 +53,7 @@ import {
   leadModalGuideAction,
   leadModalLinesToText,
   leadModalTextToLines,
+  REASON_MODAL_NO_DRIFT,
   REASON_MODAL_PRESS_FAILED,
 } from '../../../../src/core/decideModal';
 import type { PanelPayload } from '../../../../src/core/panelContext';
@@ -161,6 +162,11 @@ const App = () => {
   // The button of the guide is the **one** the core names for the view: a
   // modal that shows a guide has nothing to write, and a button that would
   // write it again would spend a credit for the same answer.
+  //
+  // The button belongs to the **reading** stage: the guide is what the Lead
+  // reads before they decide, and a press at the `draft` stage would answer
+  // with a view that holds no draft — the Lead's draft, and the words they
+  // wrote, would be gone.
   const guideAction = view === null ? null : leadModalGuideAction(view);
   const text = draftText ?? leadModalLinesToText(lines);
 
@@ -193,6 +199,9 @@ const App = () => {
 
           {view.drift.reason !== null && (
             <SectionMessage appearance="information">{view.drift.reason}</SectionMessage>
+          )}
+          {view.drift.read && view.drift.reason === null && view.drift.notices.length === 0 && (
+            <SectionMessage appearance="information">{REASON_MODAL_NO_DRIFT}</SectionMessage>
           )}
           {view.drift.notices.map((notice, index) => (
             <SectionMessage
@@ -235,7 +244,7 @@ const App = () => {
       )}
 
       <Inline space="space.100" shouldWrap>
-        {guideAction !== null && (
+        {guideAction !== null && stage === 'reading' && (
           <Button
             key={guideAction}
             isDisabled={!isIdle}

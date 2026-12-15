@@ -505,6 +505,10 @@ export const REASON_MODAL_NO_TARGET =
   "Couldn't open the modal — the app could not tell which pull request it is about.";
 export const REASON_MODAL_NO_GUIDE =
   'No reading guide yet — the app has not written one for this pull request.';
+export const REASON_MODAL_NO_DIFF =
+  "Couldn't build the reading guide — the changes of the pull request could not be read.";
+export const REASON_MODAL_NO_FILES =
+  "Couldn't build the reading guide — the changed files of the pull request could not be read.";
 export const REASON_MODAL_NO_STATE =
   'No check yet — Pranata has not checked this pull request.';
 export const REASON_MODAL_STATE_UNREADABLE =

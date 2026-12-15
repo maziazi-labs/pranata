@@ -49,6 +49,21 @@ describe('the page of the modal', () => {
     expect(source.match(/<Button/g)).toHaveLength(2);
   });
 
+  it('offers the button of the guide only while the Lead reads', () => {
+    // The guide is what the Lead reads **before** they decide. A press at
+    // the `draft` stage answers with a view that holds no draft, and the
+    // Lead's draft — and the words they wrote — would be gone.
+    expect(source).toContain("guideAction !== null && stage === 'reading'");
+  });
+
+  it('says that there is no drift when there is none', () => {
+    // A drift that was read and holds no notice is a clean answer, and the
+    // Lead is told so: the absence of a notice and the absence of a drift
+    // are not the same thing, and the modal says which one it is.
+    expect(source).toContain('view.drift.read &&');
+    expect(source).toContain('REASON_MODAL_NO_DRIFT');
+  });
+
   it('asks the server for the definition of the action', () => {
     // The page does not know what a proposal is called on the server: the
     // core names the definition of every action, and the page asks for the

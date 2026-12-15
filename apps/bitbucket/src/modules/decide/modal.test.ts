@@ -380,6 +380,38 @@ describe('the drift of the brief', () => {
     expect(view.draft?.lines).toEqual(['The gate records the hold']);
   });
 
+  it('carries no criteria when the detector found no drift', async () => {
+    // The brief was compiled **before** the pull request was opened: the
+    // criteria the diff was written against are the criteria the brief
+    // holds now, and the detector says there is no drift. The modal says
+    // the same — it must not offer a split of a drift it did not find.
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: briefOf(
+          ['The gate holds a merge', 'The gate records the hold'],
+          '2026-12-01T09:00:00.000Z',
+        ),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({
+      kind: 'found',
+      brief: {
+        digest: 'abcdef123456',
+        criteria: ['The gate holds a merge'],
+        compiledAt: '2026-12-01T09:00:00.000Z',
+      },
+    });
+
+    const view = await readLeadModal(target);
+
+    expect(view.drift.read).toBe(true);
+    expect(view.drift.notices).toEqual([]);
+    expect(view.drift.criteria).toEqual([]);
+  });
+
   it('says that it could not tell when there is no snapshot of the open', async () => {
     vi.mocked(readPullRequest).mockResolvedValue({
       ok: true,

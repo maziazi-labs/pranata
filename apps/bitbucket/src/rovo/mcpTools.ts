@@ -10,7 +10,11 @@
  *   of the pull request, the cached verdict of the last model run, the
  *   cached reading guide) or out of the app's own ownership table. A tool
  *   that had to ask the model would cost a credit, so a tool answers
- *   `cache_missing` instead of asking.
+ *   `cache_missing` instead of asking. The reading guide is the one answer
+ *   that may be **built** rather than read: when the cache holds no guide
+ *   for the diff, the tool builds one out of the risk order of the changed
+ *   files, which costs nothing, and the answer says that it was built that
+ *   way.
  * - **The panel is the truth about the verdict.** The outcome, the badge
  *   and the headline are the panel's own (`toPanelView`), never a second
  *   implementation of the rules.
@@ -33,6 +37,7 @@
  */
 
 import type { PanelView } from '../../../../src/core/checkPanel';
+import { dropReasonForPath } from '../../../../src/core/filterCleanDiff';
 import { normalizePath } from '../../../../src/core/pathOrder';
 import type { CheckOutcome, Degradation, PullRequestStatus } from '../../../../src/core/types';
 import { unwrapUuid } from '../../../../src/core/uuid';
@@ -620,7 +625,16 @@ async function deterministicGuideOf(
     return { kind: 'missing' };
   }
 
-  const paths = diffstat.files.map((file) => file.path);
+  // The files the guide may name are the files the **filter** would keep: a
+  // lockfile, a generated file and a vendored file carry no signal, and the
+  // guide the model writes never names them. The rule is the one the filter
+  // applies, so that one pull request has one reading order.
+  const files = diffstat.files.filter((file) => dropReasonForPath(file.path) === undefined);
+  if (files.length === 0) {
+    return { kind: 'missing' };
+  }
+
+  const paths = files.map((file) => file.path);
   let history: BugHistoryEntry[] = [];
   try {
     history = await readBugHistory(paths);
@@ -634,7 +648,7 @@ async function deterministicGuideOf(
   const criteria = snapshot.kind === 'found' ? snapshot.brief.criteria : [];
 
   const ranked = rankByRisk(
-    { diffstat: diffstat.files, bugHistory: history, now: new Date().toISOString() },
+    { diffstat: files, bugHistory: history, now: new Date().toISOString() },
     { criteria },
   );
   if (ranked.length === 0) {
