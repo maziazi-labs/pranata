@@ -143,11 +143,13 @@ not by reading Jira. The **first check** that finds a brief keeps it as the
 brief of the open (`pr:{repo}:{id}:briefAtOpen`), and the Lead's modal
 compares the brief of the description now against that snapshot
 (`apps/bitbucket/src/modules/decide/modal.ts`). The drift is therefore
-**known** where both halves are there, and it stays `unknown` where the
-brief is missing, or where the snapshot is missing and the brief was
-compiled after the pull request was opened — then the modal says so rather
-than guessing. **Approve & split the rest** is what the modal offers when the
-drift is known, and the split carries the criteria that drifted.
+**known** where the criteria can be placed, and it stays `unknown` where they
+cannot: the description carries no brief (the ticket cannot be read), the
+brief carries no moment of its compilation, or the snapshot of the open is
+missing while the brief was compiled after the pull request was opened —
+then the modal says so rather than guessing.
+**Approve & split the rest** is what the modal offers when the drift is
+known, and the split carries the criteria that drifted.
 
 ## 4. The verdict, and the gate
 

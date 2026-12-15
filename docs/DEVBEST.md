@@ -115,8 +115,10 @@ the thing we asked for?**
   reach the app as the brief, carried by a person into the description of
   the pull request. The **first check** that finds a brief keeps it as the
   brief of the open, and the modal compares the brief of the description now
-  against that snapshot — so the drift is **known** where both halves are
-  there, and `unknown` only where the brief or the snapshot is missing.
+  against that snapshot — so the drift is **known** where the criteria can be
+  placed, and `unknown` where they cannot: no brief in the description, no
+  moment of its compilation, or no snapshot of the open for a brief compiled
+  after the pull request was opened.
 - The bug history of a file is meant to raise the weight of that file in the
   **next** pull request that touches it, so the history of what went wrong is
   an input to the next decision, not a report that is read once
