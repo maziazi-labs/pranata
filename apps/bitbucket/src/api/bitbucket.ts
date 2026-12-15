@@ -730,6 +730,187 @@ function readCommentEntry(entry: unknown): PullRequestComment | null {
 }
 
 /**
+ * One task on a pull request.
+ */
+export interface PullRequestTask {
+  /** The id of the task. */
+  id: number;
+  /** Whether the task is still open. */
+  state: 'RESOLVED' | 'UNRESOLVED';
+  /** The text of the task. */
+  body: string;
+}
+
+/**
+ * Reads the tasks of one pull request.
+ *
+ * The tasks are read so that a module that keeps tasks on a pull request can
+ * find the ones it kept: a task of this module is found by what it says, and
+ * it is resolved in its place rather than a second one being written beside
+ * it.
+ *
+ * Every page is read: a pull request may hold more tasks than one page holds,
+ * and a task of this module may be on the last page.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @returns the tasks of the pull request, or the reason there are none
+ */
+export async function readPullRequestTasks(
+  repository: RepositoryRef,
+  prId: number,
+): Promise<ApiResult<PullRequestTask[]>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const tasks: PullRequestTask[] = [];
+  let status = 200;
+  let settled: RepositorySpelling | undefined;
+
+  for (let number = 1; number <= MAX_PAGES; number += 1) {
+    const read = (candidate: Route): Promise<ApiResult<unknown>> =>
+      readJson(
+        () =>
+          api
+            .asApp()
+            .requestBitbucket(route`${candidate}/pullrequests/${target}/tasks?${pageOf(number)}`),
+        isPagedList,
+      );
+
+    let answer: ApiResult<unknown>;
+    if (settled === undefined) {
+      const first = await firstAnswering(spellings, read);
+      settled = first.spelling;
+      answer = first.answer;
+    } else {
+      answer = await read(settled.route);
+    }
+    if (!answer.ok) {
+      // A page that could not be read fails the whole list: the tasks of a
+      // pull request are read to find one of them, and a list that is a part
+      // of one may not answer for the one that is looked for.
+      return { ok: false, failure: answer.failure };
+    }
+    status = answer.status;
+
+    const envelope = readRecord(answer.value);
+    const entries = readArray(envelope?.['values']) ?? [];
+    for (const entry of entries) {
+      const task = readTaskEntry(entry);
+      if (task !== null) tasks.push(task);
+    }
+
+    const page = readPage(envelope, entries.length);
+    if (!page.next) return { ok: true, value: tasks, status };
+  }
+
+  return { ok: true, value: tasks, status };
+}
+
+/**
+ * Creates one task on a pull request.
+ *
+ * The body of the answer is read — the id is in it, and the id is what makes
+ * the task findable later.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @param body the text of the task
+ * @returns the id of the task that was created, and the reason it was not
+ */
+export async function createPullRequestTask(
+  repository: RepositoryRef,
+  prId: number,
+  body: string,
+): Promise<ApiResult<number | null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const payload = JSON.stringify({ content: { raw: body } });
+  const first = await firstAnswering(spellings, (root) =>
+    readJson(
+      () =>
+        api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/tasks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+        }),
+      isRecord,
+    ),
+  );
+
+  if (!first.answer.ok) return first.answer;
+  const read = readNumber(readRecord(first.answer.value)?.['id']);
+  const id = read !== null && Number.isSafeInteger(read) && read > 0 ? read : null;
+  return { ok: true, value: id, status: first.answer.status };
+}
+
+/**
+ * Sets the state of one task of a pull request.
+ *
+ * The body of the answer is not read: for a write, the **status** is the
+ * fact, and a body that cannot be parsed does not unwrite what the platform
+ * already did.
+ *
+ * @param repository the repository the pull request is in
+ * @param prId the pull request's number
+ * @param taskId the id of the task
+ * @param state the state the task is put in
+ * @returns whether the task was written, and the reason it was not
+ */
+export async function setPullRequestTaskState(
+  repository: RepositoryRef,
+  prId: number,
+  taskId: number,
+  state: 'RESOLVED' | 'UNRESOLVED',
+): Promise<ApiResult<null>> {
+  const spellings = repositorySpellings(repository);
+  const target = pullRequestId(prId);
+  if (spellings.length === 0 || target === null || !Number.isSafeInteger(taskId) || taskId <= 0) {
+    return { ok: false, failure: { code: 'unreadable', status: null } };
+  }
+
+  const payload = JSON.stringify({ state });
+  const first = await firstAnswering(spellings, (root) =>
+    writeBitbucket(() =>
+      api.asApp().requestBitbucket(route`${root}/pullrequests/${target}/tasks/${taskId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      }),
+    ),
+  );
+  return first.answer;
+}
+
+/**
+ * Reads one task of a pull request.
+ *
+ * A task whose id cannot be read is a task that cannot be resolved, and a
+ * task whose text cannot be read is a task that cannot be recognised: both
+ * are left out of the list.
+ *
+ * @param entry the entry of the answer
+ * @returns the task, or `null` when the entry cannot be read
+ */
+function readTaskEntry(entry: unknown): PullRequestTask | null {
+  const record = readRecord(entry);
+  if (record === null) return null;
+  const id = readNumber(record['id']);
+  if (id === null || !Number.isSafeInteger(id) || id <= 0) return null;
+  const body = readString(readRecord(record['content'])?.['raw']);
+  if (body === null) return null;
+  const state = readString(record['state']) === 'RESOLVED' ? 'RESOLVED' : 'UNRESOLVED';
+  return { id, state, body };
+}
+
+/**
  * Makes a write and reads nothing but its status.
  *
  * A write that failed is a value with a code, like every other call of this

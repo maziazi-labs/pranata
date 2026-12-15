@@ -279,7 +279,9 @@ export function formatPrBrief(input: PrBriefInput): string {
  * The envelope is read first. When the description carries none, the
  * acceptance criteria are looked for in a plain `## Acceptance Criteria`
  * section, so a developer who wrote the criteria by hand is audited as well
- * as one who pasted the envelope.
+ * as one who pasted the envelope. The decisions behind those criteria and
+ * what the work does not touch are read from the sections a person wrote,
+ * the same way they are read out of the envelope.
  *
  * A description that carries no criteria at all holds no brief, and `null` is
  * returned: there is nothing to audit against, and the caller says `unknown`
@@ -300,10 +302,75 @@ export function parsePrBrief(description: string | null | undefined): PrBrief | 
 
   const fallback = readFallbackBrief(description);
   if (fallback !== null && fallback.acceptanceCriteria.length > 0) {
-    return fallback;
+    // A description that was written by hand may carry the decisions behind
+    // the criteria and what the work does not touch, and they are read the
+    // same way the criteria are.
+    return { ...fallback, ...readHandWrittenSections(description) };
   }
 
   return null;
+}
+
+/**
+ * The sections of a description that a person wrote by hand.
+ *
+ * The envelope is written by the site app and carries its own shape; a
+ * description that was written by hand carries the headings a person knows.
+ * The two are read apart, and a hand-written description is read by its
+ * headings: `## Architecture Rules` and `## Out of Scope`.
+ *
+ * The sections are **optional**: a description that carries none is read as
+ * it always was, and a description that carries them is read by a reader that
+ * does not know them as a description without them.
+ */
+export interface HandWrittenSections {
+  /** The decisions that were written down, with the page each of them is on. */
+  rules: BriefRule[];
+  /** What the ticket says is out of scope. */
+  outOfScope: string[];
+}
+
+/**
+ * Reads the sections of a description that a person wrote by hand.
+ *
+ * The sections are read by their heading, and the items of a section are read
+ * until the next heading: a checklist that runs on is still a checklist.
+ *
+ * @param description the description of the pull request
+ * @returns the rules and the out-of-scope items that were written by hand
+ */
+export function readHandWrittenSections(description: string): HandWrittenSections {
+  const rules: BriefRule[] = [];
+  const outOfScope: string[] = [];
+  let reading: 'rules' | 'out-of-scope' | null = null;
+  let title = '';
+
+  for (const line of description.split(/\r?\n/)) {
+    const heading = HEADING.exec(line);
+    if (heading !== null) {
+      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
+      title = (heading.groups?.['title'] ?? '').trim();
+      if (name === 'architecture rules') {
+        reading = 'rules';
+      } else if (name === 'out of scope') {
+        reading = 'out-of-scope';
+      } else {
+        reading = null;
+      }
+      continue;
+    }
+
+    if (reading === null) continue;
+    const item = readItem(line);
+    if (item === null) continue;
+    if (reading === 'rules') {
+      rules.push({ title, text: item });
+    } else {
+      outOfScope.push(item);
+    }
+  }
+
+  return { rules, outOfScope };
 }
 
 /**

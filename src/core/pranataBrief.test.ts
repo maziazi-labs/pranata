@@ -187,6 +187,56 @@ describe('reading a brief out of a description', () => {
     expect(brief?.rules).toEqual([]);
   });
 
+  it('reads the decisions and the out-of-scope items a person wrote by hand', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- [ ] The summary names the tenant.',
+      '',
+      '## Architecture Rules (Payments Architecture)',
+      '- Never place currency conversion in controllers.',
+      '',
+      '## Out of Scope',
+      '- Do not refactor PDF rendering in this change.',
+      '- The archive of last year.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.rules).toEqual([
+      { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+    ]);
+    expect(brief?.outOfScope).toEqual([
+      'Do not refactor PDF rendering in this change.',
+      'The archive of last year.',
+    ]);
+  });
+
+  it('reads a hand-written section whose items carry no checkbox', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- The summary names the tenant.',
+      '',
+      '## Out of Scope',
+      '- The archive of last year.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.outOfScope).toEqual(['The archive of last year.']);
+  });
+
+  it('reads no decision out of a section that is not one', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- The summary names the tenant.',
+      '',
+      '## Notes',
+      '- Not a rule.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.rules).toEqual([]);
+    expect(brief?.outOfScope).toEqual([]);
+  });
+
   it('reads the ticket out of the heading of a hand-written section', () => {
     const brief = parsePrBrief('## Acceptance Criteria (KAN-7)\n- [ ] The summary names the tenant.');
     expect(brief?.issueKey).toBe('KAN-7');
