@@ -5,13 +5,13 @@ the evidence behind every claim in it. **Paste from here; do not write a new
 claim from memory** — every statement below is checked against the code, and
 the file that holds it is named.
 
-Three slots are marked `—`, and one is marked `[…]`. They are empty because
-**nothing has been measured yet**, **no public video has been published**, and
-**the public installation links of the judge evaluation copies have not been
-issued yet** — this repository does not publish a number that has not been
-measured, and it does not publish a link that does not resolve. Fill each slot
-from `MEASUREMENT-LOG.md` once the thing it holds exists, and delete the line
-that says it is missing.
+Four slots are marked `—`. They are empty because **nothing has been
+measured yet**, **no public video has been published**, and **the public
+installation links of the judge evaluation copies have not been issued yet** —
+this repository does not publish a number that has not been measured, and it
+does not publish a link that does not resolve. Fill each slot from
+`MEASUREMENT-LOG.md` once the thing it holds exists, and delete the line that
+says it is missing.
 
 ---
 
@@ -145,7 +145,7 @@ the thing we asked for?**
 latency or a time saved anywhere in this repository, because none has been
 measured. The procedure that produces them is written down
 (`../README.md` § "Measuring Credits and Handler Timings"), and the log they go
-into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `[…]`.
+into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`.
 
 ## 5. Innovation (20%)
 

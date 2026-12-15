@@ -4,8 +4,8 @@ One continuous run on real data, under five minutes, and every beat of it
 serves a line of the review. The rubric asks for one pull request that goes
 through **check → fixed & cleared → Approve & split → bug attribution →
 requirement drift**; the runbook in `../README.md` § "The Five-Minute Demo"
-covers four of those five. This sheet adds the beats it misses, and puts a
-clock on every one.
+walks those five. This sheet puts a clock on every one of them and adds the
+beats around them.
 
 **Total: 4 min 50 s.** Anything you cannot record on time is cut from the
 **end**, never from the middle — the middle is the loop.
