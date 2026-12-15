@@ -18,8 +18,14 @@
  *
  * The pull request comes from the **server's own context** — the context of
  * the platform names the pull request the modal was opened for — and the
- * words of the page are only a fallback. A write is only made for a pull
- * request the server itself knows.
+ * words of the page are **not** a fallback: the page is not trusted to name
+ * a pull request, and a pull request named by the page would be one the app
+ * reads for a person who may not read it (ECOHELP-195876).
+ *
+ * Before the modal reads anything, the platform is asked **as the person**
+ * whether that person may read the pull request. The app holds the site's
+ * own read permission, so a read made as the app would answer "yes" to
+ * everybody and guard nothing.
  *
  * Every definition asks for **its own action** and refuses the rest: the
  * closed set of them lives in `src/core/decideModal.ts`, and a request that
@@ -49,15 +55,14 @@ import {
   readLeadProposalId,
   REASON_MODAL_NO_GUIDE,
   REASON_MODAL_NO_TARGET,
+  REASON_MODAL_REFUSED,
+  REASON_MODAL_UNVERIFIED,
 } from '../../../../../src/core/decideModal';
 import type { LeadModalPayload, LeadModalView } from '../../../../../src/core/decideModal';
-import {
-  readPanelContextTarget,
-  readPanelPayloadTarget,
-  readPanelWorkspace,
-} from '../../../../../src/core/panelContext';
+import { readPanelContextTarget, readPanelWorkspace } from '../../../../../src/core/panelContext';
 import { leadPressScope } from '../../../../../src/data/kvsStore';
 import { repositoryRefOf } from '../../api/repositoryRef';
+import { readAccessOf } from '../readAccess';
 import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
 import type { LeadModalTarget } from './modal';
 
@@ -70,11 +75,11 @@ const resolver = new Resolver();
  * @returns what the modal shows
  */
 resolver.define<LeadModalPayload, LeadModalView>('getDecideModal', async (request) => {
-  const target = targetOf(request.payload, request.context);
-  if (target === null) {
-    return emptyView();
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
   }
-  return readLeadModal(target);
+  return readLeadModal(answer.target);
 });
 
 /**
@@ -87,17 +92,17 @@ resolver.define<LeadModalPayload, LeadModalView>('proposeLeadAction', async (req
   const action = readLeadAction(request.payload);
   if (action !== LEAD_ACTION_PROPOSE_SPLIT && action !== LEAD_ACTION_PROPOSE_FIX) {
     // The request names no proposal of the modal: nothing is proposed.
-    const target = targetOf(request.payload, request.context);
-    return target === null ? emptyView() : readLeadModal(target);
+    const answer = await answerOf(request.context);
+    return answer.ok ? readLeadModal(answer.target) : answer.view;
   }
 
-  const target = targetOf(request.payload, request.context);
-  if (target === null) {
-    return emptyView();
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
   }
 
   return proposeLeadAction({
-    target,
+    target: answer.target,
     intent: action === LEAD_ACTION_PROPOSE_SPLIT ? 'split' : 'fix',
     // The Lead has not touched a draft yet: the lines are the ones the app
     // knows, and the modal is the one that says which ones those are.
@@ -115,23 +120,23 @@ resolver.define<LeadModalPayload, LeadModalView>('proposeLeadAction', async (req
 resolver.define<LeadModalPayload, LeadModalView>('saveLeadDraft', async (request) => {
   const action = readLeadAction(request.payload);
   if (action !== LEAD_ACTION_SAVE_DRAFT) {
-    const target = targetOf(request.payload, request.context);
-    return target === null ? emptyView() : readLeadModal(target);
+    const answer = await answerOf(request.context);
+    return answer.ok ? readLeadModal(answer.target) : answer.view;
   }
 
-  const target = targetOf(request.payload, request.context);
-  if (target === null) {
-    return emptyView();
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
   }
 
   const intent = readLeadIntent(request.payload);
   if (intent === null) {
     // The request names no decision: there is no draft to save.
-    return readLeadModal(target);
+    return readLeadModal(answer.target);
   }
 
   return proposeLeadAction({
-    target,
+    target: answer.target,
     intent,
     lines: readLeadLines(request.payload),
     owner: readLeadOwner(request.payload),
@@ -146,16 +151,16 @@ resolver.define<LeadModalPayload, LeadModalView>('saveLeadDraft', async (request
  */
 resolver.define<LeadModalPayload, LeadModalView>('cancelLeadModal', async (request) => {
   const action = readLeadAction(request.payload);
-  const target = targetOf(request.payload, request.context);
-  if (target === null) {
-    return emptyView();
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
   }
   if (action !== LEAD_ACTION_CANCEL) {
-    return readLeadModal(target);
+    return readLeadModal(answer.target);
   }
   // A cancel is a press like any other, and it writes nothing: the draft is
   // dropped, and the pull request is left exactly as it was.
-  return readLeadModal(target);
+  return readLeadModal(answer.target);
 });
 
 /**
@@ -168,30 +173,30 @@ resolver.define<LeadModalPayload, LeadModalView>('confirmLeadAction', async (req
   const action = readLeadAction(request.payload);
   if (action !== null && !isLeadModalAction(action)) {
     // The request names no action of the modal: nothing was pressed.
-    const target = targetOf(request.payload, request.context);
-    return target === null ? emptyView() : readLeadModal(target);
+    const answer = await answerOf(request.context);
+    return answer.ok ? readLeadModal(answer.target) : answer.view;
   }
 
-  const target = targetOf(request.payload, request.context);
-  if (target === null) {
-    return emptyView();
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
   }
 
   const intent = readLeadIntent(request.payload);
   if (intent === null) {
     // The request names no decision: there is nothing to confirm.
-    return readLeadModal(target);
+    return readLeadModal(answer.target);
   }
 
   if (action !== LEAD_ACTION_CONFIRM) {
     // The request names no action of the modal: nothing was pressed.
-    return readLeadModal(target);
+    return readLeadModal(answer.target);
   }
 
   const scope = leadPressScope(request);
 
   return confirmLeadAction({
-    target,
+    target: answer.target,
     intent,
     lines: readLeadLines(request.payload),
     owner: readLeadOwner(request.payload),
@@ -206,35 +211,66 @@ export const handler = resolver.getDefinitions();
 /**
  * The pull request the modal is about.
  *
- * The server's own context first, the words of the page as a fallback — the
- * same order the Check panel reads them in.
+ * The server's own context, and **only** the server's own context: the words
+ * of the page are not trusted to name a pull request, and a target that came
+ * from them would be a target the app reads for a person who may not read it
+ * (ECOHELP-195876).
  *
  * The repository carries the **workspace** whenever the context names one:
  * the platform answers a repository under its workspace and its slug and
  * never under the repository alone, and the workspace of the site is in the
- * context whether the pull request was named there or in the payload.
+ * context.
  *
- * @param payload what the page sent
  * @param context the context the platform delivered
  * @returns the pull request, or `null` when none is named
  */
-function targetOf(payload: unknown, context: unknown): LeadModalTarget | null {
-  const workspace = readPanelWorkspace(context);
+function targetOf(context: unknown): LeadModalTarget | null {
   const fromContext = readPanelContextTarget(context);
-  if (fromContext !== null) {
+  if (fromContext === null) return null;
+  return {
+    pr: { repoUuid: fromContext.repoUuid, prId: fromContext.prId },
+    repository: repositoryRefOf(fromContext.repoUuid, {
+      workspace: fromContext.workspace ?? readPanelWorkspace(context) ?? undefined,
+    }),
+  };
+}
+
+/**
+ * The pull request the modal is about, and the answer when there is none.
+ *
+ * Two things are asked before the modal reads anything:
+ *
+ * - **Which pull request is it?** The one the server's own context names.
+ *   The words of the page are not a fallback.
+ * - **May this person read it?** The app holds the site's own read
+ *   permission, so a read made as the app would answer "yes" to everybody.
+ *   The platform's read of the pull request, made **as the person**, is the
+ *   only proof of permission there is, and it is asked before the state of
+ *   the pull request is read.
+ */
+type TargetAnswer =
+  | { readonly ok: true; readonly target: LeadModalTarget }
+  | { readonly ok: false; readonly view: LeadModalView };
+
+/**
+ * Asks the two questions above.
+ *
+ * @param context the context the platform delivered
+ * @returns the pull request, or the view that says there is none
+ */
+async function answerOf(context: unknown): Promise<TargetAnswer> {
+  const target = targetOf(context);
+  if (target === null) {
+    return { ok: false, view: emptyView() };
+  }
+  const access = await readAccessOf(target.pr.repoUuid, target.pr.prId, target.repository.workspace);
+  if (access !== 'allowed') {
     return {
-      pr: { repoUuid: fromContext.repoUuid, prId: fromContext.prId },
-      repository: repositoryRefOf(fromContext.repoUuid, {
-        workspace: fromContext.workspace ?? workspace ?? undefined,
-      }),
+      ok: false,
+      view: refusedView(access === 'refused' ? REASON_MODAL_REFUSED : REASON_MODAL_UNVERIFIED),
     };
   }
-  const fromPayload = readPanelPayloadTarget(payload);
-  if (fromPayload === null) return null;
-  return {
-    pr: { repoUuid: fromPayload.repoUuid, prId: fromPayload.prId },
-    repository: repositoryRefOf(fromPayload.repoUuid, { workspace: workspace ?? undefined }),
-  };
+  return { ok: true, target };
 }
 
 /**
@@ -252,5 +288,28 @@ function emptyView(): LeadModalView {
     failures: [],
     draft: null,
     sentence: REASON_MODAL_NO_TARGET,
+  };
+}
+
+/**
+ * What the modal shows when the person may not read the pull request.
+ *
+ * The pull request is not read at all: the state of a pull request the person
+ * may not see is not read for them, and the sentence names neither the pull
+ * request nor the cause of the refusal.
+ *
+ * @param reason the sentence the modal shows
+ * @returns the view
+ */
+function refusedView(reason: string): LeadModalView {
+  return {
+    stage: 'reading',
+    status: null,
+    headline: leadModalHeadline('reading'),
+    guide: { kind: 'unknown', reason: REASON_MODAL_NO_GUIDE },
+    drift: { notices: [], reason: null },
+    failures: [],
+    draft: null,
+    sentence: reason,
   };
 }

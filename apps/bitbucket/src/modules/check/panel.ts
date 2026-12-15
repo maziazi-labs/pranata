@@ -16,7 +16,6 @@
 
 import { decidePanel } from '../../../../../src/core/checkPanel';
 import type { PanelAnswer, PanelDecision, PanelStateRead, PanelView } from '../../../../../src/core/checkPanel';
-import { readPanelContextTarget, readPanelPayloadTarget } from '../../../../../src/core/panelContext';
 import type { PanelTarget } from '../../../../../src/core/panelContext';
 import { pressScope, readOpenPrIndexState, readPrState } from '../../../../../src/data/kvsStore';
 import { repositoryRefOf } from '../../api/repositoryRef';
@@ -57,21 +56,6 @@ import {
  * it could not read what it remembers.
  */
 const READ_BUDGET_MS = 10_000;
-
-/**
- * The pull request the panel is about.
- *
- * What the **server** knows wins: the context of the platform names the
- * pull request the panel was opened for, and the page's own words are only a
- * fallback for a page that could not read its context.
- *
- * @param payload what the page sent
- * @param context the context the platform delivered
- * @returns the pull request, or `null` when neither names one
- */
-export function panelTargetOf(payload: unknown, context: unknown): PanelTarget | null {
-  return readPanelContextTarget(context) ?? readPanelPayloadTarget(payload);
-}
 
 /**
  * Reads the panel of one pull request.

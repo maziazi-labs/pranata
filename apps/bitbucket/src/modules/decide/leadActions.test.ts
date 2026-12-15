@@ -197,7 +197,7 @@ describe('confirmLeadDecision', () => {
     });
 
     expect(result.outcome).toBe('approved-and-split');
-    expect(approvePullRequest).toHaveBeenCalledWith({ uuid: '{repo-uuid-1}' }, 7);
+    expect(approvePullRequest).toHaveBeenCalledWith({ uuid: '{repo-uuid-1}' }, 7, 'user');
   });
 
   it('approves the pull request and posts the proposed split', async () => {
@@ -212,11 +212,12 @@ describe('confirmLeadDecision', () => {
 
     expect(result.outcome).toBe('approved-and-split');
     expect(result.steps.map((step) => step.step)).toEqual(['approve', 'comment']);
-    expect(approvePullRequest).toHaveBeenCalledWith(repository, 7);
+    expect(approvePullRequest).toHaveBeenCalledWith(repository, 7, 'user');
     expect(postPullRequestComment).toHaveBeenCalledWith(
       repository,
       7,
       proposal.plan.comment,
+      'user',
     );
   });
 
@@ -274,7 +275,7 @@ describe('confirmLeadDecision', () => {
       7,
       expect.objectContaining({ status: 'RETURNED_FOR_FIX', commitSha: 'abc123' }),
     );
-    expect(postPullRequestComment).toHaveBeenCalledWith(repository, 7, proposal.plan.comment);
+    expect(postPullRequestComment).toHaveBeenCalledWith(repository, 7, proposal.plan.comment, 'user');
   });
 
   it('says that the state did not change when the store refused the write', async () => {

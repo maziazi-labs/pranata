@@ -316,6 +316,9 @@ export async function sweepStale(now: number = Date.now()): Promise<SweepResult>
           repositoryRefOf(claim.candidate.repoUuid, addressOf(claim.candidate)),
           claim.candidate.prId,
           staleReminderBody(claim.candidate.idleMs),
+          // The sweep is the app's own work: it runs on a schedule, and no
+          // person is behind it.
+          'app',
         );
         return { claim, posted: answer.ok };
       }),

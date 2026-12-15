@@ -27,7 +27,7 @@ repository rather than in a plan document.
 | `../../core/mergeGate.ts` | The rules of the gate: what holds a merge, and what only clears it. |
 | `../../core/checkPanel.ts` | The rules of what the panel says: the outcome of a state, and the shape of the view. The badge and the headline of a state are chosen in `panel.ts`, and the sentences live in `reasons.ts`. |
 | `../../core/guards.ts` | The guards of the domain contracts. The page and the store read the vocabularies of the core through them — the outcome of a check, the status of a pull request, a degradation, a sentence a person reads — instead of spelling the rule out again. |
-| `../../core/panelContext.ts` | Where the pull request of a panel comes from: the context of the platform first, the words of the page as a fallback, and the name of the action a press carries. |
+| `../../core/panelContext.ts` | Where the pull request of a panel comes from: the context of the platform, and the name of the action a press carries. |
 | `../../data/kvsStore.ts` | The store the module writes through: the scopes, the state, the caches, and the claim of the model. |
 | `../../frontend/panel.tsx` | The page of the panel: it reads, it shows, it holds the one button — "Run check" — and it shows the things to fix in a code block. |
 | `../../frontend/card.tsx` | The page of the sidebar card: the badge and the headline, and nothing else. |
@@ -313,14 +313,32 @@ live in `src/core/checkPanel.ts`, and the sentences live in `reasons.ts`.
 ```
 the platform's context         extension.pullRequest.id, extension.repository.uuid
         │
-        ├─► getCheckStatus      a read: the context first, the page's words as a
-        │                       fallback, then readPrState() and nothing else
+        ├─► getCheckStatus      a read: the context **alone** — the words of the
+        │                       page are not a fallback — then readPrState() and
+        │                       nothing else
         │
-        └─► runCheckNow         a press: the context **alone** for the run — the
-                                words of the page are not a fallback for the
-                                write — then runCheck() with a press scope, and
-                                the state again
+        └─► runCheckNow         a press: the context **alone** as well, then
+                                runCheck() with a press scope, and the state again
 ```
+
+**The panel asks the platform whether the person may read the pull
+request.** The app holds `read:pullrequest:bitbucket` for the whole site, so
+a read made as the app would answer "yes" to everybody and guard nothing.
+Before the panel reads anything, the platform is asked **as the person**
+(`readAccessOf()` in `../readAccess.ts`, which runs `canReadPullRequest()` —
+an `asUser()` read). A person who may not read the pull request is refused
+with one sentence, and the sentence names neither the pull request nor the
+cause: a pull request that comes back 403 and one that comes back 404 are one
+refusal, because an answer that named the cause would tell the caller whether
+a pull request they cannot see exists (ECOHELP-195876).
+
+The question is asked **under the address of the site**: the platform answers
+a repository under its workspace and its slug and never under the repository
+alone, so the panel asks with the workspace the context of the platform names.
+An address the platform does not know is not a verdict about the person — a
+read under it comes back 404 whatever the person's permissions are — so the
+answer there is that the app could not check (`REASON_PANEL_UNVERIFIED`),
+never that the person may not read.
 
 **The panel also says what the Watch module could not do.** The Watch module
 compares the open pull requests with each other — the rebase radar and the
@@ -416,8 +434,11 @@ the cache, and the cache is asked before the model is: a press that finds the
 answer there asks no model and spends no credit.
 
 **The panel never guesses a pull request.** A context that names no pull
-request and a payload that names none leave the panel with nothing to ask
-about, and it says that it could not tell which pull request it is about.
+request leaves the panel with nothing to ask about, and it says that it could
+not tell which pull request it is about. The words of the page are not a
+fallback: the page is not trusted to name a pull request, and a pull request
+named by it would be one the app reads for a person who may not read it
+(ECOHELP-195876).
 And a context that names a pull request but **no repository** is read past:
 the two spellings of the repository are read one after the other, and the
 first that names a repository wins — a spelling that names nothing is not
