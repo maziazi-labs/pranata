@@ -339,6 +339,35 @@ function sameCriteria(current: readonly string[], atOpen: readonly string[]): bo
 }
 
 /**
+ * The acceptance criteria that drifted.
+ *
+ * The criteria that the ticket holds now and did not hold when the pull
+ * request was opened: those are the criteria the work has to answer to, and
+ * a sentence about them is not a criterion.
+ *
+ * The comparison is on the trimmed texts: a criterion that was only retyped
+ * is the same criterion, and it has not drifted.
+ *
+ * @param current the criteria as they read now
+ * @param atOpen the criteria as they read at the cutoff
+ * @returns the criteria that are new
+ */
+export function driftedCriteria(
+  current: readonly string[],
+  atOpen: readonly string[],
+): string[] {
+  const known = new Set(atOpen.map((criterion) => criterion.trim()).filter((c) => c.length > 0));
+  const drifted: string[] = [];
+  for (const criterion of current) {
+    const trimmed = criterion.trim();
+    if (trimmed.length === 0) continue;
+    if (known.has(trimmed)) continue;
+    drifted.push(trimmed);
+  }
+  return drifted;
+}
+
+/**
  * Reads a moment the platform reported.
  *
  * A moment that cannot be read is `null`: it is not the epoch, and it is

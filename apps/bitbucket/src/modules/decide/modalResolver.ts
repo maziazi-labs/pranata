@@ -44,6 +44,7 @@ import {
   isLeadModalAction,
   LEAD_ACTION_CANCEL,
   LEAD_ACTION_CONFIRM,
+  LEAD_ACTION_GENERATE_GUIDE,
   LEAD_ACTION_PROPOSE_FIX,
   LEAD_ACTION_PROPOSE_SPLIT,
   LEAD_ACTION_SAVE_DRAFT,
@@ -63,7 +64,12 @@ import { readPanelContextTarget, readPanelWorkspace } from '../../../../../src/c
 import { leadPressScope } from '../../../../../src/data/kvsStore';
 import { repositoryRefOf } from '../../api/repositoryRef';
 import { readAccessOf } from '../readAccess';
-import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
+import {
+  confirmLeadAction,
+  generateReadingGuide,
+  proposeLeadAction,
+  readLeadModal,
+} from './modal';
 import type { LeadModalTarget } from './modal';
 
 const resolver = new Resolver();
@@ -206,6 +212,42 @@ resolver.define<LeadModalPayload, LeadModalView>('confirmLeadAction', async (req
   });
 });
 
+/**
+ * Writes the reading guide of the pull request, and shows it.
+ *
+ * The guide is the one output of this app that costs a credit, so the press
+ * is checked twice before anything is asked of the model:
+ *
+ * - the pull request comes from the **server's own context** — the words of
+ *   the page are not a target, because the press spends a credit and writes
+ *   a cache, and a page may not name a pull request the server does not
+ *   know;
+ * - the **person's own read** of the pull request is checked
+ *   (`readAccessOf`, which reads as the person): the app's own read would
+ *   pass every time and guard nothing.
+ *
+ * A refusal says one sentence for both causes — a pull request that may not
+ * be read and a pull request that is not there — so that the answer does not
+ * tell the caller whether a pull request they cannot see exists.
+ *
+ * @param request what the page asked
+ * @returns what the modal shows
+ */
+resolver.define<LeadModalPayload, LeadModalView>('generateReadingGuide', async (request) => {
+  const action = readLeadAction(request.payload);
+  if (action !== LEAD_ACTION_GENERATE_GUIDE) {
+    const answer = await answerOf(request.context);
+    return answer.ok ? readLeadModal(answer.target) : answer.view;
+  }
+
+  const answer = await answerOf(request.context);
+  if (!answer.ok) {
+    return answer.view;
+  }
+
+  return generateReadingGuide(answer.target, leadPressScope(request));
+});
+
 export const handler = resolver.getDefinitions();
 
 /**
@@ -284,7 +326,7 @@ function emptyView(): LeadModalView {
     status: null,
     headline: leadModalHeadline('reading'),
     guide: { kind: 'unknown', reason: REASON_MODAL_NO_GUIDE },
-    drift: { notices: [], reason: null },
+    drift: { notices: [], reason: null, criteria: [], read: false },
     failures: [],
     draft: null,
     sentence: REASON_MODAL_NO_TARGET,
@@ -307,7 +349,7 @@ function refusedView(reason: string): LeadModalView {
     status: null,
     headline: leadModalHeadline('reading'),
     guide: { kind: 'unknown', reason: REASON_MODAL_NO_GUIDE },
-    drift: { notices: [], reason: null },
+    drift: { notices: [], reason: null, criteria: [], read: false },
     failures: [],
     draft: null,
     sentence: reason,

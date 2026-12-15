@@ -6,6 +6,7 @@ import {
   LEAD_ACTION_CANCEL,
   LEAD_ACTION_CONFIRM,
   LEAD_ACTION_FIELD,
+  LEAD_ACTION_GENERATE_GUIDE,
   LEAD_ACTION_PROPOSE_FIX,
   LEAD_ACTION_PROPOSE_SPLIT,
   LEAD_ACTION_SAVE_DRAFT,
@@ -40,14 +41,15 @@ describe('the actions of the modal', () => {
       'save-draft',
       'confirm',
       'cancel',
+      'generate-guide',
     ]);
   });
 
   it('knows which of them writes', () => {
-    // Only the confirmation writes outside the modal: a proposal, a saved
-    // draft and a cancel write nothing, and the store gives a scope for
-    // the confirmation alone.
-    expect(LEAD_MODAL_WRITE_ACTIONS).toEqual([LEAD_ACTION_CONFIRM]);
+    // The confirmation writes outside the modal, and so does the press that
+    // writes the reading guide: a proposal, a saved draft and a cancel write
+    // nothing, and the store gives a scope for the two that write.
+    expect(LEAD_MODAL_WRITE_ACTIONS).toEqual([LEAD_ACTION_CONFIRM, LEAD_ACTION_GENERATE_GUIDE]);
   });
 
   it('answers whether an action is one of its own', () => {
@@ -62,6 +64,7 @@ describe('the actions of the modal', () => {
     expect(leadModalDefinitionOf(LEAD_ACTION_SAVE_DRAFT)).toBe('saveLeadDraft');
     expect(leadModalDefinitionOf(LEAD_ACTION_CANCEL)).toBe('cancelLeadModal');
     expect(leadModalDefinitionOf(LEAD_ACTION_CONFIRM)).toBe('confirmLeadAction');
+    expect(leadModalDefinitionOf(LEAD_ACTION_GENERATE_GUIDE)).toBe('generateReadingGuide');
   });
 
   it('names no definition for an action that is not its own', () => {

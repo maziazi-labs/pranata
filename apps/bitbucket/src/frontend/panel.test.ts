@@ -70,16 +70,36 @@ describe('the page of the panel', () => {
   });
 
   it('holds the buttons it offers, and no other action', () => {
-    // The check's one button, and the forget surface's two: a proposal per
-    // scope of the trail and the one confirmation that acts on it. The labels
-    // are looked for in the **render** and not in the name: the import block
-    // names the constants too.
+    // The check's one button, the button that opens the controls of the
+    // trail data, and the forget surface's two: a proposal per scope of the
+    // trail and the one confirmation that acts on it. The labels are looked
+    // for in the **render** and not in the name: the import block names the
+    // constants too.
     expect(source).toContain('{PANEL_BUTTON_RUN_CHECK}');
+    expect(source).toContain('{FORGET_BUTTON_MANAGE_TRAIL}');
     expect(source).toContain('{forgetProposeLabel(kind)}');
     expect(source).toContain('{FORGET_BUTTON_CONFIRM}');
-    // Three. A fourth `<Button` is a new action on this panel, and the count
+    // Four. A fifth `<Button` is a new action on this panel, and the count
     // is here so that adding one is a decision rather than a drift.
-    expect(source.match(/<Button/g)).toHaveLength(3);
+    expect(source.match(/<Button/g)).toHaveLength(4);
+  });
+
+  it('asks what would be removed only when the controls are opened', () => {
+    // A panel that renders does not ask what would be removed: the question
+    // is asked when a person opened the controls, and the answer stays on
+    // the screen when they are closed again.
+    const load = source.slice(
+      source.indexOf('React.useEffect'),
+      source.indexOf('}, []);'),
+    );
+    const open = source.slice(
+      source.indexOf('const openTrailData'),
+      source.indexOf('const toggleTrailData'),
+    );
+
+    expect(load).not.toContain('askForgetSurface(');
+    expect(open).toContain('askForgetSurface(payload)');
+    expect(source.match(/askForgetSurface\(/g)).toHaveLength(1);
   });
 
   it('asks the server in one place for the read and in one for the press', () => {
@@ -173,7 +193,7 @@ describe('the page of the panel', () => {
     // Every button, not only the one of the check: the forget surface's
     // buttons share the idle, so a double press during a run cannot start a
     // second request from either surface.
-    expect(source.match(/isDisabled=\{!isIdle\}/g)).toHaveLength(3);
+    expect(source.match(/isDisabled=\{!isIdle\}/g)).toHaveLength(4);
     expect(runButton).toContain('isDisabled={!isIdle}');
   });
 

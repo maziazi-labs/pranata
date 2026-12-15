@@ -355,6 +355,15 @@ export const FORGET_BUTTON_PROPOSE_INSTALLATION = 'Forget everything';
 export const FORGET_BUTTON_CONFIRM = 'Confirm and forget';
 
 /**
+ * The label of the button that opens the controls of the trail data.
+ *
+ * The controls are **behind** the button: a panel that renders does not ask
+ * what would be removed, and the app answers that only when a person asked
+ * for it.
+ */
+export const FORGET_BUTTON_MANAGE_TRAIL = 'Manage trail data';
+
+/**
  * The label of the button that proposes a scope.
  *
  * @param kind the kind of scope

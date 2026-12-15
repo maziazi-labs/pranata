@@ -36,6 +36,9 @@ import {
   openPrKey,
   prClaimKey,
   prFilesKey,
+  prBriefAtOpenKey,
+  prDiffstatKey,
+  prLastDiffHashKey,
   prLastLlmRunAtKey,
   prStateKey,
   prStaleReminderKey,
@@ -44,27 +47,33 @@ import {
   prTakeoverKey,
   pressScope,
   readAuditCache,
+  readBriefAtOpen,
   readCutOffMarker,
   readForgetProposal,
   readGuideCache,
+  readLastDiffHash,
   readLastLlmRun,
   readOpenPrIndex,
   readOpenPrIndexState,
+  readPrDiffstat,
   readPrFiles,
   readPrState,
   readStaleReminder,
   removeOpenPr,
   savePrFiles,
+  savePrDiffstat,
   savePrState,
   scheduledScope,
   spendForgetProposal,
   takeOverlapClaim,
   upsertOpenPr,
   writeAuditCache,
+  writeBriefAtOpen,
   writeCutOffMarker,
   writeForgetAudit,
   writeForgetProposal,
   writeGuideCache,
+  writeLastDiffHash,
   writeOpenPrIndexState,
   writeOverlapComment,
   writeStaleReminder,
@@ -267,6 +276,120 @@ beforeEach(() => {
   fake.switches.vanishOnGet = false;
   fake.switches.onSet = null;
   fake.switches.onGet = null;
+});
+
+describe('kvsStore — the brief at the open, the changed files and the last diff', () => {
+  /** The brief a pull request carried when it was opened. */
+  const brief = {
+    digest: 'abcdef123456',
+    criteria: ['The gate holds a merge'],
+    compiledAt: '2026-12-01T09:00:00.000Z',
+  };
+
+  /** The files a pull request changed, with the churn of each. */
+  const files = [
+    { path: 'src/core/mergeGate.ts', status: 'modified' as const, linesAdded: 40, linesRemoved: 10 },
+    { path: 'src/core/guards.ts', status: 'added' as const, linesAdded: 5, linesRemoved: 0 },
+  ];
+
+  it('keeps the brief of the open and reads it back', async () => {
+    await writeBriefAtOpen(eventScope(EVENT), REPO, 7, brief);
+
+    expect(await readBriefAtOpen(REPO, 7)).toEqual({ kind: 'found', brief });
+  });
+
+  it('keeps the brief of the open once, and never overwrites it', async () => {
+    await writeBriefAtOpen(eventScope(EVENT), REPO, 7, brief);
+    const writesAfterFirst = fake.counters.writes;
+
+    await writeBriefAtOpen(eventScope(EVENT), REPO, 7, {
+      ...brief,
+      criteria: ['The gate holds a merge', 'The gate records the hold'],
+    });
+
+    // The snapshot is the brief as it read when the pull request was
+    // opened: a later check does not get to say what it was.
+    expect(fake.counters.writes).toBe(writesAfterFirst);
+    const stored = await readBriefAtOpen(REPO, 7);
+    expect(stored.kind).toBe('found');
+    if (stored.kind !== 'found') return;
+    expect(stored.brief.criteria).toEqual(['The gate holds a merge']);
+  });
+
+  it('says that there is no brief at the open', async () => {
+    expect(await readBriefAtOpen(REPO, 7)).toEqual({ kind: 'missing' });
+  });
+
+  it('says so when the brief at the open cannot be read', async () => {
+    fake.unreadableKeys.add(prBriefAtOpenKey(REPO, 7));
+
+    const read = await readBriefAtOpen(REPO, 7);
+
+    expect(read.kind).toBe('unavailable');
+  });
+
+  it('says so when the stored brief at the open is not the shape this module writes', async () => {
+    fake.store.set(prBriefAtOpenKey(REPO, 7), { digest: 'abcdef123456' });
+
+    const read = await readBriefAtOpen(REPO, 7);
+
+    expect(read.kind).toBe('unreadable');
+  });
+
+  it('keeps the changed files with their churn and reads them back', async () => {
+    await savePrDiffstat(eventScope(EVENT), REPO, 7, files);
+
+    expect(await readPrDiffstat(REPO, 7)).toEqual({ kind: 'found', files });
+  });
+
+  it('does not write the same list of files twice', async () => {
+    await savePrDiffstat(eventScope(EVENT), REPO, 7, files);
+    const writesAfterFirst = fake.counters.writes;
+
+    await savePrDiffstat(eventScope(EVENT), REPO, 7, files);
+
+    expect(fake.counters.writes).toBe(writesAfterFirst);
+  });
+
+  it('says that there are no changed files', async () => {
+    expect(await readPrDiffstat(REPO, 7)).toEqual({ kind: 'missing' });
+  });
+
+  it('says so when the stored list of files is not the shape this module writes', async () => {
+    fake.store.set(prDiffstatKey(REPO, 7), [{ path: 'src/a.ts' }]);
+
+    const read = await readPrDiffstat(REPO, 7);
+
+    expect(read.kind).toBe('unreadable');
+  });
+
+  it('keeps the hash of the last diff and reads it back', async () => {
+    await writeLastDiffHash(eventScope(EVENT), REPO, 7, 'diff-hash-of-the-pull-request');
+
+    expect(await readLastDiffHash(REPO, 7)).toBe('diff-hash-of-the-pull-request');
+  });
+
+  it('says that it knows no hash when the store holds none', async () => {
+    expect(await readLastDiffHash(REPO, 7)).toBeNull();
+  });
+
+  it('says that it knows no hash when the store cannot be reached', async () => {
+    fake.unreadableKeys.add(prLastDiffHashKey(REPO, 7));
+
+    expect(await readLastDiffHash(REPO, 7)).toBeNull();
+  });
+
+  it('takes the three new keys away when the pull request goes', async () => {
+    await writeBriefAtOpen(eventScope(EVENT), REPO, 7, brief);
+    await savePrDiffstat(eventScope(EVENT), REPO, 7, files);
+    await writeLastDiffHash(eventScope(EVENT), REPO, 7, 'diff-hash-of-the-pull-request');
+
+    await cleanupPullRequest(eventScope(EVENT), REPO, 7);
+
+    expect(await readBriefAtOpen(REPO, 7)).toEqual({ kind: 'missing' });
+    expect(await readPrDiffstat(REPO, 7)).toEqual({ kind: 'missing' });
+    expect(await readLastDiffHash(REPO, 7)).toBeNull();
+  });
 });
 
 describe('kvsStore — keys', () => {

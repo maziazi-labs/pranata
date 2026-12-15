@@ -315,6 +315,25 @@ function resolvePath(section: DiffSection): string {
 }
 
 /**
+ * Why a path is removed from a diff, when the path alone says so.
+ *
+ * The rules are the ones {@link filterCleanDiff} applies: a lockfile, a
+ * generated file and a vendored file carry no signal, whatever the diff
+ * holds of them. A caller that holds a **list of paths** and not a diff —
+ * the ranking of the changed files — uses this to leave out the same files
+ * the filter would have left out.
+ *
+ * A binary file is not told apart here: only the diff says that a file
+ * holds binary content, and a path never says it.
+ *
+ * @param path the path of the file
+ * @returns the reason the file is removed, or `undefined` when it survives
+ */
+export function dropReasonForPath(path: string): DropReason | undefined {
+  return dropReasonFor(path, false);
+}
+
+/**
  * The old and the new path of a rename, when the diff names them.
  *
  * A pure rename carries no `---`/`+++` pair and no hunk, so its paths are

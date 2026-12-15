@@ -42,6 +42,7 @@ import ForgeReconciler, {
 import type { PanelPayload } from '../../../../src/core/panelContext';
 import {
   FORGET_BUTTON_CONFIRM,
+  FORGET_BUTTON_MANAGE_TRAIL,
   forgetCanConfirm,
   forgetOffers,
   forgetProposeLabel,
@@ -88,6 +89,10 @@ const App = () => {
   const [forget, setForget] = React.useState<ForgetSurfaceView | null>(null);
   const [forgetFailure, setForgetFailure] = React.useState<string | null>(null);
   const [forgetting, setForgetting] = React.useState(false);
+  // The controls of the trail data are behind a button: a panel that
+  // renders does not ask what would be removed, and the app answers that
+  // only when a person opened the controls.
+  const [managing, setManaging] = React.useState(false);
   // The sentence the page has is the one that says the run could not be
   // answered. It has a slot of its own, so that a read that arrives later
   // cannot erase it.
@@ -115,21 +120,52 @@ const App = () => {
       if (!alive.current) return;
       setSlots((current) => slotsAfter(current, { kind: 'read', answer: loaded.answer }));
       setFailed(loaded.failed);
-      // The forget surface is asked as well: it is the second thing the
-      // panel offers, and it is asked even when the check could not answer.
-      const loadedForget = await loadAnswer(() => askForgetSurface(target));
-      if (!alive.current) return;
-      if (loadedForget.answer === null) {
-        setForgetFailure(REASON_FORGET_FAILED);
-      } else {
-        setForget((current) => forgetAfterAnswer(current, loadedForget.answer));
-      }
     };
     void load();
     return () => {
       alive.current = false;
     };
   }, []);
+
+  /**
+   * Opens the controls of the trail data, and asks what would be removed.
+   *
+   * The ask is made **here** and nowhere else: a panel that renders does
+   * not ask what would be removed, and the answer comes when a person asked
+   * for it. A second opening of the controls does not ask again — the
+   * answer is already on the screen.
+   */
+  const openTrailData = async (): Promise<void> => {
+    setManaging(true);
+    if (forget !== null) {
+      return;
+    }
+    setForgetting(true);
+    setForgetFailure(null);
+    const loaded = await loadAnswer(() => askForgetSurface(payload));
+    // The panel may have been taken off the screen while the press was in
+    // flight: the answer has nobody to show it to, and nothing is written.
+    if (!alive.current) return;
+    if (loaded.answer === null) {
+      setForgetFailure(REASON_FORGET_FAILED);
+    } else {
+      setForget((current) => forgetAfterAnswer(current, loaded.answer));
+    }
+    setForgetting(false);
+  };
+
+  /**
+   * Opens or closes the controls of the trail data.
+   */
+  const toggleTrailData = async (): Promise<void> => {
+    if (managing) {
+      // Closing the controls asks nothing: the answer stays on the screen,
+      // and the app is not troubled until a person asks again.
+      setManaging(false);
+      return;
+    }
+    await openTrailData();
+  };
 
   /** Asks the server to run the check again. */
   const runCheck = async (): Promise<void> => {
@@ -249,9 +285,12 @@ const App = () => {
         <Button isDisabled={!isIdle} onClick={() => void runCheck()}>
           {PANEL_BUTTON_RUN_CHECK}
         </Button>
+        <Button isDisabled={!isIdle} onClick={() => void toggleTrailData()}>
+          {FORGET_BUTTON_MANAGE_TRAIL}
+        </Button>
       </Inline>
 
-      {forget !== null && (
+      {managing && forget !== null && (
         <Stack space="space.100">
           <Text>{forget.sentence}</Text>
           {forgetOffers(forget) && (
@@ -294,7 +333,7 @@ const App = () => {
         </Stack>
       )}
 
-      {forgetFailure !== null && (
+      {managing && forgetFailure !== null && (
         <SectionMessage appearance="information">{forgetFailure}</SectionMessage>
       )}
 

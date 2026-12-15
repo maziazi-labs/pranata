@@ -77,7 +77,7 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 |---|---|
 | the pull request panel | reads the verdict, the things to fix, and what could not be told |
 | the pull request card | the same verdict in a badge and one sentence |
-| the **Lead modal** | reads the reading guide, and shows the drift **marked unreadable**, **proposes** a decision, then **confirms** it in a second click |
+| the **Lead modal** | reads the reading guide, and shows the drift of the requirements, **proposes** a decision, then **confirms** it in a second click |
 | the **merge gate** | the only surface that may stop a merge |
 | the **Pranata Trace** panel on a Jira issue | names the likely owner, shows the workload, offers **Assign to the owner** |
 
@@ -110,10 +110,15 @@ the thing we asked for?**
   `apps/bitbucket/src/modules/decide/requirementDrift.ts`, and the modal
   offers to **split** the new requirement into its own pull request, so a
   release is not held for a change that was never asked for.
-  **In the pull request app the drift is `unknown` today:** that app declares
-  no Jira scope, so the ticket cannot be read, and the modal says *"Couldn't
-  tell the drift — the ticket could not be read."* The criteria reach that app
-  as the brief, carried by a person into the description of the pull request.
+  **In the pull request app the drift is read from the brief:** that app
+  declares no Jira scope, so the ticket cannot be read, and the criteria
+  reach the app as the brief, carried by a person into the description of
+  the pull request. The **first check** that finds a brief keeps it as the
+  brief of the open, and the modal compares the brief of the description now
+  against that snapshot — so the drift is **known** where the criteria can be
+  placed, and `unknown` where they cannot: no brief in the description, no
+  moment of its compilation, or no snapshot of the open for a brief compiled
+  after the pull request was opened.
 - The bug history of a file is meant to raise the weight of that file in the
   **next** pull request that touches it, so the history of what went wrong is
   an input to the next decision, not a report that is read once
@@ -311,7 +316,7 @@ of the repository; a path that names another document is relative to this one.
 | a pull request named on the Jira issue panel | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment | `apps/site/src/modules/trace/README.md` |
 | any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
 | the arrow from a filed bug to the next pull request | **half of it closes**: the pull request app leaves the trail of a merged pull request in one comment on the pull request, a person carries it into the description of the ticket, and the site app writes its own copy of the ownership, records the attribution of the bug to the pull request that probably caused it and writes the history of the files — in the site app's own database. The ranking that weighs that history is in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it: the platform gives the two apps two databases, so the ranking weighs the history of no file today | `../CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
-| the drift of a requirement in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the modal says *"Couldn't tell the drift — the ticket could not be read."* The criteria reach that app as the brief, carried by a person into the description of the pull request; the split is what the modal offers when the drift is known | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
+| the drift of the **comments** of a ticket in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the comments of the ticket are not drift there. The **criteria** reach the app as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 
 ## 9. The form, field by field
 

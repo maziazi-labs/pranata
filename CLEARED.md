@@ -37,8 +37,8 @@ One pull request, four surfaces, one loop that is meant to close on itself.
                     the drift  ◄──  a requirement that changed  ──►  the split
                  (requirement vs. code)                          (new requirement,
                                                                   separate pull request)
-                          ↑ the drift is unknown in the pull
-                            request app today — see below
+                          ↑ the drift is read from the brief, against
+                            the brief of the open — see below
                                                                         │
                             ┌───────────────────────────────────────────┘
                             ▼
@@ -51,9 +51,9 @@ One pull request, four surfaces, one loop that is meant to close on itself.
 ```
 
 The drift arrow is drawn with the same honesty as the last one: **the pull
-request app cannot read the ticket, so the drift is `unknown` there** — the
-criteria reach that app as the brief, carried by a person into the pull
-request description, and not by reading Jira (§ 3).
+request app cannot read the ticket, so the drift is read from the brief**
+instead — the criteria reach that app as the brief, carried by a person into
+the pull request description, and not by reading Jira (§ 3).
 
 The last arrow is the part that is not a code review tool: a bug that is
 reported against a file raises the weight of that file in the **next** pull
@@ -126,24 +126,30 @@ in §7.
 |---|---|---|---|
 | The panel of a pull request | `bitbucket:repoPullRequestOverviewPanel` | Bitbucket | the verdict, the things to fix, and what it could not tell |
 | The card of a pull request | `bitbucket:repoPullRequestCard` | Bitbucket | the same verdict in a badge and one sentence |
-| The Lead's modal | `bitbucket:repoPullRequestAction` | Bitbucket | the reading guide, the drift **marked unreadable**, and the two clicks |
+| The Lead's modal | `bitbucket:repoPullRequestAction` | Bitbucket | the reading guide, the drift of the requirements, and the two clicks |
 | The merge gate | `bitbucket:mergeCheck` | Bitbucket | the only surface that may stop a merge |
 | The bug panel of a Jira issue | `jira:issuePanel` | Site | the likely owner of a bug, their workload, and the one click that assigns it |
 | The brief panel of a Jira issue | `jira:issuePanel` (`pranata-pr-brief`) | Site | the compiled brief, to be pasted into the pull request |
 | The Rovo agent | `rovo:agent` | Bitbucket | one question answered from the same verdict the panel shows |
 | The MCP server | `rovo:mcp` | both | four read-only tools (`get-pr-clearance`, `get-reading-guide`, `find-probable-cause`, `compile-pr-brief`) |
 
-**The drift is `unknown` in the pull request app, and the surface says so.**
+**The drift is read from the brief, against the brief of the open.**
 The pull request app declares **no Jira scope** — `read:pullrequest:bitbucket`,
 `write:pullrequest:bitbucket`, `read:repository:bitbucket` and
 `storage:app` — so the read of a ticket always fails
-(`apps/bitbucket/src/api/jira.ts`), and the Lead's modal answers *"Couldn't
-tell the drift — the ticket could not be read."*
-(`src/core/decideModal.ts`). The criteria reach that app as the **brief**,
-carried by a person into the description of the pull request, and not by
-reading Jira. **Approve & split the rest** is what the modal offers when the
-drift is known; today the drift is never known there, so the split carries
-what the Lead writes rather than a drift the app computed.
+(`apps/bitbucket/src/api/jira.ts`). The criteria reach that app as the
+**brief**, carried by a person into the description of the pull request, and
+not by reading Jira. The **first check** that finds a brief keeps it as the
+brief of the open (`pr:{repo}:{id}:briefAtOpen`), and the Lead's modal
+compares the brief of the description now against that snapshot
+(`apps/bitbucket/src/modules/decide/modal.ts`). The drift is therefore
+**known** where the criteria can be placed, and it stays `unknown` where they
+cannot: the description carries no brief (the ticket cannot be read), the
+brief carries no moment of its compilation, or the snapshot of the open is
+missing while the brief was compiled after the pull request was opened —
+then the modal says so rather than guessing.
+**Approve & split the rest** is what the modal offers when the drift is
+known, and the split carries the criteria that drifted.
 
 ## 4. The verdict, and the gate
 

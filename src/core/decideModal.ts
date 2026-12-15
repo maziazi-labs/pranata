@@ -59,6 +59,15 @@ export const LEAD_ACTION_CONFIRM = 'confirm';
 export const LEAD_ACTION_CANCEL = 'cancel';
 
 /**
+ * The name of the action that writes the reading guide of the pull request.
+ *
+ * The guide is the one output of this app that costs a credit, so it is
+ * never written on its own: a person presses the button, and the press is
+ * what asks the model.
+ */
+export const LEAD_ACTION_GENERATE_GUIDE = 'generate-guide';
+
+/**
  * The actions the modal's own buttons press.
  *
  * It is the **closed set** of them: a request that names another action is
@@ -72,6 +81,7 @@ export const LEAD_MODAL_ACTIONS: readonly string[] = [
   LEAD_ACTION_SAVE_DRAFT,
   LEAD_ACTION_CONFIRM,
   LEAD_ACTION_CANCEL,
+  LEAD_ACTION_GENERATE_GUIDE,
 ];
 
 /**
@@ -79,10 +89,14 @@ export const LEAD_MODAL_ACTIONS: readonly string[] = [
  *
  * A proposal writes nothing at all, a cancel writes nothing, and the save of
  * a draft writes nothing outside the modal either — the draft is held by the
- * page. The confirmation is the only one that writes, and it is the only one
- * the store gives a scope for.
+ * page. The confirmation writes the decision, and the writing of the reading
+ * guide writes the cache the guide is kept in: both are writes, and both
+ * need a scope of their own.
  */
-export const LEAD_MODAL_WRITE_ACTIONS: readonly string[] = [LEAD_ACTION_CONFIRM];
+export const LEAD_MODAL_WRITE_ACTIONS: readonly string[] = [
+  LEAD_ACTION_CONFIRM,
+  LEAD_ACTION_GENERATE_GUIDE,
+];
 
 /**
  * The definitions of the server that the actions of the modal ask.
@@ -98,6 +112,7 @@ export const LEAD_MODAL_DEFINITIONS: Record<string, string> = {
   [LEAD_ACTION_SAVE_DRAFT]: 'saveLeadDraft',
   [LEAD_ACTION_CANCEL]: 'cancelLeadModal',
   [LEAD_ACTION_CONFIRM]: 'confirmLeadAction',
+  [LEAD_ACTION_GENERATE_GUIDE]: 'generateReadingGuide',
 };
 
 /**
@@ -296,12 +311,31 @@ export interface LeadModalDriftNotice {
  * The notices and the reason live side by side: a ticket that changed after
  * the pull request was opened may carry a notice **and** a reason, and
  * neither replaces the other.
+ *
+ * The **criteria** are the acceptance criteria that drifted — the ones the
+ * ticket holds now and did not hold when the pull request was opened. They
+ * are what a split is built of, so they are carried here and not only in the
+ * sentence of a notice.
  */
 export interface LeadModalDrift {
   /** What the drift is, one notice per change. */
   notices: LeadModalDriftNotice[];
   /** What could not be told, when something could not be told. */
   reason: string | null;
+  /**
+   * The acceptance criteria that drifted, when the drift is of criteria.
+   *
+   * The list is empty when the drift is of another kind, and when there is
+   * no drift at all.
+   */
+  criteria: string[];
+  /**
+   * Whether the app could tell the drift.
+   *
+   * `false` when the drift could not be read at all: the panel then says
+   * that it could not tell, and says nothing about there being no drift.
+   */
+  read: boolean;
 }
 
 /**
@@ -384,6 +418,7 @@ export const LEAD_BUTTON_PROPOSE_FIX = 'Send back with fix plan';
 export const LEAD_BUTTON_SAVE_DRAFT = 'Save the draft';
 export const LEAD_BUTTON_CONFIRM = 'Confirm';
 export const LEAD_BUTTON_CANCEL = 'Cancel';
+export const LEAD_BUTTON_GENERATE_GUIDE = 'Generate reading guide';
 
 /**
  * The label of a button of the modal.
@@ -403,9 +438,25 @@ export function leadModalButtonLabel(action: string): string | null {
       return LEAD_BUTTON_CONFIRM;
     case LEAD_ACTION_CANCEL:
       return LEAD_BUTTON_CANCEL;
+    case LEAD_ACTION_GENERATE_GUIDE:
+      return LEAD_BUTTON_GENERATE_GUIDE;
     default:
       return null;
   }
+}
+
+/**
+ * The action that writes the reading guide, when the modal has one to write.
+ *
+ * The guide is written **only** when there is none: a modal that shows a
+ * guide has nothing to write, and a button that would write it again is a
+ * button that costs a credit for the same answer.
+ *
+ * @param view the view the modal shows
+ * @returns the name of the action, or `null` when there is nothing to write
+ */
+export function leadModalGuideAction(view: LeadModalView): string | null {
+  return view.guide.kind === 'unknown' ? LEAD_ACTION_GENERATE_GUIDE : null;
 }
 
 /**
@@ -454,6 +505,10 @@ export const REASON_MODAL_NO_TARGET =
   "Couldn't open the modal — the app could not tell which pull request it is about.";
 export const REASON_MODAL_NO_GUIDE =
   'No reading guide yet — the app has not written one for this pull request.';
+export const REASON_MODAL_NO_DIFF =
+  "Couldn't build the reading guide — the changes of the pull request could not be read.";
+export const REASON_MODAL_NO_FILES =
+  "Couldn't build the reading guide — the changed files of the pull request could not be read.";
 export const REASON_MODAL_NO_STATE =
   'No check yet — Pranata has not checked this pull request.';
 export const REASON_MODAL_STATE_UNREADABLE =
@@ -482,6 +537,7 @@ export const REASON_MODAL_UNVERIFIED =
   "Couldn't open the modal — the app could not check your access to this pull request.";
 export const REASON_MODAL_DRIFT_UNREADABLE =
   "Couldn't tell the drift — the ticket could not be read.";
+export const REASON_MODAL_NO_DRIFT = 'No requirement drift detected.';
 export const REASON_MODAL_DRAFT_CHANGED =
   'Nothing was done — the draft changed before it was confirmed.';
 export const REASON_MODAL_NO_DRAFT =

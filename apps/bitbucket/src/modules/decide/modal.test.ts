@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { confirmLeadAction, proposeLeadAction, readLeadModal } from './modal';
+import {
+  confirmLeadAction,
+  generateReadingGuide,
+  proposeLeadAction,
+  readLeadModal,
+} from './modal';
 import type { LeadModalTarget } from './modal';
 import { proposeSplitOrFixPlan } from './leadActions';
 import {
@@ -14,14 +19,26 @@ import {
   postPullRequestComment,
   readPullRequest,
   readPullRequestDiff,
+  readPullRequestDiffstat,
 } from '../../api/bitbucket';
 import { pickAcceptanceCriteriaField, readJiraComments, readJiraIssue } from '../../api/jira';
-import { readGuideCache, readPrState, savePrState } from '../../../../../src/data/kvsStore';
+import {
+  readBriefAtOpen,
+  readGuideCache,
+  readPrState,
+  savePrState,
+  writeLastDiffHash,
+} from '../../../../../src/data/kvsStore';
 import type { CacheRead, WriteScope } from '../../../../../src/data/kvsStore';
+import { readBugHistory } from '../../../../../src/data/ownershipRepo';
+import { runReadingGuide } from './readingGuide';
+import { REASON_DRIFT_CRITERIA_TIME_UNKNOWN } from './requirementDrift';
+import { formatPrBrief } from '../../../../../src/core/pranataBrief';
 
 vi.mock('../../api/bitbucket', () => ({
   readPullRequest: vi.fn(),
   readPullRequestDiff: vi.fn(),
+  readPullRequestDiffstat: vi.fn(),
   approvePullRequest: vi.fn(),
   postPullRequestComment: vi.fn(),
 }));
@@ -36,6 +53,12 @@ vi.mock('../../../../../src/data/kvsStore', () => ({
   readPrState: vi.fn(),
   readGuideCache: vi.fn(),
   savePrState: vi.fn(),
+  readBriefAtOpen: vi.fn(),
+  writeLastDiffHash: vi.fn(),
+}));
+
+vi.mock('../../../../../src/data/ownershipRepo', () => ({
+  readBugHistory: vi.fn(),
 }));
 
 // The reading guide module reaches the reasoning layer, and the reasoning
@@ -43,6 +66,7 @@ vi.mock('../../../../../src/data/kvsStore', () => ({
 // cache, and the cache is stood for here.
 vi.mock('./readingGuide', () => ({
   cachedReadingGuideParser: vi.fn(),
+  runReadingGuide: vi.fn(),
 }));
 
 /** The pull request the modal is about. */
@@ -104,6 +128,7 @@ function guideHit(): CacheRead<unknown> {
 beforeEach(() => {
   vi.mocked(readPullRequest).mockReset();
   vi.mocked(readPullRequestDiff).mockReset();
+  vi.mocked(readPullRequestDiffstat).mockReset();
   vi.mocked(approvePullRequest).mockReset();
   vi.mocked(postPullRequestComment).mockReset();
   vi.mocked(readJiraIssue).mockReset();
@@ -112,6 +137,10 @@ beforeEach(() => {
   vi.mocked(readGuideCache).mockReset();
   vi.mocked(readPrState).mockReset();
   vi.mocked(savePrState).mockReset();
+  vi.mocked(readBriefAtOpen).mockReset();
+  vi.mocked(writeLastDiffHash).mockReset();
+  vi.mocked(readBugHistory).mockReset();
+  vi.mocked(runReadingGuide).mockReset();
 
   vi.mocked(readPullRequest).mockResolvedValue(pull);
   vi.mocked(readPullRequestDiff).mockResolvedValue({
@@ -119,8 +148,31 @@ beforeEach(() => {
     status: 200,
     value: 'diff --git a/src/gate.ts b/src/gate.ts',
   });
+  vi.mocked(readPullRequestDiffstat).mockResolvedValue({
+    ok: true,
+    status: 200,
+    value: {
+      files: [
+        { path: 'src/gate.ts', status: 'modified', linesAdded: 10, linesRemoved: 2 },
+      ],
+      complete: true,
+    },
+  });
   vi.mocked(readPrState).mockResolvedValue(state);
   vi.mocked(readGuideCache).mockResolvedValue(guideHit());
+  vi.mocked(readBriefAtOpen).mockResolvedValue({ kind: 'missing' });
+  vi.mocked(writeLastDiffHash).mockResolvedValue({ expiryScheduled: true });
+  vi.mocked(readBugHistory).mockResolvedValue([]);
+  vi.mocked(runReadingGuide).mockResolvedValue({
+    guide: {
+      summary: 'Read the gate first.',
+      entries: [{ path: 'src/gate.ts', lookFor: 'the hold', question: 'Does it hold?' }],
+    },
+    outcome: 'answered',
+    fromCache: false,
+    order: ['src/gate.ts'],
+    degradations: [],
+  });
   vi.mocked(readJiraIssue).mockResolvedValue({
     ok: true,
     status: 200,
@@ -208,6 +260,212 @@ describe('reading the modal', () => {
 
     expect(view.drift.notices).toHaveLength(1);
     expect(view.drift.notices[0]?.kind).toBe('comment-added');
+  });
+});
+
+describe('writing the reading guide', () => {
+  it('writes the guide and the hash of the diff it is the guide of', async () => {
+    const view = await generateReadingGuide(
+      target,
+      scope,
+      Date.parse('2026-12-02T10:00:00.000Z'),
+    );
+
+    expect(view.guide.kind).toBe('known');
+    if (view.guide.kind !== 'known') return;
+    expect(view.guide.summary).toBe('Read the gate first.');
+    // The run is made against the hash of the **filtered** diff: the guide
+    // is cached under that hash, and the pointer says which diff it is the
+    // guide of.
+    expect(runReadingGuide).toHaveBeenCalledWith(
+      expect.objectContaining({ diffHash: expect.any(String) }),
+    );
+    const hash = vi.mocked(runReadingGuide).mock.calls[0]?.[0]?.diffHash;
+    expect(writeLastDiffHash).toHaveBeenCalledWith(scope, 'repo-uuid-1', 7, hash);
+  });
+
+  it('says that there is no guide when the diff could not be read', async () => {
+    vi.mocked(readPullRequestDiff).mockResolvedValue({
+      ok: false,
+      failure: { code: 'unreadable', status: null },
+    });
+
+    const view = await generateReadingGuide(target, scope);
+
+    expect(view.guide.kind).toBe('unknown');
+    expect(runReadingGuide).not.toHaveBeenCalled();
+    expect(writeLastDiffHash).not.toHaveBeenCalled();
+  });
+
+  it('writes no hash when the run produced no guide', async () => {
+    vi.mocked(readGuideCache).mockResolvedValue({ kind: 'miss' });
+    vi.mocked(runReadingGuide).mockResolvedValue({
+      guide: null,
+      outcome: 'unknown',
+      fromCache: false,
+      order: [],
+      degradations: [{ status: 'unknown', reason: REASON_MODAL_NO_GUIDE }],
+    });
+
+    const view = await generateReadingGuide(target, scope);
+
+    expect(view.guide.kind).toBe('unknown');
+    expect(writeLastDiffHash).not.toHaveBeenCalled();
+  });
+});
+
+describe('the drift of the brief', () => {
+  /** The brief a description carries, as the site app compiled it. */
+  function briefOf(criteria: string[], compiledAt: string): string {
+    return formatPrBrief({
+      issueKey: 'PROJ-114',
+      acceptanceCriteria: criteria,
+      rules: [],
+      compiledAt,
+    });
+  }
+
+  it('says that the criteria drifted when the brief changed after the open', async () => {
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: briefOf(
+          ['The gate holds a merge', 'The gate records the hold'],
+          '2026-12-02T09:00:00.000Z',
+        ),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({
+      kind: 'found',
+      brief: {
+        digest: 'abcdef123456',
+        criteria: ['The gate holds a merge'],
+        compiledAt: '2026-12-01T09:00:00.000Z',
+      },
+    });
+
+    const view = await readLeadModal(target);
+
+    expect(view.drift.read).toBe(true);
+    expect(view.drift.notices).toHaveLength(1);
+    expect(view.drift.notices[0]?.kind).toBe('criteria-changed');
+    // The criteria that drifted are carried as criteria, not as a sentence.
+    expect(view.drift.criteria).toEqual(['The gate records the hold']);
+  });
+
+  it('seeds the lines of a split with the criteria that drifted', async () => {
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: briefOf(
+          ['The gate holds a merge', 'The gate records the hold'],
+          '2026-12-02T09:00:00.000Z',
+        ),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({
+      kind: 'found',
+      brief: {
+        digest: 'abcdef123456',
+        criteria: ['The gate holds a merge'],
+        compiledAt: '2026-12-01T09:00:00.000Z',
+      },
+    });
+
+    const view = await proposeLeadAction({ target, intent: 'split', lines: null, owner: null });
+
+    expect(view.draft?.lines).toEqual(['The gate records the hold']);
+  });
+
+  it('carries no criteria when the detector found no drift', async () => {
+    // The brief was compiled **before** the pull request was opened: the
+    // criteria the diff was written against are the criteria the brief
+    // holds now, and the detector says there is no drift. The modal says
+    // the same — it must not offer a split of a drift it did not find.
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: briefOf(
+          ['The gate holds a merge', 'The gate records the hold'],
+          '2026-12-01T09:00:00.000Z',
+        ),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({
+      kind: 'found',
+      brief: {
+        digest: 'abcdef123456',
+        criteria: ['The gate holds a merge'],
+        compiledAt: '2026-12-01T09:00:00.000Z',
+      },
+    });
+
+    const view = await readLeadModal(target);
+
+    expect(view.drift.read).toBe(true);
+    expect(view.drift.notices).toEqual([]);
+    expect(view.drift.criteria).toEqual([]);
+  });
+
+  it('says that it could not tell when there is no snapshot of the open', async () => {
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: briefOf(['The gate holds a merge'], '2026-12-02T09:00:00.000Z'),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({ kind: 'missing' });
+
+    const view = await readLeadModal(target);
+
+    // The drift of the criteria cannot be told without the snapshot of the
+    // open, and the app says that instead of saying that there is no drift.
+    expect(view.drift.read).toBe(false);
+    expect(view.drift.criteria).toEqual([]);
+  });
+
+  it('says that it could not tell when the brief carries no moment of its compilation', async () => {
+    // A brief that was written by hand carries no moment of its compilation:
+    // the moment its criteria were written is not known, and the moment the
+    // snapshot was compiled is the moment of **another** brief. The app says
+    // that it could not tell, instead of saying that the criteria did not
+    // drift — the two are not the same answer.
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: [
+          '<!-- pranata:brief:v1 issue=PROJ-114 digest=abcdef123456 -->',
+          '## Acceptance Criteria (PROJ-114)',
+          '- The gate holds a merge',
+          '- The gate records the hold',
+          '<!-- /pranata:brief -->',
+        ].join('\n'),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({
+      kind: 'found',
+      brief: {
+        digest: 'abcdef123456',
+        criteria: ['The gate holds a merge'],
+        compiledAt: '2026-12-01T09:00:00.000Z',
+      },
+    });
+
+    const view = await readLeadModal(target);
+
+    expect(view.drift.read).toBe(false);
+    expect(view.drift.reason).toBe(REASON_DRIFT_CRITERIA_TIME_UNKNOWN);
+    expect(view.drift.criteria).toEqual([]);
   });
 });
 
