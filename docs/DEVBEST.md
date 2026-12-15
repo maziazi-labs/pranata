@@ -187,12 +187,12 @@ into is `docs/MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`
   pull requests holds no site scope at all, and the app that reads the site
   holds no pull request scope.
 - **A judge can check the claim of honesty itself:** the **Pranata Trace**
-  panel of a Jira issue names **no pull request of the pull request app** —
-  the site app may not read Bitbucket at all. It names only the pull request
-  **this app traced the bug to**, out of its own `delivery_event` table and
-  its own `pr_ownership` rows (`apps/site/src/modules/trace/bugPanel.ts`,
-  `src/core/bugTrace.ts`), and it answers the question it *can* answer: who
-  likely owns this bug.
+  panel of a Jira issue reads **no pull request live from Bitbucket** — the
+  site app may not read Bitbucket at all. It names a pull request **only when
+  this app traced the bug to one itself**, out of its own `delivery_event`
+  table and its own `pr_ownership` rows
+  (`apps/site/src/modules/trace/bugPanel.ts`, `src/core/bugTrace.ts`), and it
+  answers the question it *can* answer: who likely owns this bug.
 
 ## 6. Presentation (20%)
 
