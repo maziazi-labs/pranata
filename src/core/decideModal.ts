@@ -458,6 +458,28 @@ export const REASON_MODAL_NO_STATE =
   'No check yet — Pranata has not checked this pull request.';
 export const REASON_MODAL_STATE_UNREADABLE =
   "Couldn't open the modal — the app could not read what it remembers about this pull request.";
+/**
+ * The person may not read this pull request.
+ *
+ * The modal answers about a pull request, and it answers it to a person. The
+ * app holds the site's own read permission, so a read made as the app would
+ * say yes to everybody — the modal asks the platform as the **person**
+ * instead, and a pull request that person may not see is one sentence.
+ *
+ * The sentence says nothing about the pull request: a pull request that is
+ * not there and a pull request the person may not see are the same answer.
+ */
+export const REASON_MODAL_REFUSED =
+  "Couldn't open the modal — this pull request is not available to you.";
+/**
+ * The app could not check whether the person may read this pull request.
+ *
+ * The platform did not answer, so nothing is known about this person's
+ * permission. It is not a refusal: the modal says that the check did not
+ * happen rather than pretending the person was turned away.
+ */
+export const REASON_MODAL_UNVERIFIED =
+  "Couldn't open the modal — the app could not check your access to this pull request.";
 export const REASON_MODAL_DRIFT_UNREADABLE =
   "Couldn't tell the drift — the ticket could not be read.";
 export const REASON_MODAL_DRAFT_CHANGED =

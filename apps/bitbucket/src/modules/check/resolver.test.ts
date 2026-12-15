@@ -7,7 +7,9 @@ import {
   PANEL_BADGE_HOLDING,
   PANEL_BADGE_UNKNOWN,
   REASON_PANEL_NO_TARGET,
+  REASON_PANEL_REFUSED,
   REASON_PANEL_RUN_FAILED,
+  REASON_PANEL_UNVERIFIED,
 } from './reasons';
 import { PANEL_ACTION_FIELD, PANEL_ACTION_RUN_CHECK, PANEL_PRESS_ACTIONS } from '../../../../../src/core/panelContext';
 import type * as PanelModule from './panel';
@@ -39,6 +41,15 @@ const fake = vi.hoisted(() => ({
   },
 }));
 
+/**
+ * The workspace of the site, as the context of the platform spells it.
+ *
+ * The context of a panel carries the workspace under `workspaceId` — the uuid
+ * of the workspace, spelled with the braces the platform spells it with
+ * (measured on the development site on 2026-12-01).
+ */
+const WORKSPACE = vi.hoisted(() => '{11111111-2222-4333-8444-555555555555}');
+
 vi.mock('@forge/kvs', () => ({
   kvs: fake.kvs,
   WhereConditions: {
@@ -59,6 +70,26 @@ vi.mock('./pipeline', () => ({
     written: false,
     degradations: [],
   }),
+}));
+
+/**
+ * The access guard, stood in for.
+ *
+ * The guard asks the platform — **as the person** — whether the person may
+ * read the pull request. The stand-in answers what the test arranged, so
+ * the resolver's own rule (ask before anything is read) is what is under
+ * test here.
+ */
+const access = vi.hoisted(() => ({
+  result: 'allowed' as 'allowed' | 'refused' | 'unverified',
+  workspace: undefined as string | undefined,
+}));
+
+vi.mock('../readAccess', () => ({
+  readAccessOf: async (_repoUuid: string, _prId: number, workspace?: string) => {
+    access.workspace = workspace;
+    return access.result;
+  },
 }));
 
 /** The panel module, stood in for. */
@@ -128,6 +159,7 @@ function request(
 /** The context of a pull request panel. */
 function context(prId: number = 7): Record<string, unknown> {
   return {
+    workspaceId: WORKSPACE,
     extension: {
       pullRequest: { id: prId },
       repository: { uuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}' },
@@ -153,6 +185,8 @@ async function answerOf(
 beforeEach(() => {
   panelModule.reads.length = 0;
   panelModule.runs.length = 0;
+  access.result = 'allowed';
+  access.workspace = undefined;
 });
 
 describe('reading the state of a pull request', () => {
@@ -163,22 +197,25 @@ describe('reading the state of a pull request', () => {
     expect(panelModule.reads[0]).toEqual({
       repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
       prId: 7,
+      workspace: WORKSPACE,
     });
     expect(answer.view.outcome).toBe('pass');
   });
 
-  it('falls back to the words of the page', async () => {
-    // The read may fall back to the page: reading costs nothing.
+  it('does not read what the words of the page name', async () => {
+    // The words of the page are not a fallback: the page is not trusted to
+    // name a pull request, and a pull request named by it would be one the
+    // app reads for a person who may not read it. Nothing is read at all
+    // when the server's own context names no pull request.
     const answer = await answerOf('getCheckStatus', {
       repositoryUuid: '{a1b2c3d4-e5f6-4789-abcd-ef0123456789}',
       prId: 3,
     });
 
-    expect(panelModule.reads[0]).toEqual({
-      repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
-      prId: 3,
-    });
-    expect(answer.view.outcome).toBe('pass');
+    expect(panelModule.reads).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
   });
 
   it('says that it could not tell when nothing names a pull request', async () => {
@@ -190,9 +227,9 @@ describe('reading the state of a pull request', () => {
     expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
   });
 
-  it('answers the card through the words of the page', async () => {
+  it('answers the card through the server\'s own context', async () => {
     // The card's context is not measured, and it may name no pull request at
-    // all: the read answers through the words of the page — the same rule
+    // all: the read answers through the server's own context — the same rule
     // the panel's read follows — and nothing is written.
     const answer = await answerOf(
       'getCheckStatus',
@@ -204,10 +241,9 @@ describe('reading the state of a pull request', () => {
       },
     );
 
-    expect(panelModule.reads).toEqual([
-      { repoUuid: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789', prId: 3 },
-    ]);
-    expect(answer.view.outcome).toBe('pass');
+    expect(panelModule.reads).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_PANEL_NO_TARGET);
   });
 
   it('names the pull request of the context, not the one the page names', async () => {
@@ -237,6 +273,76 @@ describe('reading the state of a pull request', () => {
       },
     ]);
     expect(answer.view.outcome).toBe('pass');
+  });
+});
+
+describe('the permission of the person', () => {
+  it('is asked before anything is read', async () => {
+    access.result = 'refused';
+
+    const answer = await answerOf('getCheckStatus', {}, context());
+
+    // The state of a pull request the person may not see is not read for
+    // them, and the answer names neither the pull request nor the cause.
+    expect(panelModule.reads).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.badge).toBe(PANEL_BADGE_UNKNOWN);
+    expect(answer.view.headline).toBe(REASON_PANEL_REFUSED);
+  });
+
+  it('says that the app could not check the access when it could not', async () => {
+    access.result = 'unverified';
+
+    const answer = await answerOf('getCheckStatus', {}, context());
+
+    expect(panelModule.reads).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_PANEL_UNVERIFIED);
+  });
+
+  it('keeps the run from happening when the person may not read the pull request', async () => {
+    access.result = 'refused';
+
+    const answer = await answerOf(
+      'runCheckNow',
+      { [PANEL_ACTION_FIELD]: PANEL_ACTION_RUN_CHECK },
+      context(),
+    );
+
+    // A run spends a credit and writes down what the check found, and it is
+    // made for a pull request the person who pressed the button may read.
+    expect(panelModule.runs).toHaveLength(0);
+    expect(panelModule.reads).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.degradations.map((degradation) => degradation.reason)).toEqual([
+      REASON_PANEL_REFUSED,
+      REASON_PANEL_RUN_FAILED,
+    ]);
+  });
+
+  it('keeps the state from being read when the person may not read the pull request', async () => {
+    // A request that names no button is a panel that renders, and the panel
+    // answers with the state the pull request has. That state is the state
+    // of a pull request the person may not read, and it is not read for them:
+    // the person is asked before **anything** is read, and a press that could
+    // not be made is not a way around the question.
+    access.result = 'refused';
+
+    const answer = await answerOf('runCheckNow', {}, context());
+
+    expect(panelModule.reads).toHaveLength(0);
+    expect(panelModule.runs).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
+    expect(answer.view.headline).toBe(REASON_PANEL_REFUSED);
+  });
+
+  it('asks the platform under the address of the site', async () => {
+    // The platform answers a repository under its workspace and its slug and
+    // never under the repository alone, so the guard is asked under the
+    // address the context of the platform names.
+    await answerOf('getCheckStatus', {}, context());
+
+    expect(access.workspace).toBe(WORKSPACE);
   });
 });
 
@@ -328,12 +434,10 @@ describe('running the check from the panel', () => {
     expect(panelModule.runs).toHaveLength(0);
     // The press that could not be made does not take the state the panel
     // was showing away: the state is read again through the same target the
-    // read path used — the words of the page, here — and the sentence that
-    // says the run did not happen is said beside it.
-    expect(panelModule.reads).toEqual([
-      { repoUuid: '99999999-9999-4999-8999-999999999999', prId: 3 },
-    ]);
-    expect(answer.view.outcome).toBe('pass');
+    // read path used — the server's own context, which names none here — and
+    // the sentence that says the run did not happen is said beside it.
+    expect(panelModule.reads).toHaveLength(0);
+    expect(answer.view.outcome).toBe('unknown');
     expect(answer.degradations[0]?.reason).toBe(REASON_PANEL_RUN_FAILED);
   });
 
