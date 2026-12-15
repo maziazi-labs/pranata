@@ -26,8 +26,10 @@ says it is missing.
 > The answer lands on the pull request itself as a panel and a card, and it
 > can **hold the merge** when a deterministic check failed. When the Lead
 > decides that the requirement changed rather than the code being wrong, the
-> app offers to **split** the new requirement into its own pull request — in
-> two clicks, never in one. When a bug is filed, the app names the **likely
+> app offers to **split** the new requirement off — the second click approves
+> the pull request and posts the proposed follow-up as a comment the Lead
+> carries into the tracker, in two clicks, never in one. When a bug is
+> filed, the app names the **likely
 > owner** of the module the bug names, measured from the issues that mention
 > it, and offers to assign it. Everything runs on Atlassian's own runtime,
 > inside Atlassian, with no call to any host outside it, and every dependency
@@ -37,9 +39,12 @@ says it is missing.
 
 **A real Forge implementation, with the platform's sharp edges handled.**
 
-- Every Bitbucket event handler stops the events the app itself caused, on
-  its first line — no infinite loop (`onPullRequest.ts`, `onMergedFanout.ts`,
-  `onRejected.ts`, `onBugCreated.ts`).
+- Every trigger handler of either app stops the events the app itself
+  caused, on its first line — no infinite loop
+  (`apps/bitbucket/src/modules/check/onPullRequest.ts`,
+  `apps/bitbucket/src/modules/trace/onMergedFanout.ts`,
+  `apps/bitbucket/src/modules/trace/onRejected.ts`, and the site app's Jira
+  trigger `apps/site/src/modules/trace/onBugCreated.ts`).
 - **The merge gate reads the key-value store and nothing else** — no model,
   no REST, no SQL, on the merge path, where the answer has to be the same
   every time (`apps/bitbucket/src/modules/check/mergeCheck.ts`).
@@ -51,7 +56,8 @@ says it is missing.
 - Every independent read of one handler is in a **single `Promise.all`**; the
   prompt is measured **as it is sent**, and a message that still does not fit
   the 2,000-token budget is **not sent** — the check says the context did not
-  fit and spends nothing (`src/core/contextPacker.ts`).
+  fit and spends nothing (`apps/bitbucket/src/modules/check/pipeline.ts` and
+  `src/llm/reasons.ts`; the budget of one call is `src/core/contextPacker.ts`).
 - A repository UUID arrives wrapped in `{}` and is unwrapped **once, at the
   boundary** (`src/core/uuid.ts`).
 - The SQL layer holds four tables with **no foreign keys, one statement per
@@ -75,7 +81,7 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 
 ## 3. Design (20%)
 
-**One product, five surfaces, and nothing that acts on its own.**
+**One product, eight surfaces, and nothing that acts on its own.**
 
 | Surface | What a person does there |
 |---|---|
@@ -84,6 +90,9 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
 | the **Lead modal** | reads the reading guide, and shows the drift of the requirements, **proposes** a decision, then **confirms** it in a second click |
 | the **merge gate** | the only surface that may stop a merge |
 | the **Pranata Trace** panel on a Jira issue | names the likely owner, shows the workload, offers **Assign to the owner** |
+| the **Pranata Brief** panel on a Jira issue | reads the compiled brief, to be pasted into the pull request |
+| the **Rovo agent** | asks one question and reads the verdict the panel shows |
+| the **MCP server** | four read-only tools that answer the same questions for a program |
 
 - **Every destructive or state-mutating action takes two clicks, and the
   second one is enforced by the server, not by the page.** The proposal is
@@ -97,9 +106,10 @@ lost (`apps/bitbucket/src/modules/check/degradation.test.ts`,
   renders natively has no clipboard of the browser of its own, and a button
   that always fails is worse than no button at all — the text is on the
   screen, and a person takes it by hand.
-- The wording is written down once, in the `reasons.ts` of each module, and
-  the codes travel beside the sentences so a cause is in the logs without
-  being a sentence of its own.
+- The wording is written down once — in the `reasons.ts` of the modules that
+  have one and in `src/core/decideModal.ts` for the Decide module
+  (`../CLEARED.md` § 8) — and the codes travel beside the sentences so a
+  cause is in the logs without being a sentence of its own.
 
 ## 4. Potential impact (20%)
 
@@ -112,8 +122,12 @@ the thing we asked for?**
   uncovered.
 - **The drift is separated from the error.** The rules of the drift live in
   `apps/bitbucket/src/modules/decide/requirementDrift.ts`, and the modal
-  offers to **split** the new requirement into its own pull request, so a
-  release is not held for a change that was never asked for.
+  offers to **split** the new requirement off — the second click approves the
+  pull request and posts the proposed follow-up (title, acceptance criteria,
+  suggested owner) as a comment, so a release is not held for a change that
+  was never asked for. Nothing is created outside the pull request: the
+  split is proposed, and it is the Lead who carries it into the tracker
+  (`apps/bitbucket/src/modules/decide/leadActions.ts`).
   **In the pull request app the drift is read from the brief:** that app
   declares no Jira scope, so the ticket cannot be read, and the criteria
   reach the app as the brief, carried by a person into the description of
@@ -181,13 +195,16 @@ into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`.
 
 **One pull request, from held to cleared, in under five minutes.**
 
-The video shows one continuous run on real data — no mock-ups, no cold
-start: the check **holds** the merge → the fixing commit **clears** it →
+The recording will show one continuous run on real data — no mock-ups, no
+cold start: the check **holds** the merge → the fixing commit **clears** it →
 the Lead modal proposes and a second click decides → the Pranata Trace panel
 names the likely owner and offers the one click that assigns → the overlap
-radar names the files two pull requests share → and the clearance on the pull
-request closes the run with where the work stands, what it was checked
-against and what it could not be told.
+radar names the files two pull requests share → the agent answers from the
+same cached verdict and refuses to merge → an MCP client calls
+`get-pr-clearance` → the degradation is shown on purpose → and the clearance
+on the pull request closes the run with where the work stands, what it was
+checked against and what it could not be told
+(`docs/DEMO-BEATS.md`).
 
 The data is seeded and the app is pre-warmed before the recording, so the
 first frame is an answer rather than a spinner
@@ -208,7 +225,8 @@ call at all**. The answer is the verdict the Bitbucket panel shows; the
 agent names only the files and Jira keys the action returned; it says
 `unknown` when the action could not tell; and it **never** approves, merges,
 assigns, sends back or splits — a request to do any of those is refused in
-one sentence, with the verdict shown so the person can decide.
+one sentence, and the verdict is shown with the refusal only when the
+request carries an explicit confirmation.
 
 *Where:* `apps/bitbucket/src/rovo/agent.ts`, `rovo:agent` in
 `apps/bitbucket/manifest.yml`.
@@ -321,11 +339,16 @@ of the repository; a path that names another document is relative to this one.
 | Field | What to put |
 |---|---|
 | Title | *Pranata — PR context engineering for Atlassian* |
+| Tagline | the one sentence of `../MARKETPLACE.md` § "Tagline" |
+| Description | the text of `../MARKETPLACE.md` § "Description" |
 | Category | Apps for Software Teams |
 | Installation link | the public link of the **Pranata Bitbucket** evaluation copy (`../README.md` § setup, step 8) — `—` until it is issued |
 | Instructions | the second link (the site app) **and** `JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
 | Technologies | Forge, `@forge/llm`, `@forge/kvs`, `@forge/sql`, `rovo:agent`, `rovo:mcp`, Teamwork Graph, Jira REST fallback |
 | Repository | `https://github.com/maziazi-labs/pranata` |
+| Privacy policy | `https://github.com/maziazi-labs/pranata-policies/blob/main/PRIVACY.md` |
+| Terms of service | `https://github.com/maziazi-labs/pranata-policies/blob/main/TERMS.md` |
+| Support page | `https://github.com/maziazi-labs/pranata-policies/blob/main/SUPPORT.md` |
 | Video | `—` — the public link of the recording, once it is published (`MEASUREMENT-LOG.md` § 5) |
 | The bonus prizes | § 7 of this document, one paragraph each |
 
