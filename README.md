@@ -15,9 +15,9 @@ Pranata is therefore **two normal apps on GA features**, each published as its o
 | **Pranata Bitbucket** | `apps/bitbucket` | **Check**, **Decide**, **Watch** and the merge gate on a pull request; the **Trace** fan-out that records merge ownership | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:repository:bitbucket`, `storage:app` |
 | **Pranata** | `apps/site` | The **Pranata Trace** panel a Jira issue carries: it names the **likely owner** of a bug — the people who carry the Jira issues that mention the module the report names — shows their workload, and offers the one click that assigns the bug to them. It names the pull request **only when this app traced the bug to one** — the pull request app lives in the other app, which this app may not read | `read:jira-work`, `write:jira-work`, `read:page:confluence`, `read:graph:issue:jira`, `read:graph:user:atlassian` |
 
-The two apps **share no data**: each has its own database and its own installation. There is no bridge between them, because a bridge that leaves the Atlassian platform forfeits *Runs on Atlassian*, and the whole of Pranata is built on it.
+The two apps **share no storage**: each has its own database and its own installation, and neither may read the other. What carries the context from one app to the other is a **text envelope** — `pranata:brief:v1` — that the site app compiles out of the ticket, the page and the bug history, and that a person pastes into the description of the pull request. The pull request app reads that envelope out of the description and audits the diff against it.
 
-What that costs is written down rather than hidden: the cross-product join — the diff of a pull request read against the acceptance criteria of its ticket in one request — cannot be built, because one app may not hold both scopes. The pull request app therefore reports the ticket, the comments and the Confluence page as unreadable, and the check says `unknown` with that reason while its deterministic part still runs.
+What still cannot be built is written down rather than hidden: the pull request app may not read Jira, so the ticket, its comments and the Confluence page are **unreadable there**, and the check says `unknown` with that reason while its deterministic part still runs. The site app may not read Bitbucket, so a pull request is **not named** on a Jira panel unless the site app traced the bug to one.
 
 ## Why Pranata
 
@@ -36,7 +36,7 @@ Context for a pull request lives in **Jira** (tickets and acceptance criteria) a
                                            at a module
 ```
 
-Trace feeds back into Check: a file with a bug in its history raises the risk weight on the next PR that touches it, closing the loop. **Half of that loop closes today, and the half that does not is written down rather than hidden.** The pull request app leaves the trail of a merged pull request in one comment on the pull request; a person carries that trail into the description of the ticket, and the site app writes its own copy of the ownership, attributes the bug to the pull request that probably caused it — in its own delivery log — and writes the history of the files — in the site app's own database. What does not close is the last step: the ranking that weighs that history lives in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it, so it reads an empty table. The two apps have two databases, because the platform does not let one app hold both a pull request scope and a site scope.
+Trace feeds back into Check, and the loop closes on the **brief**. A bug that is filed gives the site app the history of the files it names; the site app compiles that history into the brief; a person pastes the brief into the description of the next pull request that touches one of those files; and the check weighs the history when it ranks the diff — a file that has carried a bug is read first. The two apps keep two databases, and the bridge between them is a short envelope of text that a person carries.
 
 ### Native Atlassian Forge Architecture
 
@@ -46,14 +46,14 @@ Atlassian Forge is not a webhook bridge—it is the complete serverless foundati
 2. **Enforcement Gate** — `bitbucket:mergeCheck` directly blocks Bitbucket merges while deterministic checks hold, reading `@forge/kvs` only (0 LLM, 0 REST, 0 SQL).
 3. **Storage & Memory** — `@forge/kvs` (ephemeral PR state, open-PR index, and composite-keyed audit cache) + `@forge/sql` (`pr_ownership`, `pr_ownership_file`, `delivery_event`, and `file_bug_history`).
 4. **UI & AI Host** — Bitbucket PR overview panel, status card, and Lead decision modal; the Jira bug-trace issue panel; `@forge/llm`, `rovo:agent`, and `rovo:mcp`.
-5. **Cross-Product Context** — Bitbucket REST APIs (`asApp()` in the pull request app, `asUser()` where a person is looking), Jira and Confluence reads in the site app (`asUser()`, so a read answers for the person who is looking), plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
+5. **Cross-Product Context** — Bitbucket REST APIs: the read a person triggers asks the platform **as that person** (`asUser()`), and the trigger handlers and the writes of the clearance use the app grant (`asApp()`); Jira and Confluence reads in the site app are `asUser()`, so a read answers for the person who is looking, plus `requestTeamworkGraph()` (`asUser()` in UI resolvers and Rovo actions, with automatic Jira REST fallback).
 
 ### Hybrid AI Architecture (`@forge/llm` + Rovo) & Context Engineering
 
 Pranata separates AI responsibilities into three lanes to balance automation, cost control, and conversational/agent access:
 
 - **Programmatic Lane (`@forge/llm`, `llm` module):** Event- and button-driven reasoning (`Check`, `Decide`, `Watch`, `Trace`). Uses Claude Haiku (`claude-haiku-4-5-20251001` / `claude-haiku-5-5`) for classification and ranking, and Claude Sonnet (`claude-sonnet-4-6` / `claude-sonnet-5`) for **Decide** reading guides—without default `temperature`/`top_p` parameters. Structured JSON outputs are enforced via single-tool `tool_choice` and validated by a TypeScript grounding gate (discarding findings outside `changedFiles`), using static-first prompt ordering and composite cache keys (`audit:{diffHash}:{contextDigest}`).
-- **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata PR Auditor*) whose actions read cached KVS verdicts as a single source of truth (0 extra `@forge/llm` tokens on cache hit).
+- **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata Check*) whose actions read cached KVS verdicts as a single source of truth (0 extra `@forge/llm` tokens on cache hit).
 - **Tool Lane (`rovo:mcp`):** Exposes 4 MCP tools—3 outcome-oriented ones in the pull request app (`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`) and 1 in the site app (`compile-pr-brief`)—each with a description that states its purpose, when to call it, its limits, its parameters and its output, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and, for the pull request tools, `filePath`), and recoverable error objects. (The things to fix are shown in a code block, so their text can be selected and copied by hand, and that copy is not claimed as MCP.)
 
 ### The Deterministic Core & Degradation Contract
@@ -107,7 +107,7 @@ flowchart LR
   LEA --> PR
   WT --> PR
   TRC --> SQLP
-  SQLS -. "written by the site app,<br/>and the boundary stops Check" .-> CHK
+  SQLS -. "the site app writes the history of the files;<br/>it reaches Check as the brief" .-> CHK
   SQLP -. "the pull request app's copy stays there;<br/>the site app reads its own, from the trail" .-> TR
   TI --> TR
   IP2 --> TR
@@ -122,7 +122,7 @@ flowchart LR
   classDef fb fill:#57606a,stroke:#30363d,color:#fff
 ```
 
-**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: `file_bug_history` is written by the site app and read by Check, which is in the other app, so the table Check reads is always empty; the pull request app writes `pr_ownership` when it merges a pull request, and the site's attribution cannot read **that** table either — it reads its own copy, which it writes from the trail that a person carried into the ticket, so the attribution finds a candidate once the trail is carried, and the risk ranking of the pull request app reads `file_bug_history` out of *its* own database, so that table stays empty. An absent table reads successfully, so neither gap announces itself as an error — the check simply has no history to weigh, and says so only in the module README.
+**How to read it.** Two Forge apps, each holding one scope family, because the platform refuses a manifest that mixes them. Solid arrows are flows that exist today — a read, a write, or a surface a person opens. The dashed arrows are the two places where the split costs something, and both are written down in this README rather than hidden: the site app writes the history of the files into `file_bug_history`, and the check that ranks a diff is in the other app, so that history reaches it as **the brief** — the site app compiles it into the envelope, and a person pastes the envelope into the description of the pull request; and the pull request app writes `pr_ownership` when it merges a pull request, and the site's attribution cannot read **that** table — it reads its own copy, which it writes from the trail that a person carried into the ticket, so the attribution finds a candidate once the trail is carried. What a person carries is the contract of the bridge: a short envelope of text, and the whole of it.
 
 **The five surfaces read what already exists, and each from a different place.** One of them can go further, and the table says which:
 
@@ -207,7 +207,6 @@ src/                       # The code both apps share
    ```bash
    npm install
    forge login
-   forge lint
    ```
 4. Run typecheck, linter, and unit tests for `src/core/`:
    ```bash
@@ -215,31 +214,39 @@ src/                       # The code both apps share
    npm run lint
    npm test
    ```
-5. Deploy and install **both** apps. Each app is deployed from its own directory, and each is installed into the product it lives in:
+5. Lint **each app from its own directory** — the repository root holds no `manifest.yml`, and `forge lint` reads the manifest of the app it runs in:
+   ```bash
+   cd apps/site && forge lint -e production
+   cd ../bitbucket && forge lint -e production
+   ```
+6. Register, deploy and install **both** apps. Each app is deployed from its own directory, and each is installed into the product it lives in. `forge register` is the step that creates the app in the developer console — an app that is not registered cannot be deployed, and a judge who installs from source has to register it first:
    ```bash
    # The pull request app — "Pranata Bitbucket"
    cd apps/bitbucket
    npm install
+   forge register          # creates the app in the developer console, once
    forge deploy
    forge install --product bitbucket --site https://bitbucket.org/<your-workspace>
 
    # The site app — "Pranata"
    cd ../site
    npm install
+   forge register          # creates the app in the developer console, once
    forge deploy
    forge install --product jira
+   forge install --product confluence
    ```
-   Installing the site app into **Jira** is required so the Teamwork Graph API is available; an **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:user:atlassian`. `forge tunnel` runs one app at a time, from the directory of that app.
+   The site app is installed into **both** products: **Jira** for the issue panel and the Teamwork Graph API, **Confluence** for the architecture pages it reads. Installing it into Jira only leaves the Confluence half of the context unreadable. An **Org Admin** must approve the granular graph scopes `read:graph:issue:jira` and `read:graph:user:atlassian`. `forge tunnel` runs one app at a time, from the directory of that app.
 
    The **throwaway probes of the platform measurement** were removed from this repository on purpose: they were registered apps of their own, and nothing in `src/` imported them. The product is deployed from `apps/site` and `apps/bitbucket`.
-6. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
+7. **Enable the merge check.** The app registers a custom merge check, but Bitbucket decides whether it runs, and the order matters:
    1. **Install the app first.** The table of custom merge checks only appears when a Forge app that provides one is installed.
    2. **Workspace settings → Workflow → Custom merge checks → Enable.** This is the workspace-level control.
    3. **Repository settings → add the check for a target branch.** The repository-level check is what actually runs the check: measured on a workspace where only the workspace-level configuration existed, the check never fired.
    - **Custom merge checks are a plan feature.** Adding a check — at the workspace level or at the repository level — requires a plan that has them; measured on a Free workspace, the table of apps is visible and every **"Add check"** link answers *"upgrade to Premium to add check"*. On such a plan the check is **never added**, Bitbucket **never calls** the check function, and the merge gate never runs. The upgrade path is `Workspace settings → Plan details → Upgrade plan or Change plan`; Atlassian's billing documentation states that a plan comes with a 30-day evaluation of Bitbucket Cloud.
    - **On a plan that has custom merge checks but not the *Required* option**, the check is *recommended*: it runs and reports, and it never blocks the merge. That is the platform's rule on such a plan, not a defect of the app — the answer the app gives is the same either way.
    - **Only the merge blocking needs the paid plan.** The Check module runs on the pull request trigger on any plan and writes the state the gate reads, so the panel, the card and the comments work everywhere; without the merge check enabled, the gate simply never runs.
-7. For the judges, the **submission** carries **two installation links** — one per app — and both are needed to see the whole of Pranata. The submission has one field for an installation link and one field for the instructions the judges need: put the first link in the installation-link field, and put the second link **together with the setup steps of both apps** in the instructions field.
+8. For the judges, the **submission** carries **two installation links** — one per app — and both are needed to see the whole of Pranata. The submission has one field for an installation link and one field for the instructions the judges need: put the first link in the installation-link field, and put the second link **together with the setup steps of both apps** in the instructions field.
 
    **The installation links of the two apps**
 
@@ -255,11 +262,20 @@ src/                       # The code both apps share
    https://developer.atlassian.com/console/install/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f?signature=AYABeGkLrQD521wVZvnCRdtCh5AAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBIGvG8Ju66eNEjfXFp1hCGQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDIPvphydeSurwu4iewIBEIA7Bp9QqCzX4vUOxH1WMTdjzlZHkL%2FGtoLfzINOT%2FkpYu8jHGGYXWZXKxReJSasbdylAOTNgIfGRgHlL8EAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgF7%2FYwzhdhkGt%2Fze2L2e2MCAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMvCO5geVOoRlOi%2FbWAgEQgDuAkhQVi%2BYmT%2BidGobPz8O5UF%2FiUTvl35l1ZEC%2BH7lFuQtoHNphw9SrrM4G0w7DjNO6sOWcZK6v%2FXexggAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAfeTz84xgm0C67rmz8o1Wz8AAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAwgMCWxaYP6NjUrUccCARCAOxiCMhPcv3gX0ZUd1Sz19vA%2By%2BwgeGBhwp4SungM1tbpqff1a%2FFOz7UfsUfCPSjOhaJgiatvoOXI3hdFAgAAAAAMAAAQAAAAAAAAAAAAAAAAACkQTt91DjUxEUs%2BwBcFTr7%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADLF0Vx%2FmogykrfzGURGcCVIhb0Y6LMLIVIXMRv%2BYzb9NIgimxQrMaMHGAki4v0e7jsZy5Rpe5R6%2FrHhBwy7qIHo1DE%3D&product=confluence&product=jira&product=ecosystem
    ```
 
-   **Both links are scoped to one organization.** The signature of each link names the same scope id (`709587835243`) — the organization that owns the demo site `maziazi.atlassian.net` and the demo workspace `pranata-demo`. A judge who is **not** a member of it may be refused the install; two ways out, both in the owner's hands: the judge is given access to the demo organization, or the judge installs from source (`forge install --product jira --non-interactive --environment development` and `forge install --product bitbucket --site https://bitbucket.org/<their-workspace> --non-interactive --environment development`), which step 5 of the setup already describes.
+   **Both links are scoped to one organization.** The signature of each link names the same scope id (`709587835243`) — the organization that owns the demo site `maziazi.atlassian.net` and the demo workspace `pranata-demo`. A judge who is **not** a member of it may be refused the install; two ways out, both in the owner's hands: the judge is given access to the demo organization, or the judge installs from source (`forge install --product jira --non-interactive --environment development` and `forge install --product bitbucket --site https://bitbucket.org/<their-workspace> --non-interactive --environment development`), which step 6 of the setup already describes.
 
    An installation link is a share token: anyone who holds it may install the app. Both links can be revoked and reissued from the developer console at any time.
 
-8. **Stage the brief in the description of the pull request.** The Check module reads the acceptance criteria of the ticket out of the description of the pull request, and it reads them in two ways:
+   **The public links of the judge evaluation.** An app that is submitted to the Marketplace cannot be shared through a public installation link: Atlassian requires an **unlicensed evaluation copy** for that, registered with `forge register` and set to the Distribution status **Sharing (anyone with the installation link)**. The two public links of those copies are written down here once they exist:
+
+   | App | Public installation link |
+   |---|---|
+   | *Pranata Bitbucket* — the pull request app | `—` |
+   | *Pranata* — the site app | `—` |
+
+   Both are recorded in [`docs/MEASUREMENT-LOG.md`](docs/MEASUREMENT-LOG.md) § 6, together with the account outside the organisation they were verified on. A link that is `—` here has not been issued yet: the install from source below is the way in until then.
+
+9. **Stage the brief in the description of the pull request.** The Check module reads the acceptance criteria of the ticket out of the description of the pull request, and it reads them in two ways:
    - **the envelope the site app compiles** — open the Jira issue, open the **Pranata Brief** panel, and copy the envelope out of its code block. The whole envelope goes into the description of the pull request, unchanged, including the two markers that open and close it — `<!-- pranata:brief:v1 issue=… digest=… compiled=… -->` and `<!-- /pranata:brief -->`;
    - **or a plain section, written by hand** — the shape below is read as a brief as well:
 
@@ -279,10 +295,10 @@ This checklist is for a site that has **never run this app before** and that is 
 **A. Install, on the new account**
 
 1. Provision a fresh developer site under the other Atlassian account, with Jira, Confluence and Bitbucket. Note whether Rovo is enabled on it.
-2. `npm install` and `forge login` as the other account, then `forge lint`.
+2. `npm install` and `forge login` as the other account, then lint **each app from its own directory** — `cd apps/site && forge lint -e production`, then `cd ../bitbucket && forge lint -e production`.
 3. `npm run typecheck`, `npm run lint`, `npm test` — the whole suite, including the degradation regression files (`apps/bitbucket/src/modules/check/degradation.test.ts`, `apps/site/src/data/twgFallback.test.ts`, `src/core/contextPacker.giantPr.test.ts`) and the manifest contract (`src/manifest.test.ts`, which holds both manifests and the scope split), must be green before anything is deployed.
-4. Deploy and install **both** apps — `cd apps/bitbucket && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge deploy && forge install --product jira`. An Org Admin must approve the granular Teamwork Graph scopes `read:graph:issue:jira` and `read:graph:user:atlassian`; record whether they were approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
-5. Enable the merge check the way step 6 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record the plan of the new site: if it does not have custom merge checks, the check cannot be added at all and the merge gate never runs — record that as a finding rather than a step that cannot be ticked. If it has them but not the *Required* option, record that too: the check then reports and never blocks the merge.
+4. Register, deploy and install **both** apps — `cd apps/bitbucket && forge register && forge deploy && forge install --product bitbucket --site https://bitbucket.org/<workspace>`, then `cd apps/site && forge register && forge deploy && forge install --product jira && forge install --product confluence`. `forge register` creates the app in the developer console, and an app that is not registered cannot be deployed. The site app is installed into **both** products: Jira for the issue panel and the Teamwork Graph, Confluence for the pages it reads. An Org Admin must approve the granular Teamwork Graph scopes `read:graph:issue:jira` and `read:graph:user:atlassian`; record whether they were approved or denied. The platform probes are not part of this repository any more — deploy from `apps/site` and `apps/bitbucket`.
+5. Enable the merge check the way step 7 of the setup above says: install first, then **Workspace settings → Workflow → Custom merge checks → Enable**, then add the check at the **repository** level for a target branch. Record the plan of the new site: if it does not have custom merge checks, the check cannot be added at all and the merge gate never runs — record that as a finding rather than a step that cannot be ticked. If it has them but not the *Required* option, record that too: the check then reports and never blocks the merge.
 6. `forge tunnel` (optional) and open a pull request in the seeded repository that names the seeded Jira ticket.
 
 **B. The four degradations, one at a time**
@@ -306,7 +322,7 @@ Five surfaces, in the order the product works. Each step says **what to open** a
 
 **Before the recording — the pre-warm**
 
-1. Install both apps and enable the merge check (step 6 of the setup above) — the recording needs a plan that has custom merge checks, because the merge check is what holds the merge in step 1 of the journey.
+1. Install both apps and enable the merge check (step 7 of the setup above) — the recording needs a plan that has custom merge checks, because the merge check is what holds the merge in step 1 of the journey.
 2. Seed the data: a Jira ticket with explicit acceptance criteria, a Confluence page, a Bitbucket repository with a `tests/` directory.
 3. Open one pull request and let it be answered once, so the first frame is an answer rather than a spinner.
 
@@ -319,9 +335,9 @@ Five surfaces, in the order the product works. Each step says **what to open** a
 | 3 | The **Lead modal** on the pull request | The status and the findings of the check, and the drift of the requirements — read from the brief of the description against the brief the first check kept at the open. It is `unknown` where the criteria cannot be placed: the description carries no brief, the brief carries no moment of its compilation, or the snapshot of the open is missing while the brief was compiled after the pull request was opened. Otherwise it names the criteria that drifted. Pressing **Approve & split the rest** *proposes*; a second click *decides* and posts the follow-up as a pull request comment. Nothing is decided on the first click. |
 | 4 | A Jira **Bug** that names a module of the change | The **Pranata Trace** panel names the **likely owner** — the person who carries the Jira issues about that module — shows their workload, and offers **Assign to the owner**. It names the pull request **only when this app traced the bug to one**, because this app may not read the pull request app. |
 | 5 | A pull request that touches the files the merged one changed | The overlap radar comments on it **which files the two share**, and moves it to "behind `main`". The hourly sweep reminds a pull request that has been quiet for six hours — once — and reports one that has been quiet for a day. |
-| 6 | The pull request panel again | What the app **cannot** see, said out loud: the ticket and the architecture page are unreadable, with the reason, while the deterministic part still runs. |
+| 6 | The pull request again, and its **clearance** | The comment the app wrote on the pull request says where the work stands, what holds it, what the diff was checked against and what it could not be told — the ticket and the architecture page are unreadable in that app, and the comment names that, while the deterministic part still runs. |
 
-**There is no delivery dashboard, and the demo says so.** The counts live in the database of the pull request app, and a Jira project page would have to live in the site app, which may not read that database. A dashboard there would be an empty chart dressed as a result, so there is none — the numbers that *are* measured are the ones this repository can produce: the credits of one run and the duration of each handler.
+**The delivery counts live where the delivery events are.** Every number the product computes is an aggregate over `delivery_event`, computed at read time and never stored pre-computed; the events themselves are written by the pull request app, in the pull request app's own database, and a page on a Jira project would live in the site app, which may not read that database. The figures this repository may publish are the ones it can measure for itself: the credits of one run and the duration of each handler.
 
 ### Measuring Credits and Handler Timings
 
@@ -335,7 +351,7 @@ Two figures a reviewer may ask for. **Neither is recorded in this repository, be
 4. Push a second commit that changes only formatting, so the filtered diff is the same. The counter must not move: the same filtered diff is not asked about twice.
 5. Repeat with Rovo disabled. The counter must not move at all, and the check must say that it could not tell.
 
-The check of the pull request app is **expected** to cost nothing: the ticket it would have to read is unreadable in that app, so the model is never asked. A counter that moves there is a finding to explain, not a number to publish. The one call that does reach the model is the **overlap radar** of the Watch module, on a merge — measure that one separately, and say which call the number belongs to.
+The check of the pull request app asks the model **only when the description of the pull request carries a brief**: the ticket itself is unreadable in that app, so without a brief there is no contract to audit and no model is asked. With a brief staged, the criteria audit reaches the model — and its answer is cached under the hash of the filtered diff and the digest of the criteria, so the same question is never asked twice. A counter that moves on a check **without** a brief is a finding to explain, not a number to publish. Measure the reading guide and the **overlap radar** of the Watch module separately, and say which call each number belongs to.
 
 **Handler timings**
 
