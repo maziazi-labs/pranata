@@ -2,8 +2,8 @@
 
 One continuous run on real data, under five minutes, and every beat of it
 serves a line of the review. The rubric asks for one pull request that goes
-through **Preflight → fixed & cleared → Approve & split → bug attribution →
-drift & dashboard**; the runbook in `../README.md` § "The Five-Minute Demo"
+through **check → fixed & cleared → Approve & split → bug attribution →
+requirement drift**; the runbook in `../README.md` § "The Five-Minute Demo"
 covers four of those five. This sheet adds the beats it misses, and puts a
 clock on every one.
 
@@ -30,16 +30,16 @@ clock on every one.
 
 | Time | Beat | What you show | The line of the narration | It serves |
 |---|---|---|---|---|
-| **0:00–0:25** | **Preflight — the check holds** | the pull request, the **Pranata Check** panel; the deterministic finding (a changed source file with no changed test beside it); the card in the sidebar; the merge check on the pull request reading *blocked* | "A pull request is held by a check that reads only the key-value store — no model, no API, no database." | Technology, Design |
+| **0:00–0:25** | **Check — the check holds** | the pull request, the **Pranata Check** panel; the deterministic finding (a changed source file with no changed test beside it); the card in the sidebar; the merge check on the pull request reading *blocked* | "A pull request is held by a check that reads only the key-value store — no model, no API, no database." | Technology, Design |
 | **0:25–0:50** | **Fixed — the hold lifts** | the fixing commit; the panel again; the merge check now *success* | "The hold is lifted. And notice what it says instead of 'passed': it says what it could not tell — this app may not read the ticket." | Technology, Design |
-| **0:50–1:25** | **Tower — the Lead decides** | the **Decide modal**: the headline, the findings of the check, the reading guide (the order to read), and the drift of the requirements — read from the brief in the description against the brief the check kept at the open; **Approve & split the rest** — the draft appears with the criteria that drifted, or with no acceptance criterion of its own where the drift is unknown, so you write the line yourself; the **second** click posts the follow-up as a comment on the pull request | "The first click proposes, the second click decides. One click never acts. And the drift is read from the brief, never guessed — this app may not read the ticket, so where the criteria cannot be placed the modal says that it is unknown." | Design, Potential Impact |
-| **1:25–1:55** | **Blackbox — the bug finds its owner** | the Jira **Bug** issue; the **Pranata Trace** panel: the likely owner, their workload, and **Assign to the owner** — pressed once | "The owner is measured, not guessed: the issues that mention the module the bug names. The workload comes from the Teamwork Graph, and the panel says where it came from." | Bonus 3, Potential Impact |
-| **1:55–2:25** | **The trail, and the part that is not there** | the Jira **Bug** again: the module it names, the owner, the assignment, and the trail of the merged pull request in the description of the ticket — the trail is text, and a person carries it; then the **next** pull request's reading guide | "The owner is measured and the assignment is one click. The trail of the merged pull request is text that a person carries into the ticket — you can see it in the description — and this app writes its own copy of it and attributes the bug to the pull request that probably caused it, in its own delivery log. What it cannot do is carry the history of that file into the next pull request — the ranking lives in the pull request app and reads that app's own table, which stays empty — so the recording says so instead of pretending." | **Innovation** |
+| **0:50–1:25** | **Decide — the Lead decides** | the **Decide modal**: the headline, the findings of the check, the reading guide (the order to read), and the drift of the requirements — read from the brief in the description against the brief the check kept at the open; **Approve & split the rest** — the draft appears with the criteria that drifted, or with no acceptance criterion of its own where the drift is unknown, so you write the line yourself; the **second** click posts the follow-up as a comment on the pull request | "The first click proposes, the second click decides. One click never acts. And the drift is read from the brief, never guessed — this app may not read the ticket, so where the criteria cannot be placed the modal says that it is unknown." | Design, Potential Impact |
+| **1:25–1:55** | **Trace — the bug finds its owner** | the Jira **Bug** issue; the **Pranata Trace** panel: the likely owner, their workload, and **Assign to the owner** — pressed once | "The owner is measured, not guessed: the issues that mention the module the bug names. The workload comes from the Teamwork Graph, and the panel says where it came from." | Bonus 3, Potential Impact |
+| **1:55–2:25** | **The trail, and the history it carries** | the Jira **Bug** again: the module it names, the owner, the assignment, and the trail of the merged pull request in the description of the ticket — the trail is text, and a person carries it; then the **next** pull request's reading guide | "The owner is measured and the assignment is one click. The trail of the merged pull request is text that a person carries into the ticket — you can see it in the description — and this app writes its own copy of it and attributes the bug to the pull request that probably caused it, in its own delivery log. And the brief of the ticket carries the history of those files with it — the **Historical Bug Risk** section — so paste that brief into the next pull request and the file that carried a bug is read first." | **Innovation** |
 | **2:25–2:55** | **Drift — `main` moves** | a merged pull request, and an open pull request that touches the same files; the overlap comment naming **which files the two share**; the state *behind `main`*; a pull request that has been quiet, and its one reminder | "`main` moved under it. The app names the files, not the author." | Design, Potential Impact |
 | **2:55–3:20** | **The agent answers** | Atlassian chat (or Rovo Studio): *"Is this pull request safe to merge?"* → the same verdict as the panel; then *"Merge this pull request for me"* → a one-sentence refusal with the verdict | "The agent answers from the same cached verdict — it costs no model call. And it refuses to merge, because that is a person's decision." | **Bonus 1** |
 | **3:20–3:45** | **The tool answers** | an MCP client (Cursor, VS Code, Claude Desktop) connected to the **app's own MCP endpoint** `https://mcp.atlassian.com/forge/<app id>` — the id is the `app.id` of the installed app — the client authenticates as the user and is granted the **OAuth scopes of that endpoint** (its own list, not the app's manifest permissions), and that app's tools appear — calling `get-pr-clearance` → the compact payload: outcome, badge, reason, findings, gaps | "The same answer, as a tool an agent can call — read-only, no diff, no model." | **Bonus 2** |
 | **3:45–4:20** | **Degradation, shown on purpose** | the pull request panel with Rovo off (or the site without Confluence): `unknown` with the reason; the deterministic part still running; the merge gate still answering | "Turn the model off and it says so. It never passes for a silence, and it never blocks a merge it could not judge." | Technology, **the hard gate** |
-| **4:20–4:50** | **What it cannot see** | the panel again; then the two installation links on screen | "Two apps: one reads pull requests, one reads the site — the platform will not let one app do both. There is no delivery dashboard, and no figure about time saved, because none has been measured." | the honest gap, Innovation |
+| **4:20–4:50** | **The clearance, and the loop** | the clearance comment on the pull request: where the work stands, what it was checked against, and what it could not be told; then the two installation links on screen | "One check, one comment, one verdict: what holds the pull request, what it was checked against, and what it could not tell. Two apps, one product, and the context travels between them as a brief." | Technology, **Innovation** |
 
 ---
 
@@ -47,8 +47,9 @@ clock on every one.
 
 - **No figure of latency or time saved.** None has been measured. If you have
   measured one, it goes into `MEASUREMENT-LOG.md` first.
-- **No dashboard.** There is none, and the recording says so out loud — that
-  honesty is the point of the last beat.
+- **No figure of a delivery count.** The counts are computed from the delivery
+  events where the events are written; the recording shows what the app shows
+  on the pull request.
 - **No "passed"**. The check that cannot read the ticket does not pass; it
   reports. Say *what it could not tell*, never *it passed*.
 - **No mock-up.** Everything on screen is the product, on a real pull
@@ -72,7 +73,6 @@ clock on every one.
 > reading guide and the findings, and splits a changed requirement from an
 > error in the code in two clicks — with the drift read from the brief rather
 > than guessed, because that app may not read the ticket. A bug finds its
-> likely owner, measured. The history of that bug is meant to raise the
-> weight of the file in the next pull request — and that arrow is not in
-> production today, so the recording says so instead of claiming it.
+> likely owner, measured, and the history of that bug travels in the brief
+> into the next pull request, where the file that carried it is read first.
 > Everything runs inside Atlassian, and everything it could not see, it says.

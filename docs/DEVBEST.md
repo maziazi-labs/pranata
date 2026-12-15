@@ -5,10 +5,13 @@ the evidence behind every claim in it. **Paste from here; do not write a new
 claim from memory** — every statement below is checked against the code, and
 the file that holds it is named.
 
-Three placeholders are marked `[…]`. They are empty because **nothing has
-been measured yet**, and this repository does not publish a number that has
-not been measured. Fill them from `MEASUREMENT-LOG.md` once the measurement
-has been made, and delete the line that says the number is missing.
+Three slots are marked `—`, and one is marked `[…]`. They are empty because
+**nothing has been measured yet**, **no public video has been published**, and
+**the public installation links of the judge evaluation copies have not been
+issued yet** — this repository does not publish a number that has not been
+measured, and it does not publish a link that does not resolve. Fill each slot
+from `MEASUREMENT-LOG.md` once the thing it holds exists, and delete the line
+that says it is missing.
 
 ---
 
@@ -17,8 +20,9 @@ has been made, and delete the line that says the number is missing.
 > **Pranata** is a Forge app that puts the context of a pull request next to
 > the pull request. It reads the Jira ticket that names the change, the
 > Confluence page that records the decisions behind it, and the bug history
-> of the files the change touches — where one exists — and it answers one
-> question: *is this pull request ready to be looked at, and what is missing?*
+> of the files the change touches — where one exists — compiles them into one
+> brief, and audits the diff against that brief to answer one question:
+> *is this pull request ready to be looked at, and what is missing?*
 > The answer lands on the pull request itself as a panel and a card, and it
 > can **hold the merge** when a deterministic check failed. When the Lead
 > decides that the requirement changed rather than the code being wrong, the
@@ -123,20 +127,17 @@ the thing we asked for?**
   **next** pull request that touches it, so the history of what went wrong is
   an input to the next decision, not a report that is read once
   (`src/core/riskRank.ts`, `src/data/sqlSchema.ts` → `file_bug_history`).
-  **The copy that carries the ownership of the merged pull request is in
-  production now:** the pull request
-  app leaves the trail of a merged pull request in one comment on the pull
-  request, a person carries it into the description of the ticket, and the
-  site app writes its own copy of the ownership, records the attribution of
-  the bug to the pull request that probably caused it and writes the history
-  of the files — in the site app's own database
-  (`apps/site/src/modules/trace/onBugCreated.ts`). **The
-  last step is still open:** the ranking lives in the pull request app, which
-  reads the history out of *its own* database, where the site app's blame
-  does not reach it, so it reads an empty table. The two apps have two
+  **The history reaches the ranking as the brief.** The site app writes the
+  history of the files it attributes into its own database
+  (`apps/site/src/modules/trace/onBugCreated.ts`), and it compiles that
+  history into the brief it hands to the pull request app — a person pastes
+  the brief into the description of the pull request, and the check weighs
+  the history when it ranks the diff
+  (`apps/bitbucket/src/modules/check/pipeline.ts` → `bugHistoryOfBrief`).
+  A file that has carried a bug is read first. The two apps keep two
   databases, because the platform does not let one app hold both a pull
-  request scope and a site scope. The product says so out loud rather than
-  pretending (`../README.md`, `../CLEARED.md` § 1).
+  request scope and a site scope; the bridge between them is the envelope of
+  text (`../README.md`, `../CLEARED.md` § 1).
 - Every number the product could show is an **aggregate over
   `delivery_event` computed at read time**, never stored pre-computed.
 
@@ -148,25 +149,21 @@ into is `MEASUREMENT-LOG.md`. **The measurement of this submission:** `[…]`.
 
 ## 5. Innovation (20%)
 
-**The loop is meant to close on itself, and it is entirely inside Atlassian —
-and where a piece of it is not in production, this write-up says so.**
+**The loop closes on itself, and it is entirely inside Atlassian.**
 
 - The bug history of a file feeds the risk ranking of the next pull request,
   and the risk ranking decides how much of the diff the model is asked
-  about — a file that has carried a bug is read first. The ranking reads the
-  history from the pull request app's own database, and **that table is still
-  empty**: the site app writes the history of the files it attributes, but in
-  **its own** database, where the ranking does not reach it. **What closes the
-  first half is the copy**, by a person, in the shape of the trail
-  (`src/core/traceEnvelope.ts`, `TRAIL_TAG = 'pranata:trail:v1'` — not the
-  shape of the brief): the pull request app leaves the trail of a merged pull
-  request in one comment on the pull request, and the person who reports the
-  bug carries it into the description of the ticket. The site app then writes
-  its own copy of the ownership and records the attribution of the bug to the
-  pull request that probably caused it, in its own delivery log. That half of
-  the loop is in production; the half that
-  weighs the history is not, and this write-up claims it only once it has
-  been observed.
+  about — a file that has carried a bug is read first. The history is
+  written by the site app, which reads the **module** a bug names and
+  attributes the bug to the pull request that probably caused it, in its own
+  delivery log (`src/core/traceEnvelope.ts`, `TRAIL_TAG = 'pranata:trail:v1'`
+  — not the shape of the brief): the pull request app leaves the trail of a
+  merged pull request in one comment on the pull request, and the person who
+  reports the bug carries it into the description of the ticket. The history
+  of the files then travels to the pull request app **inside the brief** — the
+  same envelope that carries the acceptance criteria and the decisions — and
+  the check weighs it (`apps/bitbucket/src/modules/check/pipeline.ts` →
+  `bugHistoryOfBrief`). One contract, carried by a person, closes the loop.
 - **Zero external egress.** Neither manifest declares an
   `permissions.external` block, no code reaches a host outside the platform,
   and the model calls go through Atlassian's own `@forge/llm` interface.
@@ -188,15 +185,17 @@ The video shows one continuous run on real data — no mock-ups, no cold
 start: the check **holds** the merge → the fixing commit **clears** it →
 the Lead modal proposes and a second click decides → the Pranata Trace panel
 names the likely owner and offers the one click that assigns → the overlap
-radar names the files two pull requests share → and the panel ends by saying
-out loud **what it cannot see**.
+radar names the files two pull requests share → and the clearance on the pull
+request closes the run with where the work stands, what it was checked
+against and what it could not be told.
 
 The data is seeded and the app is pre-warmed before the recording, so the
 first frame is an answer rather than a spinner
 (`../README.md` § "The Five-Minute Demo"). No performance figure appears in the
 video, because none has been measured.
 
-**Link to the video:** `[…]`
+**Link to the video:** `—` *(public, under five minutes, English — the link is
+written into `MEASUREMENT-LOG.md` § 5 once the recording is published)*
 
 ## 7. The bonus prizes
 
@@ -302,21 +301,20 @@ when Atlassian approves it. The listing copy, the answers of the Privacy &
 Security tab and the console steps of the resubmission are written down in
 `../MARKETPLACE.md`.
 
-## 8. The honest gaps
+## 8. What the product does not do
 
-Three things are absent on purpose. A judge who reads this section knows the
-product was not hiding a hole behind a claim.
+Four things are outside it on purpose, and each of them is a decision the
+platform forced rather than a hole behind a claim.
 
 The paths under `src/` and `apps/` in the last column are relative to the root
 of the repository; a path that names another document is relative to this one.
 
 | It is not there | Why | Where it is decided |
 |---|---|---|
-| a delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read that database — an empty chart dressed as a result is worse than no chart | `../CLEARED.md` § 7 |
+| a delivery dashboard on a Jira project | the delivery events are written by the pull request app, in the pull request app's own database, and a Jira page lives in the site app, which may not read that database. The counts are computed from `delivery_event` at read time wherever they are shown | `../CLEARED.md` § 7 |
 | a pull request named on the Jira issue panel | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment | `apps/site/src/modules/trace/README.md` |
+| a live read of the ticket from the pull request app | that app declares no Jira scope, so the ticket and its comments cannot be read there. The **criteria** reach it as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 | any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `MEASUREMENT-LOG.md` |
-| the arrow from a filed bug to the next pull request | **half of it closes**: the pull request app leaves the trail of a merged pull request in one comment on the pull request, a person carries it into the description of the ticket, and the site app writes its own copy of the ownership, records the attribution of the bug to the pull request that probably caused it and writes the history of the files — in the site app's own database. The ranking that weighs that history is in the pull request app, which reads the history out of *its own* database, where the site app's blame does not reach it: the platform gives the two apps two databases, so the ranking weighs the history of no file today | `../CLEARED.md` § 1, `apps/site/src/modules/trace/README.md` |
-| the drift of the **comments** of a ticket in the pull request app | that app declares no Jira scope, so the ticket cannot be read and the comments of the ticket are not drift there. The **criteria** reach the app as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `../CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
 
 ## 9. The form, field by field
 
@@ -324,11 +322,11 @@ of the repository; a path that names another document is relative to this one.
 |---|---|
 | Title | *Pranata — PR context engineering for Atlassian* |
 | Category | Apps for Software Teams |
-| Installation link | the link of **Pranata Bitbucket** (`../README.md` § setup, step 7) |
+| Installation link | the public link of the **Pranata Bitbucket** evaluation copy (`../README.md` § setup, step 8) — `—` until it is issued |
 | Instructions | the second link (the site app) **and** `JUDGE-GUIDE.md` — a judge needs both apps and the seed data |
 | Technologies | Forge, `@forge/llm`, `@forge/kvs`, `@forge/sql`, `rovo:agent`, `rovo:mcp`, Teamwork Graph, Jira REST fallback |
 | Repository | `https://github.com/maziazi-labs/pranata` |
-| Video | `[…]` |
+| Video | `—` — the public link of the recording, once it is published (`MEASUREMENT-LOG.md` § 5) |
 | The bonus prizes | § 7 of this document, one paragraph each |
 
 ## 10. The checklist before the submission is sent

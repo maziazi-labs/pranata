@@ -88,7 +88,41 @@ A row is filled in only when somebody ran it and recorded what happened.
 | R5 | both themes, light and dark | — | — | — |
 | R7 | the check with the model out of reach | — | — | — |
 
-## 5. The clean, cross-account install
+## 5. The public recording
+
+The five-minute run of `DEMO-BEATS.md`, published where a judge can watch it
+without an Atlassian account. The link is written here **after** the recording
+has been watched end to end.
+
+| What | Value |
+|---|---|
+| The public link of the recording | `—` |
+| Where it is published | `—` |
+| The length of the recording | `—` |
+| Watched end to end on | `—` |
+| The date it was published | `—` |
+
+## 6. The public installation links
+
+The two apps, published as **Sharing** links — an unlicensed evaluation copy
+that a judge outside the organisation can install. Both links are verified by
+opening them in a signed-in browser that does not belong to the organisation
+that built the apps.
+
+| App | The public Sharing link | Verified 200 on | The account that verified it |
+|---|---|---|---|
+| Pranata (the site app — Jira and Confluence) | `—` | `—` | `—` |
+| Pranata Bitbucket (the pull request app) | `—` | `—` | `—` |
+
+**The external account** — the Atlassian account outside the organisation that
+verified the two links above:
+
+`—`
+
+The runbook that issues them is `../README.md` § setup, step 8. Until the
+links exist, the install from source is the way in.
+
+## 7. The clean, cross-account install
 
 A site that has never run this app before, administered by a **different**
 Atlassian account than the one that built it. The runbook is
@@ -97,9 +131,9 @@ Atlassian account than the one that built it. The runbook is
 | Step | Done | What happened | Note |
 |---|---|---|---|
 | a fresh site under the other account, with Jira, Confluence and Bitbucket | ☐ | — | Rovo enabled on it: |
-| `npm install`, `forge login` as the other account, `forge lint` | ☐ | — | |
+| `npm install`, `forge login` as the other account, then `forge lint -e production` in `apps/site` and in `apps/bitbucket` | ☐ | — | |
 | `npm run typecheck`, `npm run lint`, `npm test` | ☐ | — | |
-| both apps deployed and installed | ☐ | — | the graph scopes were: approved / denied |
+| both apps registered (`forge register`), deployed and installed — the site app into **Jira and Confluence** | ☐ | — | the graph scopes were: approved / denied |
 | the merge check enabled (workspace level, then repository level) | ☐ | — | the plan of the site: / *Required* offered: |
 | a pull request opened in the seeded repository | ☐ | — | |
 | the four degradations, one at a time | ☐ | — | |

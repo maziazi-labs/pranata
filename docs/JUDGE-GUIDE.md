@@ -15,10 +15,16 @@ for both are in `../README.md` § "Setup & Local Development", step 7 — the
 submission carries one of them in the installation-link field and the other in
 the instructions field.
 
-**If a link refuses you.** Both links are scoped to one organisation, the one
-that owns the demo site. A judge outside it may be refused the install; the
-way out is to install from source, which is step 3 below, or to be given
-access to the demo organisation.
+**If a link refuses you.** The two links above are scoped to one
+organisation, the one that owns the demo site. A judge outside it may be
+refused the install. Two ways out: install from source, which is step 3
+below, or use the **public evaluation links** — an app that is submitted to
+the Marketplace cannot be shared through a public installation link, so
+Atlassian asks for an unlicensed evaluation copy per app, registered with
+`forge register` and set to the Distribution status **Sharing (anyone with
+the installation link)**. The public links are written down in
+`../README.md` § setup, step 8, and in `MEASUREMENT-LOG.md` § 6, once they
+have been issued.
 
 ---
 
@@ -39,7 +45,14 @@ git clone https://github.com/maziazi-labs/pranata.git
 cd pranata
 npm install
 forge login          # log in as the account that owns the site
-forge lint
+```
+
+Lint **each app from its own directory** — the repository root holds no
+`manifest.yml`, and `forge lint` reads the manifest of the app it runs in:
+
+```bash
+cd apps/site && forge lint -e production
+cd ../bitbucket && forge lint -e production
 ```
 
 Then run the checks the repository runs, so you know the state you start from:
@@ -55,24 +68,32 @@ npm test
 Each app is deployed from its own directory, and each is installed into the
 product it lives in.
 
+`forge register` comes first: it creates the app in the developer console, and
+an app that is not registered cannot be deployed. Run it once per app.
+
 ```bash
 # the pull request app — "Pranata Bitbucket"
 cd apps/bitbucket
 npm install
+forge register
 forge deploy
 forge install --product bitbucket --site https://bitbucket.org/<your-workspace>
 
 # the site app — "Pranata"
 cd ../site
 npm install
+forge register
 forge deploy
 forge install --product jira
+forge install --product confluence
 ```
 
 Two things to know while you do this:
 
-- **The site app must be installed into Jira**, not only into Confluence —
-  that is what makes the Teamwork Graph available.
+- **The site app is installed into both products**: **Jira** for the issue
+  panel and the Teamwork Graph, **Confluence** for the architecture pages it
+  reads. Installed into Jira only, the Confluence half of the context stays
+  unreadable.
 - **An Org Admin has to approve** the two granular graph scopes
   `read:graph:issue:jira` and `read:graph:user:atlassian`. If they are
   declined, the product still answers; it answers from the Jira REST API and
@@ -269,7 +290,7 @@ says on the screen is the evidence.
 | 3 | the **Lead modal** on the pull request | the headline, the findings, and the drift of the requirements — read from the brief of the description against the brief the first check kept at the open. It is `unknown` where the criteria cannot be placed: the description carries no brief, the brief carries no moment of its compilation, or the snapshot of the open is missing while the brief was compiled after the pull request was opened. Otherwise it names the criteria that drifted. **Approve & split the rest** *proposes*, and a second click *decides* and posts the follow-up as a pull request comment |
 | 4 | a Jira **Bug** that names a module | the **Pranata Trace** panel names the **likely owner**, shows their workload, and offers **Assign to the owner** |
 | 5 | a pull request that touches the files the merged one changed | the overlap radar comments on it **which files the two share**, and moves it to "behind `main`" |
-| 6 | the pull request panel again | what the app **cannot** see, said out loud, with the reason, while the deterministic part still runs |
+| 6 | the pull request again, and its **clearance** | the comment the app wrote on the pull request says where the work stands, what holds it, what the diff was checked against and what it could not be told, with the reason, while the deterministic part still runs |
 
 ## 8. The four degradations, one at a time
 
@@ -289,12 +310,13 @@ than a review can hold. The check must still finish, and the text it sent to
 the model must say **what it left out** — a compacted diff is never presented
 as the whole change.
 
-## 9. What you will *not* find, and why
+## 9. What is outside the product, and why
 
 | It is not there | Why |
 |---|---|
 | A pull request named on a Jira issue panel | the site app may not read Bitbucket — the platform forbids a site scope and a pull request scope in one app. The panel names the **likely owner** instead, measured, with their workload, and one click that assigns the bug. |
-| A delivery dashboard | the counts live in the pull request app's database and a Jira page would live in the site app, which may not read it — so there is none rather than an empty chart. |
+| A live read of the ticket from the pull request app | that app declares no Jira scope, so the ticket and its comments are unreadable there. The **criteria** reach it as the brief in the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open. |
+| A delivery dashboard on a Jira project | the delivery events are written by the pull request app, in its own database, and a Jira page lives in the site app, which may not read that database. The counts are computed from `delivery_event` at read time wherever they are shown. |
 | A number about latency or time saved | none has been measured. The procedure is in `../README.md` § "Measuring Credits and Handler Timings"; the log it fills in is `MEASUREMENT-LOG.md`. |
 
 ## 10. Where to read more
