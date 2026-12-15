@@ -590,8 +590,11 @@ async function readDriftOfBrief(
       current: brief.acceptanceCriteria,
       atOpen,
       // The moment the brief was compiled is the moment its criteria were
-      // written: it is the ground the criteria drift is placed against.
-      changedAt: brief.compiledAt ?? (snapshot.kind === 'found' ? snapshot.brief.compiledAt : null),
+      // written: it is the ground the criteria drift is placed against. A
+      // brief that carries no moment of its compilation has no such ground,
+      // and the moment of the snapshot is the moment of **another** brief —
+      // so the drift is unknown, and the modal says that it could not tell.
+      changedAt: brief.compiledAt,
     },
     comments: [],
   });

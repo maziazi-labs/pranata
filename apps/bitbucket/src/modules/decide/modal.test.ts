@@ -32,6 +32,7 @@ import {
 import type { CacheRead, WriteScope } from '../../../../../src/data/kvsStore';
 import { readBugHistory } from '../../../../../src/data/ownershipRepo';
 import { runReadingGuide } from './readingGuide';
+import { REASON_DRIFT_CRITERIA_TIME_UNKNOWN } from './requirementDrift';
 import { formatPrBrief } from '../../../../../src/core/pranataBrief';
 
 vi.mock('../../api/bitbucket', () => ({
@@ -428,6 +429,42 @@ describe('the drift of the brief', () => {
     // The drift of the criteria cannot be told without the snapshot of the
     // open, and the app says that instead of saying that there is no drift.
     expect(view.drift.read).toBe(false);
+    expect(view.drift.criteria).toEqual([]);
+  });
+
+  it('says that it could not tell when the brief carries no moment of its compilation', async () => {
+    // A brief that was written by hand carries no moment of its compilation:
+    // the moment its criteria were written is not known, and the moment the
+    // snapshot was compiled is the moment of **another** brief. The app says
+    // that it could not tell, instead of saying that the criteria did not
+    // drift — the two are not the same answer.
+    vi.mocked(readPullRequest).mockResolvedValue({
+      ok: true,
+      status: 200,
+      value: {
+        ...pull.value,
+        description: [
+          '<!-- pranata:brief:v1 issue=PROJ-114 digest=abcdef123456 -->',
+          '## Acceptance Criteria (PROJ-114)',
+          '- The gate holds a merge',
+          '- The gate records the hold',
+          '<!-- /pranata:brief -->',
+        ].join('\n'),
+      },
+    });
+    vi.mocked(readBriefAtOpen).mockResolvedValue({
+      kind: 'found',
+      brief: {
+        digest: 'abcdef123456',
+        criteria: ['The gate holds a merge'],
+        compiledAt: '2026-12-01T09:00:00.000Z',
+      },
+    });
+
+    const view = await readLeadModal(target);
+
+    expect(view.drift.read).toBe(false);
+    expect(view.drift.reason).toBe(REASON_DRIFT_CRITERIA_TIME_UNKNOWN);
     expect(view.drift.criteria).toEqual([]);
   });
 });
