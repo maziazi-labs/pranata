@@ -1845,6 +1845,11 @@ export interface BugAttributionRecord {
   occurredAt: string;
   /** Where the ranking came from: the model, or the fallback. */
   source: 'model' | 'fallback' | null;
+  /**
+   * How many bugs the files of the report had carried **before** this bug,
+   * as the decision wrote it down. `null` when the decision holds no count.
+   */
+  priorBugs: number | null;
 }
 
 /**
@@ -1896,7 +1901,7 @@ export async function readBugAttribution(
     const detail = attributionDetailOf(row.detail);
     if (detail === null || detail.issue !== issueKey) continue;
 
-    return { prKey: row.pr_key, occurredAt, source: detail.source };
+    return { prKey: row.pr_key, occurredAt, source: detail.source, priorBugs: detail.priorBugs };
   }
 
   return null;
@@ -1951,12 +1956,16 @@ function escapeLikeWildcards(text: string): string {
  * The bug a decision of the log is about.
  *
  * @param detail the detail of the decision
- * @returns the key of the bug and where the ranking came from, or `null`
- *   when the detail is not one this version can read
+ * @returns the key of the bug, where the ranking came from and the count of
+ *   bugs the files carried before it, or `null` when the detail is not one
+ *   this version can read. A count that is not a non-negative integer is
+ *   `null`: it is an unknown count and never a reason to refuse the decision.
  */
-function attributionDetailOf(
-  detail: string,
-): { issue: string; source: 'model' | 'fallback' | null } | null {
+function attributionDetailOf(detail: string): {
+  issue: string;
+  source: 'model' | 'fallback' | null;
+  priorBugs: number | null;
+} | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(detail);
@@ -1972,7 +1981,10 @@ function attributionDetailOf(
   const source = record['source'];
   if (source !== 'model' && source !== 'fallback' && source !== null) return null;
 
-  return { issue, source };
+  const prior = record['priorBugs'];
+  const priorBugs = typeof prior === 'number' && Number.isInteger(prior) && prior >= 0 ? prior : null;
+
+  return { issue, source, priorBugs };
 }
 
 /**

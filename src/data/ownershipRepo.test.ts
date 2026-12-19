@@ -1779,6 +1779,7 @@ describe('the reads of the bug panel', () => {
       prKey: PR_KEY,
       occurredAt: '2026-12-01T10:00:00.000Z',
       source: 'model',
+      priorBugs: null,
     });
 
     // The engine is asked for the decisions about this bug and not for a
@@ -1806,6 +1807,44 @@ describe('the reads of the bug panel', () => {
 
     expect(attribution?.occurredAt).toBe('2026-12-02T10:00:00.000Z');
     expect(attribution?.source).toBe('fallback');
+  });
+
+  it.each([
+    ['a count of zero', 0, 0],
+    ['a count', 2, 2],
+    ['a count that is null', null, null],
+    ['a count that is negative', -1, null],
+    ['a count that is not an integer', 1.5, null],
+    ['a count that is a text', '2', null],
+  ])('reads %s of the bugs the files carried before', async (_name, written, expected) => {
+    answer('BUG_ATTRIBUTED', [
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 10:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model', priorBugs: written }),
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const attribution = await repo.readBugAttribution('PROJ-114');
+
+    expect(attribution?.priorBugs).toBe(expected);
+    expect(attribution?.source).toBe('model');
+  });
+
+  it('reads no count of the bugs the files carried before when the decision holds none', async () => {
+    answer('BUG_ATTRIBUTED', [
+      {
+        pr_key: PR_KEY,
+        occurred_at: '2026-12-01 10:00:00',
+        detail: JSON.stringify({ issue: 'PROJ-114', files: 1, source: 'model' }),
+      },
+    ]);
+    const repo = await import('./ownershipRepo');
+
+    const attribution = await repo.readBugAttribution('PROJ-114');
+
+    expect(attribution?.priorBugs).toBeNull();
   });
 
   it('says that nothing was traced to a bug the log does not name', async () => {
