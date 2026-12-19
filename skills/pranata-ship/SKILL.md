@@ -86,7 +86,16 @@ The answer, on success:
   so).
 - `envelope` — the text to carry into the pull request description, **byte for
   byte** as the panel of the ticket copies it. This is the whole point of the
-  tool: the pull request app reads that text and nothing else.
+  tool: the pull request app reads that text and nothing else. It carries the
+  criteria, one `## Architecture Rules (<page>)` section per rule, the
+  `## Out of Scope` items when the ticket names any, and the
+  `## Historical Bug Risk` section — the history of the files the site app
+  attributed bugs to — which the pull request app weighs when it ranks the
+  diff.
+- `outOfScopeCount` — how many out-of-scope items the envelope carries. They
+  are part of the contract the check hashes: the audit is cached under a
+  digest over the criteria, the rules and the out-of-scope items together, so
+  a change to any of the three is a different question.
 - `digest` — twelve hexadecimal characters: the digest of the acceptance
   criteria alone. It tells two briefs apart, and it is kept as the brief the
   pull request was opened with. The audit is cached under a different
@@ -133,14 +142,15 @@ and hold it against the four things the brief carries:
    touched the same files, with the author, the tickets they carried and
    when they landed. The **bug** half is the site app's own attribution: when
    it attributes a bug it counts the bugs the files carried before and writes
-   that count down — no ranking weighs that count yet, the site's own
-   ranking of the candidates is the model's, with recency as its fallback.
-   The count reaches you through the brief: the `## Historical Bug Risk`
-   section of the envelope names the files with `bugs=N`. Where the section
-   is missing, read the bugs where the bugs are — the Jira issues that name
-   those files — and say plainly when you could not read them. Never guess
-   that a file is clean because nothing was found: an empty answer is an
-   answer, not a clearance.
+   that count down. The count reaches you through the brief: the
+   `## Historical Bug Risk` section of the envelope names the files with
+   `bugs=N`, and the pull request app weighs it when it ranks the files of
+   the diff. The site's own ranking of the **candidates** does not weigh it —
+   that ranking is the model's, with recency as its fallback. Where the
+   section is missing, read the bugs where the bugs are — the Jira issues
+   that name those files — and say plainly when you could not read them.
+   Never guess that a file is clean because nothing was found: an empty
+   answer is an answer, not a clearance.
 
 If the brief could not be compiled (`outcome` is `empty` or `unknown`), stop
 and say so. A pull request that carries no contract is audited against
