@@ -506,6 +506,7 @@ describe('the card of the attribution of the bug', () => {
       prKey: 'repo-uuid-1:42',
       occurredAt: '2026-12-01T10:00:00.000Z',
       source: 'model',
+      priorBugs: 3,
     };
     fake.ownership = {
       prKey: 'repo-uuid-1:42',
@@ -516,9 +517,6 @@ describe('the card of the attribution of the bug', () => {
       summary: 'Fix the export of the billing',
     };
     fake.files = ['src/core/billing.ts'];
-    fake.history = [
-      { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-11-30T09:00:00.000Z' },
-    ];
 
     const answer = await readBugTrace('PROJ-114');
 
@@ -532,6 +530,57 @@ describe('the card of the attribution of the bug', () => {
       priorBugCount: 3,
     });
     expect(answer.degradations).toEqual([]);
+  });
+
+  it('shows the count the decision wrote down and not the live history', async () => {
+    // The live history already counts this bug and every bug after it, so
+    // the number of bugs the files carried *before* is the one the decision
+    // wrote down.
+    fake.attribution = {
+      prKey: 'repo-uuid-1:42',
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      source: 'model',
+      priorBugs: 2,
+    };
+    fake.history = [
+      { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-12-01T10:00:00.000Z' },
+    ];
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.attribution?.priorBugCount).toBe(2);
+  });
+
+  it('shows a count of zero when the files had carried no bug before', async () => {
+    fake.attribution = {
+      prKey: 'repo-uuid-1:42',
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      source: 'model',
+      priorBugs: 0,
+    };
+    fake.history = [
+      { path: 'src/core/billing.ts', bugCount: 1, lastBugAt: '2026-12-01T10:00:00.000Z' },
+    ];
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.attribution?.priorBugCount).toBe(0);
+  });
+
+  it('shows no count when the decision wrote none, even when the history is not empty', async () => {
+    fake.attribution = {
+      prKey: 'repo-uuid-1:42',
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      source: 'model',
+      priorBugs: null,
+    };
+    fake.history = [
+      { path: 'src/core/billing.ts', bugCount: 3, lastBugAt: '2026-12-01T10:00:00.000Z' },
+    ];
+
+    const answer = await readBugTrace('PROJ-114');
+
+    expect(answer.view.attribution?.priorBugCount).toBeNull();
   });
 
   it('says that it could not tell when the attribution could not be read', async () => {

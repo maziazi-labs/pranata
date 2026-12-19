@@ -83,7 +83,6 @@ import type {
 import type { Degradation } from '../../../../../src/core/types';
 import {
   readBugAttribution,
-  readBugHistory,
   readOwnershipByPrKey,
   readOwnershipFilesByPrKey,
 } from '../../../../../src/data/ownershipRepo';
@@ -157,7 +156,7 @@ export async function readBugTrace(issueKey: string): Promise<BugTraceAnswer> {
   // The attribution is read out of the database of this app, and it does
   // not depend on the owner: a bug that was traced carries its trace
   // whether or not an owner could be named for it.
-  const attribution = await readAttribution(issueKey, owner.paths);
+  const attribution = await readAttribution(issueKey);
 
   const decision = decideBugOwner(owner.read);
 
@@ -423,14 +422,14 @@ interface AttributionLookup {
  * there. A bug that was never traced has no attribution, and the panel
  * shows the owner without a card of a pull request.
  *
+ * The number of bugs the files had carried before is the one the decision
+ * wrote down when the bug was traced. It is not read from the history of the
+ * files again: that history already counts this bug and every bug after it.
+ *
  * @param issueKey the key of the bug, such as `PROJ-114`
- * @param paths the files the bug names
  * @returns the attribution, and whether it could be read
  */
-async function readAttribution(
-  issueKey: string,
-  paths: readonly string[],
-): Promise<AttributionLookup> {
+async function readAttribution(issueKey: string): Promise<AttributionLookup> {
   let record;
   try {
     record = await readBugAttribution(issueKey);
@@ -455,7 +454,7 @@ async function readAttribution(
       source: record.source,
       summary: await readSummaryOf(record.prKey),
       files: await readFilesOf(record.prKey),
-      priorBugCount: await readPriorBugCount(paths),
+      priorBugCount: record.priorBugs,
     },
     readable: true,
   };
@@ -494,35 +493,6 @@ async function readSummaryOf(prKey: string): Promise<string | null> {
     return summary.length === 0 ? null : summary;
   } catch (error) {
     console.warn(`pranata: the summary of ${prKey} could not be read: ${messageOf(error)}`);
-    return null;
-  }
-}
-
-/**
- * How many bugs the files of the bug had already carried.
- *
- * The number is the **highest** count of the files, not the sum of them: one
- * bug that touched two files is written in two rows, and a sum would count
- * it twice.
- *
- * A history that could not be read, and a history that holds no row for the
- * files, are both `null`: the app read no count at all.
- *
- * @param paths the files the bug names
- * @returns the number of bugs the files had carried, or `null` when it is not known
- */
-async function readPriorBugCount(paths: readonly string[]): Promise<number | null> {
-  if (paths.length === 0) return null;
-  try {
-    const entries = await readBugHistory(paths);
-    if (entries.length === 0) return null;
-    let highest = 0;
-    for (const entry of entries) {
-      if (entry.bugCount > highest) highest = entry.bugCount;
-    }
-    return highest;
-  } catch (error) {
-    console.warn(`pranata: the bug history could not be read: ${messageOf(error)}`);
     return null;
   }
 }
