@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.1](https://github.com/maziazi-labs/pranata/compare/v1.18.0...v1.18.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **trace:** the panel shows the bugs the files carried before, not the live count ([#253](https://github.com/maziazi-labs/pranata/issues/253)) ([b33ca68](https://github.com/maziazi-labs/pranata/commit/b33ca68cdd95aa63d5e126c343284ed65babd58c)), refs [#247](https://github.com/maziazi-labs/pranata/issues/247)
+
 ## [1.18.0](https://github.com/maziazi-labs/pranata/compare/v1.17.0...v1.18.0) (2026-12-15)
 
 
