@@ -253,11 +253,16 @@ interface RepositorySpelling {
  * 404 under the other spellings, and a listing that asked again for every
  * directory would spend half of its calls on answers it already knows.
  */
+/** The shape of the path of a directory: with a slash at its end, or without one. */
+type DirectoryShape = 'slash' | 'plain';
+
 interface RepositorySpellings {
   /** The spellings, in the order they are tried. */
   readonly spellings: readonly RepositorySpelling[];
   /** The spelling that answered, once one has. */
   settled: RepositorySpelling | undefined;
+  /** The shape of the path of a directory that answered, once one has. */
+  shape: DirectoryShape | undefined;
 }
 
 /**
@@ -1291,6 +1296,7 @@ export async function listRepositoryPaths(
   const spellings: RepositorySpellings = {
     spellings: repositorySpellings(repository),
     settled: undefined,
+    shape: undefined,
   };
   const commit = readString(ref);
   const segment = commit === null ? null : safeSegment(commit);
@@ -1505,9 +1511,9 @@ async function readDirectory(
     const read = async (candidate: Route): Promise<TreeRead> => {
       if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
-      let paths: Route[];
+      let paths: { shape: DirectoryShape; path: Route }[];
       try {
-        paths = directoryPaths(route`${candidate}/src/${ref}`, segments);
+        paths = directoryPaths(route`${candidate}/src/${ref}`, segments, spellings.shape);
       } catch {
         // A name that cannot be written into a path is a directory this
         // client does not read: the tree is not whole.
@@ -1515,7 +1521,7 @@ async function readDirectory(
       }
 
       let answer: TreeRead = { kind: 'spent' };
-      for (const path of paths) {
+      for (const candidatePath of paths) {
         if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
         // The call is counted before the answer is waited for, so that
@@ -1524,15 +1530,22 @@ async function readDirectory(
         budget.used += 1;
 
         const result = await readJson(
-          () => api.asApp().requestBitbucket(route`${path}?${cursorPageOf(cursor)}`),
+          () => api.asApp().requestBitbucket(route`${candidatePath.path}?${cursorPageOf(cursor)}`),
           isPagedList,
         );
         answer = { kind: 'answer', result };
+        if (result.ok) {
+          // The shape that answered is the shape the next calls are asked in:
+          // a listing that asked every directory in both of its shapes would
+          // spend half of its calls on answers it already knows.
+          spellings.shape = candidatePath.shape;
+          return answer;
+        }
         // The path is not there in this shape. The other shape is asked
         // before the directory is given up, because the platform answers a
         // directory of a repository at a path that ends in a slash — and it
         // answers `404` to the same path without one.
-        if (result.ok || result.failure.code !== 'not_found') return answer;
+        if (result.failure.code !== 'not_found') return answer;
       }
       return answer;
     };
@@ -2189,6 +2202,10 @@ async function firstAnswering<T>(
  * not an answer — the calls being spent, a path that could not be written —
  * stop the trying: another spelling would answer the same way.
  *
+ * A spelling that is not there is asked in both of its shapes before the
+ * next spelling is tried, so a spelling that answers spends one call more
+ * than one that does not.
+ *
  * @param spellings the spellings of the repository, in the order they are tried
  * @param read the read to make, with the path to use
  * @returns the spelling that was tried last, and what it answered
@@ -2263,14 +2280,27 @@ function routeOfSegments(
  * `/src/main/?pagelen=100` and it answered `200` with the files of the
  * repository, while the same path without the slash is not there.
  *
- * The shape that answers is asked first, and the other one is asked when the
+ * The shape that answered is asked first, and the other one is asked when the
  * first is not there — a platform that spells the path the other way is read
  * as well, and the shape that answered is the one the walk goes on with.
  *
  * @param prefix the path the segments are put behind
  * @param segments the segments of the path
- * @returns the two shapes of the path, the one with the slash first
+ * @param shape the shape that answered, when one has
+ * @returns the two shapes of the path, the one that answered first
  */
-function directoryPaths(prefix: Route, segments: readonly string[]): Route[] {
-  return [routeOfSegments(prefix, segments, true), routeOfSegments(prefix, segments, false)];
+function directoryPaths(
+  prefix: Route,
+  segments: readonly string[],
+  shape: DirectoryShape | undefined,
+): { shape: DirectoryShape; path: Route }[] {
+  const withSlash = {
+    shape: 'slash' as const,
+    path: routeOfSegments(prefix, segments, true),
+  };
+  const withoutSlash = {
+    shape: 'plain' as const,
+    path: routeOfSegments(prefix, segments, false),
+  };
+  return shape === 'plain' ? [withoutSlash, withSlash] : [withSlash, withoutSlash];
 }

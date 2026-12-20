@@ -642,36 +642,44 @@ describe('the Bitbucket client', () => {
     );
   });
 
-  it('asks the path without the slash when the platform has no such thing', async () => {
-    // The platform answers a directory at a path that ends in a slash, and it
-    // answers `404` to the same path without one. The other shape is asked
-    // before the directory is given up.
-    queue('bitbucket', 404, '{"message":"no such thing"}');
-    queue(
-      'bitbucket',
-      200,
-      JSON.stringify({
-        values: [
-          { path: 'src', type: 'commit_directory' },
-          { path: 'README.md', type: 'commit_file' },
-        ],
-      }),
-    );
-    queue(
-      'bitbucket',
-      200,
-      JSON.stringify({
-        values: [{ path: 'index.ts', type: 'commit_file' }],
-      }),
-    );
+  it('asks the path without the slash once, and goes on with the shape that answered', async () => {
+    // The platform answers `404` to the path of a directory that ends in a
+    // slash, and answers the path without one. The shape that answered is the
+    // shape the next calls are asked in: the shape is asked once, and not
+    // once per directory.
+    fake.handlers.set('bitbucket', (url: string) => {
+      if (url.endsWith('/src/abc123/?pagelen=100')) {
+        return { status: 404, body: '{"message":"no such thing"}' };
+      }
+      if (url.endsWith('/src/abc123?pagelen=100')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            values: [
+              { path: 'src', type: 'commit_directory' },
+              { path: 'tests', type: 'commit_directory' },
+            ],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ values: [{ path: 'a.ts', type: 'commit_file' }] }),
+      };
+    });
 
     const answer = await listRepositoryPaths(repository, 'abc123');
 
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(true);
+    // Four reads: the root in the shape that is not there, the root in the
+    // shape that is, and the two directories below it in that shape.
+    expect(fake.calls).toHaveLength(4);
     expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
     expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[2]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100');
+    expect(fake.calls[3]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/tests?pagelen=100');
   });
 
   it('says the listing was a part of the tree when the tree is bigger than the bounds', async () => {
