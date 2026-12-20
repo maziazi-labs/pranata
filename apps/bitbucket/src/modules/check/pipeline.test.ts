@@ -407,6 +407,9 @@ const ADVISORY_ANSWER: LlmOutcome<PrAudit> = {
 /** The lines the runs left in the log of the app. */
 const said: string[] = [];
 
+/** The warnings the runs left in the log of the app. */
+const warned: string[] = [];
+
 /** The scope a run from a pull request event is made under. */
 function scope(): WriteScope {
   return eventScope({
@@ -430,6 +433,10 @@ beforeEach(() => {
   said.length = 0;
   vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     said.push(args.map((arg) => String(arg)).join(' '));
+  });
+  warned.length = 0;
+  vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+    warned.push(args.map((arg) => String(arg)).join(' '));
   });
 
   clients.repository = {
@@ -1892,6 +1899,48 @@ describe('the trace of the check', () => {
     expect(said[0]).toContain('READY_FOR_LEAD');
   });
 
+  it('carries the duration the run measured', async () => {
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    // The number the line carries is the one the app measured itself, and it
+    // is the only number in the line.
+    expect(said[0]).toMatch(/; in \d+ ms$/);
+  });
+
+  it('names the reason the tree of the repository could not be listed', async () => {
+    // The listing failed with a status the platform answered: the sentence of
+    // the degradation is the same for every cause, so the log has to name it.
+    clients.tree = { ok: false, failure: { code: 'forbidden', status: 403 } };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(warned.join('\n')).toContain('the tree of repo-uuid could not be listed: forbidden (status 403)');
+  });
+
+  it('names the directories of a tree that was read in part', async () => {
+    clients.tree = {
+      ok: true,
+      value: { paths: ['src/billing/invoice.ts'], complete: false, unreadDirectories: ['src/legacy'] },
+      status: 200,
+    };
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(warned.join('\n')).toContain('the tree of repo-uuid was read in part: src/legacy');
+  });
+
   it('says that a run that reached no verdict reached none', async () => {
     // The changes could not be read: the run decides nothing and writes
     // nothing, and the line says so. Nothing in the state store could tell
@@ -1961,16 +2010,17 @@ describe('the trace of the check', () => {
     expect(said[0]).toContain('audit: from the model');
   });
 
-  it('says nothing about credits or duration', async () => {
-    // The app cannot observe a credit or a duration: the AI meters are the
-    // only source of truth for credits, and they live in the console.
+  it('says nothing about credits', async () => {
+    // The app cannot observe a credit: the AI meters are the only source of
+    // truth for credits, and they live in the console. A duration is
+    // different — the app measures that one itself, and the line carries it.
     await runCheck({
       repository: { uuid: 'repo-uuid' },
       pr: { repoUuid: 'repo-uuid', prId: 2 },
       scope: scope(),
     });
 
-    expect(said[0]).not.toMatch(/credit|duration|second|millisecond|\bms\b/i);
+    expect(said[0]).not.toMatch(/credit/i);
   });
 });
 

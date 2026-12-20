@@ -187,7 +187,14 @@ interface CheckRun {
  * @returns where the pull request stands, and what the check could not tell
  */
 export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
+  // The clock of the run: the line carries how long the run took, and the
+  // number is the one the app measured itself. The clock of the verdict
+  // (`input.now`) is a different one — it is the moment the run judges from,
+  // and a caller may name it — so the duration is measured here, at the two
+  // ends of the run, and never derived from it.
+  const startedAt = Date.now();
   const run = await runCheckOnce(input);
+  const durationMs = Date.now() - startedAt;
   // One line per run: the pull request, the state the run reached — or the
   // fact that it reached none — the checks that could not tell and why, and
   // whether the audit answered from the cache or from the model.
@@ -196,7 +203,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // pipeline, so that every caller leaves it: the trigger, the panel and the
   // agent. A run that decided nothing writes no state, and the state store
   // cannot tell it apart from a run that never happened.
-  console.log(traceLine(run.trace));
+  console.log(traceLine(run.trace, durationMs));
   return run.result;
 }
 
@@ -324,6 +331,21 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
       degraded: { status: 'unknown', reason: REASON_CHANGES_UNREADABLE },
     });
   } else {
+    // The tree of the repository is what tells whether a changed source file
+    // has a test beside it. A listing that could not be read is named here,
+    // with the code and the status of the failure: the degradation says that
+    // the check could not tell, and this says why it could not. The sentence
+    // of the degradation is the same for every cause, and a reader of the log
+    // needs to know which cause it was.
+    if (!tree.ok) {
+      console.warn(
+        `pranata: the tree of ${pr.repoUuid} could not be listed: ${tree.failure.code} (status ${tree.failure.status ?? 'none'})`,
+      );
+    } else if (!tree.value.complete) {
+      console.warn(
+        `pranata: the tree of ${pr.repoUuid} was read in part: ${tree.value.unreadDirectories.join(', ')}`,
+      );
+    }
     const repositoryTestFiles =
       tree.ok && tree.value.complete
         ? tree.value.paths.filter((path) => classifyChangedFile(path) === 'test')

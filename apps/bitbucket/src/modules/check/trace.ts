@@ -10,8 +10,9 @@
  *
  * The line is a **log line**, not a sentence a person reads in a panel. It
  * carries the name of the state the run reached and the sentences the naming
- * document fixes, and it invents no new one: nothing in it is a claim about
- * latency, duration or credit, because the app cannot observe those.
+ * document fixes, and it invents no new one. The only number in it is the
+ * duration the run measured itself: a number the app did not measure is not
+ * written down, and a credit is not a number the app can see.
  */
 
 import type { PrRef, PullRequestStatus } from '../../../../../src/core/types';
@@ -49,12 +50,14 @@ export interface CheckTrace {
  * The line names the pull request and the state the run reached — or says
  * that the run reached none — the checks that could not tell and the reasons
  * they gave, and whether the audit answered from the cache or from the model.
- * It carries no number that was not measured.
+ * It ends with the duration the run measured: the number is the one the app
+ * measured itself, and no other number is written down.
  *
  * @param trace what the run says about itself
+ * @param durationMs how long the run took, in milliseconds
  * @returns the line the run leaves in the log of the app
  */
-export function traceLine(trace: CheckTrace): string {
+export function traceLine(trace: CheckTrace, durationMs: number): string {
   const pr = `${trace.pr.repoUuid}#${trace.pr.prId}`;
   const verdict = trace.status ?? 'no verdict';
   const degraded =
@@ -63,7 +66,7 @@ export function traceLine(trace: CheckTrace): string {
       : trace.degraded
           .map((entry) => `${entry.name ?? 'the run'}: ${entry.reason}`)
           .join(' | ');
-  return `pranata: check of ${pr}: ${verdict}; degraded: ${degraded}; audit: ${answerOf(trace.answer)}`;
+  return `pranata: check of ${pr}: ${verdict}; degraded: ${degraded}; audit: ${answerOf(trace.answer)}; in ${durationMs} ms`;
 }
 
 /**
