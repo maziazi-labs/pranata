@@ -1505,25 +1505,36 @@ async function readDirectory(
     const read = async (candidate: Route): Promise<TreeRead> => {
       if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
-      let path: Route;
+      let paths: Route[];
       try {
-        path = routeOfSegments(route`${candidate}/src/${ref}`, segments);
+        paths = directoryPaths(route`${candidate}/src/${ref}`, segments);
       } catch {
         // A name that cannot be written into a path is a directory this
         // client does not read: the tree is not whole.
         return { kind: 'refused' };
       }
 
-      // The call is counted before the answer is waited for, so that
-      // directories that are read at the same time cannot spend more than
-      // the listing may spend.
-      budget.used += 1;
+      let answer: TreeRead = { kind: 'spent' };
+      for (const path of paths) {
+        if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
-      const result = await readJson(
-        () => api.asApp().requestBitbucket(route`${path}?${cursorPageOf(cursor)}`),
-        isPagedList,
-      );
-      return { kind: 'answer', result };
+        // The call is counted before the answer is waited for, so that
+        // directories that are read at the same time cannot spend more than
+        // the listing may spend.
+        budget.used += 1;
+
+        const result = await readJson(
+          () => api.asApp().requestBitbucket(route`${path}?${cursorPageOf(cursor)}`),
+          isPagedList,
+        );
+        answer = { kind: 'answer', result };
+        // The path is not there in this shape. The other shape is asked
+        // before the directory is given up, because the platform answers a
+        // directory of a repository at a path that ends in a slash — and it
+        // answers `404` to the same path without one.
+        if (result.ok || result.failure.code !== 'not_found') return answer;
+      }
+      return answer;
     };
 
     let outcome: TreeRead;
@@ -2225,15 +2236,41 @@ function pullRequestId(prId: number): number | null {
  *
  * @param prefix the path the segments are put behind
  * @param segments the segments of the path
+ * @param trailingSlash whether the path of a directory ends in a slash
  * @returns the path
  */
-function routeOfSegments(prefix: Route, segments: readonly string[]): Route {
+function routeOfSegments(
+  prefix: Route,
+  segments: readonly string[],
+  trailingSlash = false,
+): Route {
   const fragments: string[] = [''];
   for (let index = 0; index < segments.length; index += 1) fragments.push('/');
-  fragments.push('');
+  fragments.push(trailingSlash ? '/' : '');
 
   // `route` reads the template as an array of fragments and a list of
   // parameters, so a template built here is the same thing a written one is.
   const template = fragments as unknown as TemplateStringsArray;
   return route(template, prefix, ...segments.map((segment) => encodeURIComponent(segment)));
+}
+
+/**
+ * The two shapes of the path of a directory.
+ *
+ * The platform answers a directory of a repository at a path that ends in a
+ * slash, and it answers `404` to the same path without one: the answer of
+ * the platform of 2026-12-09 asked for the root of the repository as
+ * `/src/main/?pagelen=100` and it answered `200` with the files of the
+ * repository, while the same path without the slash is not there.
+ *
+ * The shape that answers is asked first, and the other one is asked when the
+ * first is not there — a platform that spells the path the other way is read
+ * as well, and the shape that answered is the one the walk goes on with.
+ *
+ * @param prefix the path the segments are put behind
+ * @param segments the segments of the path
+ * @returns the two shapes of the path, the one with the slash first
+ */
+function directoryPaths(prefix: Route, segments: readonly string[]): Route[] {
+  return [routeOfSegments(prefix, segments, true), routeOfSegments(prefix, segments, false)];
 }
