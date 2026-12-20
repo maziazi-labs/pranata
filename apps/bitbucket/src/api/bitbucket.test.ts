@@ -1178,6 +1178,105 @@ describe('the Bitbucket client', () => {
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
   });
 
+  it('reads a nested listing whose paths are spelled from the root', async () => {
+    // The platform spells the path of every entry of a listing from the root
+    // of the repository — in every listing, and not only in the listing of
+    // the root. A listing of `tests` answers `tests/test_project` and
+    // `tests/__init__.py`, and the walk reads them the way they were
+    // spelled: a path from the root is the way the platform names a thing,
+    // and not an anomaly.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'tests', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'tests/test_project', type: 'commit_directory' },
+          { path: 'tests/__init__.py', type: 'commit_file' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ path: 'tests/test_project/test_one.py', type: 'commit_file' }],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    // The tree was read whole: nothing of it was left out.
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual([
+      'tests/__init__.py',
+      'tests/test_project/test_one.py',
+    ]);
+    // The directory is asked at the path the platform spelled it.
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/tests/?pagelen=100');
+    expect(fake.calls[2]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123/tests/test_project/?pagelen=100',
+    );
+  });
+
+  it('takes the path of a file of a nested listing as the platform spells it', async () => {
+    // The path of a file is the path from the root of the repository, and it
+    // is taken as it is given: the file of `src/billing` is
+    // `src/billing/invoice.ts`, and the listing holds it as it was spelled.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/billing', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/billing/invoice.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual(['src/billing/invoice.ts']);
+  });
+
+  it('names the directory it never read when the platform named something deeper', async () => {
+    // The answer of a listing holds the direct contents of the directory
+    // that was read. A path that is deeper than a direct child means that a
+    // directory in between was never read: the tree is a part of the tree,
+    // and that directory is named — a run that read the tree in part said
+    // nothing at all when it named no directory.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/index.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    // The directory the walk never reached is named.
+    expect(answer.value.unreadDirectories).toEqual(['src']);
+    expect(answer.value.paths).toEqual(['src/index.ts']);
+  });
+
   it('says the listing is a part of the tree when a name is a path from the root', async () => {
     queue(
       'bitbucket',
