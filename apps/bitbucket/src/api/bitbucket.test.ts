@@ -635,11 +635,51 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(true);
     expect(answer.value.paths).toEqual(['README.md', 'src/index.ts', 'src/core/client.test.ts']);
-    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
-    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100');
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src/?pagelen=100');
     expect(fake.calls[2]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src/core?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/core/?pagelen=100',
     );
+  });
+
+  it('asks the path without the slash once, and goes on with the shape that answered', async () => {
+    // The platform answers `404` to the path of a directory that ends in a
+    // slash, and answers the path without one. The shape that answered is the
+    // shape the next calls are asked in: the shape is asked once, and not
+    // once per directory.
+    fake.handlers.set('bitbucket', (url: string) => {
+      if (url.endsWith('/src/abc123/?pagelen=100')) {
+        return { status: 404, body: '{"message":"no such thing"}' };
+      }
+      if (url.endsWith('/src/abc123?pagelen=100')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            values: [
+              { path: 'src', type: 'commit_directory' },
+              { path: 'tests', type: 'commit_directory' },
+            ],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ values: [{ path: 'a.ts', type: 'commit_file' }] }),
+      };
+    });
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    // Four reads: the root in the shape that is not there, the root in the
+    // shape that is, and the two directories below it in that shape.
+    expect(fake.calls).toHaveLength(4);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[2]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100');
+    expect(fake.calls[3]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/tests?pagelen=100');
   });
 
   it('says the listing was a part of the tree when the tree is bigger than the bounds', async () => {
@@ -900,9 +940,9 @@ describe('the Bitbucket client', () => {
 
     const answer = await listRepositoryPaths(repository, 'abc123');
 
-    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100&page=67Fg',
+      '/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100&page=67Fg',
     );
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
@@ -1015,7 +1055,7 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['my folder/a.ts']);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder/?pagelen=100',
     );
   });
 
@@ -1028,11 +1068,13 @@ describe('the Bitbucket client', () => {
       type: 'commit_directory',
     }));
     fake.handlers.set('bitbucket', (url: string) => {
-      if (url.includes('/src/abc123?')) {
+      if (url.includes('/src/abc123/?')) {
         return { status: 200, body: JSON.stringify({ values: directories }) };
       }
-      const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
-      const path = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      const match = /\/src\/abc123\/([^?]*)\?/.exec(url);
+      // The path of a directory ends in a slash, and the slash is not a
+      // segment of the path.
+      const path = (match === null ? '' : decodeURIComponent(match[1] ?? '')).replace(/\/$/, '');
       // The name of the directory is the last segment of the path: a
       // directory of a directory is named by its own name.
       const name = path.split('/').pop() ?? '';
@@ -1101,6 +1143,9 @@ describe('the Bitbucket client', () => {
   });
 
   it('resolves the spelling of the repository once for the whole listing', async () => {
+    // The first spelling is asked in both of its shapes, and neither of them
+    // is there; the second spelling answers.
+    queue('bitbucket', 404, '{"message":"no such repository"}');
     queue('bitbucket', 404, '{"message":"no such repository"}');
     queue(
       'bitbucket',
@@ -1116,12 +1161,12 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/a.ts']);
     // The spelling is resolved once: the directory below is asked for under
     // the spelling that answered, and not under the one that did not.
-    expect(fake.calls).toHaveLength(3);
-    expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123?pagelen=100',
-    );
+    expect(fake.calls).toHaveLength(4);
     expect(fake.calls[2]?.url).toBe(
-      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src?pagelen=100',
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/?pagelen=100',
+    );
+    expect(fake.calls[3]?.url).toBe(
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src/?pagelen=100',
     );
   });
 
@@ -1170,7 +1215,7 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/api/client.ts']);
     expect(answer.value.complete).toBe(false);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src/api?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/api/?pagelen=100',
     );
   });
 
@@ -1363,7 +1408,7 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['a/b/c/client.ts']);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c/?pagelen=100',
     );
   });
 
@@ -1406,8 +1451,10 @@ describe('the Bitbucket client', () => {
     // The walk is bound to ten rounds, so the directory of the tenth level
     // is never read — and it is named.
     fake.handlers.set('bitbucket', (url: string) => {
-      const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
-      const path = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      const match = /\/src\/abc123\/([^?]*)\?/.exec(url);
+      // The path of a directory ends in a slash, and the slash is not a
+      // segment of the path.
+      const path = (match === null ? '' : decodeURIComponent(match[1] ?? '')).replace(/\/$/, '');
       const depth = path === '' ? 0 : path.split('/').length;
       return {
         status: 200,
