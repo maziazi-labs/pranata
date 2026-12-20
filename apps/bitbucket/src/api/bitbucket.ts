@@ -1641,10 +1641,16 @@ async function readDirectory(
       // The answer of a listing holds the direct contents of the directory
       // that was read, so an entry is a direct child of it when its path is
       // exactly one level below the path of that directory.
-      const parts = pathParts(name);
+      //
+      // A **directory** is written into the path of a call, so its name has
+      // to go into a path and is checked. A **file** is only named: it is
+      // never asked for, so its name is taken as the platform spelled it —
+      // a file may be called `C#.md` or `release..notes.md`.
+      const parts: string[] | null =
+        type === 'commit_directory' ? pathParts(name) : name.split('/');
       if (parts === null) {
-        // A path that cannot go into a path is a path this client does not
-        // walk; the tree is not whole, and the entry is named.
+        // A directory whose name cannot go into a path is a directory this
+        // client does not read; the tree is not whole, and it is named.
         complete = false;
         unread.push(name);
         continue;

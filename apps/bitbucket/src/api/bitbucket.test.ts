@@ -1277,6 +1277,55 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/index.ts']);
   });
 
+  it('keeps a file whose name cannot go into a path', async () => {
+    // A file is only named: it is never written into the path of a call, so
+    // its name is not checked. A file may be called `C#.md` or
+    // `release..notes.md`, and a listing that drops it is a part of the tree
+    // for a name that is a name.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'C#.md', type: 'commit_file' },
+          { path: 'release..notes.md', type: 'commit_file' },
+          { path: 'README.md', type: 'commit_file' },
+        ],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual(['C#.md', 'release..notes.md', 'README.md']);
+  });
+
+  it('keeps a file of a nested listing whose name cannot go into a path', async () => {
+    // The file of `src` is named `src/C#.md`, and the listing holds it as
+    // the platform spelled it.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'C#.md', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual(['src/C#.md']);
+  });
+
   it('says the listing is a part of the tree when a name is a path from the root', async () => {
     queue(
       'bitbucket',
