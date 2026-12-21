@@ -1564,6 +1564,9 @@ async function readDirectory(
   // asked for without one, and every page after it carries the cursor the
   // answer of the last one named.
   let cursor: string | null = null;
+  // How many entries the listing has held so far, over all of its pages: an
+  // entry that is named by where it stands is pointed at.
+  let seen = 0;
 
   for (let round = 1; round <= MAX_PAGES; round += 1) {
     const read = async (candidate: Route): Promise<TreeRead> => {
@@ -1640,15 +1643,20 @@ async function readDirectory(
     const envelope = readRecord(outcome.result.value);
     const entries = readArray(envelope?.['values']) ?? [];
     for (const entry of entries) {
+      // Where the entry stands in the listing, so that an entry that is named
+      // by what it carries can be pointed at.
+      const position = seen + 1;
+      seen += 1;
       const record = readRecord(entry);
       const name = readString(record?.['path']);
       if (name === null) {
         // The entry does not say where it is: it is left out, and it is
         // named. An entry without a path is the one thing of a listing that
-        // cannot be named by a path, so it is named by what it carries.
+        // cannot be named by a path, so it is named by where it stands and
+        // by what it carries.
         complete = false;
         unread.push(
-          `an entry of the listing of ${labelOf(segments)} that carries no path${keysOf(record)}`,
+          `the entry ${position} of the listing of ${labelOf(segments)} that carries no path${keysOf(record)}`,
         );
         continue;
       }

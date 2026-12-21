@@ -1305,6 +1305,32 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['README.md']);
   });
 
+  it('names every entry of a listing that carries no path by where it stands', async () => {
+    // Two entries the reader cannot name are two entries: each one is named
+    // by where it stands in the listing, and the two names are two names.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { type: 'commit_file', commit: { hash: 'abc123' } },
+          { path: 'README.md', type: 'commit_file' },
+          { type: 'commit_file', commit: { hash: 'def456' } },
+        ],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toHaveLength(2);
+    expect(answer.value.unreadDirectories[0]).toContain('the entry 1 of the listing');
+    expect(answer.value.unreadDirectories[1]).toContain('the entry 3 of the listing');
+    expect(answer.value.paths).toEqual(['README.md']);
+  });
+
   it('names the directory of a listing whose name is empty', async () => {
     // A directory whose name is empty is a directory whose name cannot go
     // into a path, and an empty name says nothing: the directory is named by
