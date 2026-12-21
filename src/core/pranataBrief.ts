@@ -73,8 +73,14 @@ const ATTRIBUTE = /(?<name>[a-z]+)=(?<value>[^\s]+)/g;
 /** A section heading of the envelope: `## Name` or `## Name (a title)`. */
 const HEADING = /^##\s+(?<name>[^(\n]+?)(?:\s*\((?<title>[^)\n]*)\))?\s*$/;
 
-/** An item of a section: a dash, then the item. */
-const ITEM = /^-\s+(?<item>.+)$/;
+/**
+ * An item of a section: one of the three markers markdown has, then the item.
+ *
+ * The markers are a dash, an asterisk and a plus. A person who writes a
+ * criterion by hand picks the one their editor offers, and a criterion that
+ * is written with the other two is still a criterion.
+ */
+const ITEM = /^[-*+]\s+(?<item>.+)$/;
 
 /** The checkbox of a checklist item, when it carries one. */
 const CHECKBOX = /^\[(?: |x|X)\]\s*/;
@@ -567,7 +573,7 @@ function readSections(body: string): BriefSections {
 /**
  * Reads one entry of the historical bug risk.
  *
- * The entry is a dash and the shape the section writes: a path in
+ * The entry is a marker and the shape the section writes: a path in
  * backticks, the number of bugs, and the date of the last of them. An entry
  * that does not carry that shape is not one of them, and it is left out.
  *
@@ -601,7 +607,7 @@ function readBugRiskItem(line: string): BriefBugRisk | null {
 /**
  * Reads one item of a section.
  *
- * The item is a dash and the text. The text may carry a checkbox and an
+ * The item is a marker and the text. The text may carry a checkbox and an
  * identifier — `[ ] [AC-1] The timestamps must use the user's timezone` — and
  * both are read off: the checklist is for the human, and the identifier is
  * the number the model refers to.
