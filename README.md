@@ -53,7 +53,7 @@ Atlassian Forge is not a webhook bridge—it is the complete serverless foundati
 Pranata separates AI responsibilities into three lanes to balance automation, cost control, and conversational/agent access:
 
 - **Programmatic Lane (`@forge/llm`, `llm` module):** Event- and button-driven reasoning (`Check`, `Decide`, `Watch`, `Trace`). Uses Claude Haiku (`claude-haiku-4-5-20251001` / `claude-haiku-5-5`) for classification and ranking, and Claude Sonnet (`claude-sonnet-4-6` / `claude-sonnet-5`) for **Decide** reading guides—without default `temperature`/`top_p` parameters. Structured JSON outputs are enforced via single-tool `tool_choice` and validated by a TypeScript grounding gate (discarding findings outside `changedFiles`), using static-first prompt ordering and composite cache keys (`audit:{diffHash}:{contextDigest}`).
-- **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata Check*) whose actions read cached KVS verdicts as a single source of truth (0 extra `@forge/llm` tokens on cache hit).
+- **Conversational Lane (`rovo:agent`):** User-initiated Rovo Chat assistant (*Pranata Check*) whose actions read cached KVS verdicts as a single source of truth — the cache answers the second run of the check without asking the model again: **7804 ms** against **18667 ms** for the cold run, measured in production on 2026-12-21 (`docs/MEASUREMENT-LOG.md` § 3).
 - **Tool Lane (`rovo:mcp`):** Exposes 4 MCP tools—3 outcome-oriented ones in the pull request app (`get-pr-clearance`, `get-reading-guide`, and `find-probable-cause`) and 1 in the site app (`compile-pr-brief`)—each with a description that states its purpose, when to call it, its limits, its parameters and its output, compact default responses (< 300–400 tokens, progressive disclosure via `detailLevel` and, for the pull request tools, `filePath`), and recoverable error objects. (The things to fix are shown in a code block, so their text can be selected and copied by hand, and that copy is not claimed as MCP.)
 
 ### The Deterministic Core & Degradation Contract
@@ -191,7 +191,7 @@ src/                       # The code both apps share
 | [`docs/DEVBEST.md`](docs/DEVBEST.md) | the write-up of the submission and the evidence behind every claim in it |
 | [`docs/DEMO-BEATS.md`](docs/DEMO-BEATS.md) | the beat sheet of the five-minute demo: a clock on every beat, the line of its narration, and the beats that must not be in the recording |
 | [`MARKETPLACE.md`](MARKETPLACE.md) | the listing copy, the answers of the Privacy & Security tab, and the console steps of a resubmission |
-| [`docs/MEASUREMENT-LOG.md`](docs/MEASUREMENT-LOG.md) | the log the credits and the handler timings are written into — empty until somebody measures them |
+| [`docs/MEASUREMENT-LOG.md`](docs/MEASUREMENT-LOG.md) | the log the credits and the handler timings are written into — it holds the measured durations of the check handler, and every other slot is empty until somebody measures it |
 | [`AGENTS.md`](AGENTS.md) | the rules an agent works under in this repository |
 
 ## Setup & Local Development (Judges & Contributors)
@@ -341,7 +341,7 @@ Five surfaces, in the order the product works. Each step says **what to open** a
 
 ### Measuring Credits and Handler Timings
 
-Two figures a reviewer may ask for. **Neither is recorded in this repository, because neither has been measured.** A number that was not measured may not be written down; this is the procedure that produces them, and whoever runs it should file the result back here with the site and the date it was taken on.
+Two figures a reviewer may ask for. **The credits of a run are not recorded in this repository, because they have not been measured** — the AI meter of the platform is the only source of truth for a credit, and it has not been read. **The duration of the check handler is**: the cold run took **18667 ms** and the warm run **7804 ms**, in production on 2026-12-21 (`docs/MEASUREMENT-LOG.md` § 3). A number that was not measured may not be written down; this is the procedure that produces them, and whoever runs it should file the result back here with the site and the date it was taken on.
 
 **Credits consumed by one check run**
 
@@ -358,6 +358,8 @@ The check of the pull request app asks the model **only when the description of 
 1. With `forge tunnel` running, trigger each handler once (a pull request event, the merge gate, the panel resolver) and read the invocation duration the platform reports for it in the Forge logs.
 2. The merge gate is the one that has a deadline to meet: read that deadline from the code rather than from memory — it is stated in `apps/bitbucket/src/modules/check/mergeCheck.ts`.
 3. Repeat each measurement a few times and keep the worst case, not the best.
+
+**What has been measured.** The durations of the **check run** (`runCheck`, `apps/bitbucket/src/modules/check/pipeline.ts`), in production, on pull request #6 of `pranata-demo/pranata-demo` — the duration the run measured itself and wrote into its own log line: the cold run, whose answer came from the model, took **18667 ms**, and the warm run, whose answer came from the cache, took **7804 ms**. That handler is reached from the Bitbucket trigger and from the press of *Run check* in the panel, and the line it writes names neither of them, so no run of it is attributed to the trigger or to the panel — the durations belong to the handler. No other handler has been timed. The log is [`docs/MEASUREMENT-LOG.md`](docs/MEASUREMENT-LOG.md) § 2 and § 3.
 
 Only the hourly sweep may carry a timeout of its own: the platform allows a custom timeout on a function a scheduled trigger references, and rejects one on a function that a trigger, an action or a pull request surface reaches. Every other handler runs at the platform's default timeout, and the merge gate at the fixed one.
 

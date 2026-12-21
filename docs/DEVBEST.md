@@ -5,13 +5,12 @@ the evidence behind every claim in it. **Paste from here; do not write a new
 claim from memory** — every statement below is checked against the code, and
 the file that holds it is named.
 
-Four slots are marked `—`. They are empty because **nothing has been
-measured yet**, **no public video has been published**, and **the public
-installation links of the judge evaluation copies have not been issued yet** —
-this repository does not publish a number that has not been measured, and it
-does not publish a link that does not resolve. Fill each slot from
-`docs/MEASUREMENT-LOG.md` once the thing it holds exists, and delete the
-line that says it is missing.
+Three slots are marked `—`. They are empty because **no public video has been
+published**, and **the public installation links of the judge evaluation
+copies have not been issued yet** — this repository does not publish a number
+that has not been measured, and it does not publish a link that does not
+resolve. Fill each slot from `docs/MEASUREMENT-LOG.md` once the thing it holds
+exists, and delete the line that says it is missing.
 
 ---
 
@@ -49,10 +48,13 @@ line that says it is missing.
   no REST, no SQL, on the merge path, where the answer has to be the same
   every time (`apps/bitbucket/src/modules/check/mergeCheck.ts`).
 - **The cache is keyed by the hash of the filtered diff, never by the commit
-  SHA**, so a push that only reformats a lockfile is answered for free and
-  the zero-credit allowance is not spent twice
-  (`src/core/diffHash.ts`; keys `audit:{diffHash}:{contextDigest}` and
-  `guide:{diffHash}`).
+  SHA**, so a push that only reformats a lockfile produces the same key, is
+  answered from the cache, and does not ask the model again. Measured in
+  production on 2026-12-21: two runs of the same diff with the same criteria
+  took **18667 ms** when the answer came from the model and **7804 ms** when
+  it came from the cache (`src/core/diffHash.ts`; keys
+  `audit:{diffHash}:{contextDigest}` and `guide:{diffHash}`; the log is
+  `docs/MEASUREMENT-LOG.md` § 3).
 - Every independent read of one handler is in a **single `Promise.all`**; the
   prompt is measured **as it is sent**, and a message that still does not fit
   the 2,000-token budget is **not sent** — the check says the context did not
@@ -156,11 +158,23 @@ the thing we asked for?**
 - Every number the product could show is an **aggregate over
   `delivery_event` computed at read time**, never stored pre-computed.
 
-**And it refuses to claim what it does not have.** There is no figure of a
-latency or a time saved anywhere in this repository, because none has been
-measured. The procedure that produces them is written down
-(`README.md` § "Measuring Credits and Handler Timings"), and the log they go
-into is `docs/MEASUREMENT-LOG.md`. **The measurement of this submission:** `—`.
+**And it refuses to claim what it does not have.** No figure of a time saved
+appears anywhere in this repository, because none has been measured. The
+durations of the check handler have been measured: the cold run took
+**18667 ms** and the warm run **7804 ms** — the cache answered **10863 ms**
+faster, 58 % of the duration of the cold run — on pull request #6 of
+`pranata-demo/pranata-demo`, in production 2.17.0, on 2026-12-21 03:22Z. The
+credits of a run have not been measured: the AI meter of the platform is the
+only source of truth for a credit, and it has not been read. The procedure
+that produces them is written down (`README.md` § "Measuring Credits and
+Handler Timings"), and the log they go into is `docs/MEASUREMENT-LOG.md`.
+**The measurement of this submission:** the warm-and-cold pair of the check
+handler — **18667 ms** from the model, **7804 ms** from the cache — in
+production 2.17.0, on 2026-12-21 03:22Z, on pull request #6 of
+`pranata-demo/pranata-demo`. The version comes from the deployment itself, and
+the repository from the log line — `forge deploy list` shows the production
+deployment of 2026-12-21T03:15:38.455Z, and the line carries the uuid of the
+repository and the number of the pull request (`docs/MEASUREMENT-LOG.md` § 3).
 
 ## 5. Innovation (20%)
 
@@ -212,7 +226,8 @@ checked against and what it could not be told
 The data is seeded and the app is pre-warmed before the recording, so the
 first frame is an answer rather than a spinner
 (`README.md` § "The Five-Minute Demo"). No performance figure appears in the
-video, because none has been measured.
+video: the recording claims no number, and the measured figures live in
+`docs/MEASUREMENT-LOG.md`.
 
 **Link to the video:** `—` *(public, under five minutes, English — the link is
 written into `docs/MEASUREMENT-LOG.md` § 5 once the recording is published)*
@@ -223,13 +238,15 @@ written into `docs/MEASUREMENT-LOG.md` § 5 once the recording is published)*
 
 The app ships a **Rovo agent** ("Pranata Check") that answers **one**
 question — what did the check find in this pull request — **out of the app's
-own cache**, so a pull request that was already checked costs **no model
-call at all**. The answer is the verdict the Bitbucket panel shows; the
-agent names only the files and Jira keys the action returned; it says
-`unknown` when the action could not tell; and it **never** approves, merges,
-assigns, sends back or splits — a request to do any of those is refused in
-one sentence, and the verdict is shown with the refusal only when the
-request carries an explicit confirmation.
+own cache**: it reads the verdict the check wrote, so it makes **no model
+call at all**. The cache of the check itself was measured in production on
+2026-12-21 — the cold run took **18667 ms**, the warm run **7804 ms**
+(`docs/MEASUREMENT-LOG.md` § 3). The answer is the verdict the Bitbucket
+panel shows; the agent names only the files and Jira keys the action
+returned; it says `unknown` when the action could not tell; and it **never**
+approves, merges, assigns, sends back or splits — a request to do any of
+those is refused in one sentence, and the verdict is shown with the refusal
+only when the request carries an explicit confirmation.
 
 *Where:* `apps/bitbucket/src/rovo/agent.ts`, `rovo:agent` in
 `apps/bitbucket/manifest.yml`.
@@ -356,7 +373,7 @@ same convention as § 9 — so a row can be pasted as it stands.
 | a delivery dashboard on a Jira project | the delivery events are written by the pull request app, in the pull request app's own database, and a Jira page lives in the site app, which may not read that database. The counts are computed from `delivery_event` at read time wherever they are shown | `CLEARED.md` § 7 |
 | a pull request named on the Jira issue panel **when this app did not trace the bug to one** | the site app may not read Bitbucket — the platform forbids both scopes in one app — so the panel names the **likely owner** instead, measured, with the workload and a one-click assignment. It names a pull request **only when this app traced the bug to one itself**, out of its own `delivery_event` table | `apps/site/src/modules/trace/bugPanel.ts`, `src/core/bugTrace.ts` |
 | a live read of the ticket from the pull request app | that app declares no Jira scope, so the ticket and its comments cannot be read there. The **criteria** reach it as the brief, carried by a person into the description of the pull request, and the criteria drift is read from that brief against the brief the first check kept at the open | `CLEARED.md` § 3, `apps/bitbucket/src/modules/decide/requirementDrift.ts` |
-| any figure of latency or time saved | none has been measured; the procedure is written down and the log is empty | `docs/MEASUREMENT-LOG.md` |
+| any figure of a time saved | none has been measured. The durations of the check handler have been: the cold run **18667 ms**, the warm run **7804 ms**, in production 2.17.0, on 2026-12-21 03:22Z. The credits of a run have not been read. The procedure is written down | `docs/MEASUREMENT-LOG.md` § 3 |
 
 ## 9. The form, field by field
 
