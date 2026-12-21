@@ -306,6 +306,56 @@ describe('reading a brief out of a description', () => {
     ]);
   });
 
+  it('reads a heading whose punctuation is escaped', () => {
+    // A person who copies a heading out of a rendered document carries the
+    // backslashes that escaped its punctuation. `## Acceptance Criteria
+    // \(KAN-1\)` is the heading `## Acceptance Criteria (KAN-1)`, and the
+    // section it names is the section of the acceptance criteria.
+    const description = [
+      '## Acceptance Criteria \\(KAN-1\\)',
+      '* Export `applyDiscount` in `src/billing/invoice.ts`.',
+      '* The export keeps the integer cents of the amount.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.source).toBe('fallback');
+    expect(brief?.issueKey).toBe('KAN-1');
+    expect(brief?.acceptanceCriteria).toEqual([
+      'Export `applyDiscount` in `src/billing/invoice.ts`.',
+      'The export keeps the integer cents of the amount.',
+    ]);
+  });
+
+  it('reads the decisions and the out-of-scope items of an escaped heading', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- The summary names the tenant.',
+      '',
+      '## Architecture Rules \\(Payments Architecture\\)',
+      '- Never place currency conversion in controllers.',
+      '',
+      '## Out of Scope',
+      '- Do not refactor PDF rendering in this change.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.rules).toEqual([
+      { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+    ]);
+    expect(brief?.outOfScope).toEqual(['Do not refactor PDF rendering in this change.']);
+  });
+
+  it('keeps the escapes of an item as they were written', () => {
+    // Markdown does not undo an escape inside a code span, so a criterion
+    // that carries a path keeps the backslash of the path.
+    const description = ['## Acceptance Criteria', '- The export writes `C:\\logs` every night.'].join(
+      '\n',
+    );
+    const brief = parsePrBrief(description);
+
+    expect(brief?.acceptanceCriteria).toEqual(['The export writes `C:\\logs` every night.']);
+  });
+
   it('finds no brief in a description that carries no criteria', () => {
     expect(parsePrBrief('Fixes the invoice timezone.')).toBeNull();
     expect(parsePrBrief('')).toBeNull();
