@@ -1646,6 +1646,11 @@ describe('the brief in the description of the pull request', () => {
 
   /** The pull request of every test of this block carries the brief. */
   function withBrief(description: string = BRIEF): void {
+    withDescription(description);
+  }
+
+  /** The pull request of a run, with the description it carries. */
+  function withDescription(description: string): void {
     clients.pullRequest = {
       ok: true,
       value: {
@@ -1659,6 +1664,90 @@ describe('the brief in the description of the pull request', () => {
       status: 200,
     };
   }
+
+  it('names the shape of a description that carries no brief', async () => {
+    // The run says that the description carries no brief, and the log says
+    // what that text looks like: the person who wrote the description sees
+    // something the app cannot read, and only the text tells the two apart.
+    withDescription(['<h2>Crit</h2>', '- one', '## Notes'].join('\n'));
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(warned.join('\n')).toContain(
+      'pranata: the description of repo-uuid#2 carries no brief: 28 characters in 3 lines, headings: 1, items: 1, markup: yes; it begins: "<h2>Crit</h2>\\u000a- one\\u000a## Notes"',
+    );
+  });
+
+  it('says nothing about the description of a run that carries a brief', async () => {
+    // A description that carries a brief is read as one, and there is nothing
+    // to describe.
+    withBrief();
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(warned.join('\n')).not.toContain('carries no brief');
+  });
+
+  it('keeps the line about a description one line', async () => {
+    // A description that carries newlines must not break the line of the log
+    // into several: the newline of the text is shown as what it is.
+    withDescription(['first', 'second'].join('\n'));
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const line = warned.find((entry) => entry.includes('carries no brief')) ?? '';
+    expect(line).not.toContain('\n');
+    expect(line).toContain('\\u000a');
+  });
+
+  it('shows the characters of a description that a terminal hides', async () => {
+    // A zero-width space is invisible in the box of the person who wrote the
+    // description and in the log, and the heading it is in is not the heading
+    // the reader reads. The line shows it, so that a reader of the log sees
+    // why the description carries no brief.
+    withDescription('## Acceptance\u200b Criteria\n- [ ] the export writes the timezone\n');
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    expect(warned.join('\n')).toContain('\\u200b');
+  });
+
+  it('shows no more than eighty characters of a description', async () => {
+    // The bound is on the text that is **shown**: an escaped character is six
+    // characters long, and a description of invisible characters would
+    // otherwise fill the log with a line of six times the bound. The escape is
+    // never cut in half — a half escape would say something the text does not.
+    withDescription('\u200b'.repeat(40));
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const line = warned.find((entry) => entry.includes('carries no brief')) ?? '';
+    const shown = /it begins: "(.*)"$/.exec(line)?.[1] ?? '';
+    expect(shown.length).toBeLessThanOrEqual(80);
+    expect(shown).toBe('\\u200b'.repeat(13));
+    // The escape is whole: a half escape would say something the text does not.
+    expect(shown).not.toMatch(/\\u[0-9a-f]{0,3}$/);
+  });
 
   it('asks the model about the criteria of the brief', async () => {
     withBrief();
