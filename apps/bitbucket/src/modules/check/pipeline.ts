@@ -200,9 +200,10 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // whether the audit answered from the cache or from the model.
   //
   // The line is the trace of the run, and it is written here, in the
-  // pipeline, so that every caller leaves it: the trigger, the panel and the
-  // agent. A run that decided nothing writes no state, and the state store
-  // cannot tell it apart from a run that never happened.
+  // pipeline, so that every caller leaves it: the trigger and the panel.
+  // The agent of Rovo reads the answer and leaves no line: it never runs
+  // the check. A run that decided nothing writes no state, and the state
+  // store cannot tell it apart from a run that never happened.
   console.log(traceLine(run.trace, durationMs));
   return run.result;
 }
@@ -496,9 +497,10 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   // Nothing here can change the verdict: the state is written before, and a
   // clearance that could not be written costs a person the reading and
   // nothing else. A **render** never reaches this — the panel resolver reads
-  // and writes nothing — but the paths that write the state do: the event
-  // that woke the app, the button of the panel and the agent of Rovo all
-  // write the state of the pull request, and the clearance follows it.
+  // and writes nothing — but the paths that write the state and the clearance
+  // do: the event that woke the app and the button of the panel write the
+  // state of the pull request, and the clearance follows it. The agent of
+  // Rovo writes nothing.
   //
   // The contract of the pull request is the one the audit read. When the
   // audit never reached one — the changes could not be read, the ticket is

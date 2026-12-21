@@ -829,8 +829,8 @@ Every run of the pipeline leaves **one line** in the log of the app: the
 pull request, the state the run reached — or the fact that it reached none —
 the checks that could not tell and the reasons they gave, whether the audit
 answered from the cache or from the model, and how long the run took. The
-line is written by the pipeline, so the trigger, the panel and the agent all
-leave it.
+line is written by the pipeline, so the trigger and the panel leave it. The
+agent of Rovo reads the answer and leaves no line: it never runs the check.
 
 A run that decides nothing writes no state, and the state store cannot tell
 it apart from a run that never happened: the line is the only trace of it.
