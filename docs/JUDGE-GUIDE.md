@@ -11,20 +11,20 @@ workspace.
 let one Forge app hold a pull request scope and a site scope at the same
 time, so Pranata is published twice: *Pranata Bitbucket* reads pull
 requests, and *Pranata* reads Jira and Confluence. The installation links
-for both are in `../README.md` § "Setup & Local Development", step 7 — the
-submission carries one of them in the installation-link field and the other in
-the instructions field.
+for both are in `../README.md` § "Setup & Local Development", step 8 — the
+submission carries the public **Pranata Bitbucket** link in the
+installation-link field and the public **Pranata** link in the instructions
+field.
 
-**If a link refuses you.** The two links above are scoped to one
+**If a link refuses you.** The production links are scoped to one
 organisation, the one that owns the demo site. A judge outside it may be
-refused the install. Two ways out: install from source, which is step 3
+refused the install. Two ways out: install from source, which is § 2
 below, or use the **public evaluation links** — an app that is submitted to
 the Marketplace cannot be shared through a public installation link, so
 Atlassian asks for an unlicensed evaluation copy per app, registered with
 `forge register` and set to the Distribution status **Sharing (anyone with
 the installation link)**. The public links are written down in
-`../README.md` § setup, step 8, and in `MEASUREMENT-LOG.md` § 6, once they
-have been issued.
+`../README.md` § setup, step 8, and in `MEASUREMENT-LOG.md` § 6.
 
 ---
 
