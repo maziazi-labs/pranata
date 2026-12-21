@@ -1728,6 +1728,27 @@ describe('the brief in the description of the pull request', () => {
     expect(warned.join('\n')).toContain('\\u200b');
   });
 
+  it('shows no more than eighty characters of a description', async () => {
+    // The bound is on the text that is **shown**: an escaped character is six
+    // characters long, and a description of invisible characters would
+    // otherwise fill the log with a line of six times the bound. The escape is
+    // never cut in half — a half escape would say something the text does not.
+    withDescription('\u200b'.repeat(40));
+
+    await runCheck({
+      repository: { uuid: 'repo-uuid' },
+      pr: { repoUuid: 'repo-uuid', prId: 2 },
+      scope: scope(),
+    });
+
+    const line = warned.find((entry) => entry.includes('carries no brief')) ?? '';
+    const shown = /it begins: "(.*)"$/.exec(line)?.[1] ?? '';
+    expect(shown.length).toBeLessThanOrEqual(80);
+    expect(shown).toBe('\\u200b'.repeat(13));
+    // The escape is whole: a half escape would say something the text does not.
+    expect(shown).not.toMatch(/\\u[0-9a-f]{0,3}$/);
+  });
+
   it('asks the model about the criteria of the brief', async () => {
     withBrief();
 

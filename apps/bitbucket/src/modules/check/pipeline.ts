@@ -561,6 +561,9 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   return { result, trace: traceOf(verdict, status, ownDegradations, audit.answer) };
 }
 
+/** How many characters of a description the line about it shows. */
+const SHOWN_CHARACTERS = 80;
+
 /**
  * The shape of a description that carries no brief.
  *
@@ -576,6 +579,12 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
  * description — and the line has to show them, or it cannot answer the
  * question it is asked. The escaping keeps the line one line as well.
  *
+ * The bound is on the text that is **shown**, not on the characters of the
+ * source: an escaped character is six characters long, and a description of
+ * invisible characters would otherwise fill the log with a line of six times
+ * the bound. A character that does not fit is not shown, and an escape is
+ * never cut in half — a half escape would say something the text does not.
+ *
  * @param description the description the run read
  * @returns the shape of it, as one line
  */
@@ -584,12 +593,14 @@ function shapeOfDescription(description: string): string {
   const headings = lines.filter((line) => /^##\s+/.test(line)).length;
   const items = lines.filter((line) => /^-\s+/.test(line)).length;
   const markup = /<[a-z][^>]*>/i.test(description) ? 'yes' : 'no';
-  const beginning = description
-    .slice(0, 80)
-    .replace(
-      /[^\x20-\x7e]/g,
-      (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'),
-    );
+  let beginning = '';
+  for (const character of description.slice(0, SHOWN_CHARACTERS)) {
+    const piece = /[^\x20-\x7e]/.test(character)
+      ? '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')
+      : character;
+    if (beginning.length + piece.length > SHOWN_CHARACTERS) break;
+    beginning += piece;
+  }
   return `${description.length} characters in ${lines.length} lines, headings: ${headings}, items: ${items}, markup: ${markup}; it begins: "${beginning}"`;
 }
 
