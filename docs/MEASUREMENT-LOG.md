@@ -201,8 +201,9 @@ somebody ran it and recorded what happened.
 | B1 (site MCP) | `compile-pr-brief` on `KAN-1` (`detailLevel: "full"`) against the site app's MCP endpoint `https://mcp.atlassian.com/forge/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f`, with the OAuth grant that `claude mcp login` stored | **the tool answers, and it degrades**: HTTP **200** in **2.286 s** (measured on this machine, request to answer), and the body is `{"ok":true,"tool":"compile-pr-brief","data":{"outcome":"unknown","reason":"Couldn't compile the brief — the access to the ticket could not be checked.","issueKey":"KAN-1","digest":null,"envelope":null,"criteriaCount":0,"rulesCount":0,"outOfScopeCount":0,"degraded":[{"status":"unknown","reason":"Couldn't compile the brief — the access to the ticket could not be checked."}]}}` — no envelope, because the app stops at the access check of the ticket. A non-interactive `claude -p` session did not expose the `pranata-site` server (it lists `pranata-bitbucket` as needing authorization), so the call was made against the endpoint with the same stored grant. The `get-pr-clearance` scenario named B1 in `RUBRIC-EVIDENCE.md` was **not** run | 2026-12-21 | ZCode worker on the maintainer's machine |
 | log check | the production logs of both apps, last 24 h, read for the durations of the other handlers | the pull request app logged only check runs and their tree/description warnings; the site app logged one warning — `the cache of the attribution of KAN-4 could not be read` at 2026-12-20T15:18:36.462Z, from `modules/trace/onBugCreated`; no line from `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no duration for any of them was observed | 2026-12-21 | ZCode worker on the maintainer's machine |
 
-No screenshots for B3, B4, B5 or R5 were supplied with this run, so those rows
-stay unobserved.
+No screenshots for B3, B4, B5, B6 or R5 were supplied with this run, so those
+rows stay unobserved. B6 is the other half of the Teamwork Graph pair: it needs
+the same panel with the scope removed, and it has not been opened.
 
 ## 5. The public recording
 

@@ -50,7 +50,7 @@ what failed, not a softened description.
 
 It is the honest half of a submission. A reviewer who reads it can tell which claims are backed and which are promises — no scenario row is an open failure. The two this table used to carry, R1 and R4, were fixed on 2026-12-11 (`bd0c1bd`, `568377c`) and now sit in the `not observed` group, waiting for the observation that has not been made yet.
 
-The read of the two production logs on 2026-12-21 (`forge logs -e production --since 24h` in `apps/bitbucket` and `apps/site`) found no invocation line for `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no handler duration was added to `../MEASUREMENT-LOG.md` § 2. No screenshots for B3, B4, B5 or R5 were supplied, so those rows keep their `not observed` state.
+The read of the two production logs on 2026-12-21 (`forge logs -e production --since 24h` in `apps/bitbucket` and `apps/site`) found no invocation line for `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no handler duration was added to `../MEASUREMENT-LOG.md` § 2. No screenshots for B3, B4, B5, B6 or R5 were supplied, so those rows keep their `not observed` state.
 
 Rules for keeping it:
 
