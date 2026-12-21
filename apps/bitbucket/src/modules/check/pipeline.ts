@@ -497,10 +497,10 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   // Nothing here can change the verdict: the state is written before, and a
   // clearance that could not be written costs a person the reading and
   // nothing else. A **render** never reaches this — the panel resolver reads
-  // and writes nothing — but the paths that write the state do: the event
-  // that woke the app and the button of the panel write the state of the
-  // pull request, and the clearance follows it. The agent of Rovo writes
-  // nothing.
+  // and writes nothing — but the paths that write the state and the clearance
+  // do: the event that woke the app and the button of the panel write the
+  // state of the pull request, and the clearance follows it. The agent of
+  // Rovo writes nothing.
   //
   // The contract of the pull request is the one the audit read. When the
   // audit never reached one — the changes could not be read, the ticket is
