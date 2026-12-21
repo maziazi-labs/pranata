@@ -290,6 +290,22 @@ describe('reading a brief out of a description', () => {
     expect(parsePrBrief(description)).toBeNull();
   });
 
+  it('reads no item out of a rule of markdown', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- The summary names the tenant.',
+      '- - -',
+      '* * *',
+      '- The export runs in the timezone of the request.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.acceptanceCriteria).toEqual([
+      'The summary names the tenant.',
+      'The export runs in the timezone of the request.',
+    ]);
+  });
+
   it('finds no brief in a description that carries no criteria', () => {
     expect(parsePrBrief('Fixes the invoice timezone.')).toBeNull();
     expect(parsePrBrief('')).toBeNull();

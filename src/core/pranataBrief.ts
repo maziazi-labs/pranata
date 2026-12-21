@@ -82,6 +82,14 @@ const HEADING = /^##\s+(?<name>[^(\n]+?)(?:\s*\((?<title>[^)\n]*)\))?\s*$/;
  */
 const ITEM = /^[-*+]\s+(?<item>.+)$/;
 
+/**
+ * A rule of markdown: three markers of one kind, alone on their line.
+ *
+ * A rule separates two things in a document. It is not an item, and a
+ * section that carries one carries the items around it.
+ */
+const RULE = /^\s*([-+*])(?:\s*\1){2,}\s*$/;
+
 /** The checkbox of a checklist item, when it carries one. */
 const CHECKBOX = /^\[(?: |x|X)\]\s*/;
 
@@ -610,13 +618,19 @@ function readBugRiskItem(line: string): BriefBugRisk | null {
  * The item is a marker and the text. The text may carry a checkbox and an
  * identifier — `[ ] [AC-1] The timestamps must use the user's timezone` — and
  * both are read off: the checklist is for the human, and the identifier is
- * the number the model refers to.
+ * the number the model refers to. A line that is a rule of markdown is not an
+ * item: it separates two things.
  *
  * @param line the line of the item
  * @returns the text of the item, or `null` when the line carries none
  */
 function readItem(line: string): string | null {
-  const match = ITEM.exec(line.trim());
+  const trimmed = line.trim();
+  if (RULE.test(trimmed)) {
+    // A rule of markdown separates two things: it is not an item.
+    return null;
+  }
+  const match = ITEM.exec(trimmed);
   if (match === null) {
     return null;
   }
