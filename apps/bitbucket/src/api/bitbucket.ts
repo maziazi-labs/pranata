@@ -217,9 +217,10 @@ export interface RepositoryListing {
    * it is also the one listing that has to say **which** of its directories
    * were left out. A directory the walk never reached, a directory whose
    * calls were spent, a directory whose name could not go into a path, a
-   * directory whose pages ran out, an entry whose type could not be read and
-   * a path that names a directory outside the one that was read are six
-   * different things, and all six are named here.
+   * directory whose pages ran out, an entry whose type could not be read, a
+   * path that names a directory outside the one that was read and a
+   * directory that a listing named by implication and that the walk never
+   * read are seven different things, and all seven are named here.
    */
   unreadDirectories: string[];
 }
@@ -228,6 +229,20 @@ export interface RepositoryListing {
 interface CallBudget {
   /** The calls that were made. */
   used: number;
+}
+
+/**
+ * The directories that the listings of the tree named by implication.
+ *
+ * The answer of a listing holds the direct contents of the directory that was
+ * read, so an entry that is deeper than a direct child names a directory in
+ * between that the listing did not enumerate. Whether that directory was
+ * read is a question the walk answers at its end, and not the listing: the
+ * walk may reach it under another path.
+ */
+interface ImpliedDirectories {
+  /** The names of the directories that were named by implication. */
+  names: string[];
 }
 
 /**
@@ -1310,6 +1325,11 @@ export async function listRepositoryPaths(
   let complete = true;
   let status: number | null = null;
   const budget: CallBudget = { used: 0 };
+  // The directories that a listing named by implication: a listing holds
+  // the direct contents of the directory that was read, so an entry that is
+  // deeper than a direct child names a directory in between that the listing
+  // did not enumerate.
+  const implied: ImpliedDirectories = { names: [] };
   // The directories the walk has been to: a directory that is named twice —
   // once by its name and once by a path from the root — is read once, and
   // its files are listed once.
@@ -1317,7 +1337,9 @@ export async function listRepositoryPaths(
 
   for (let round = 0; round < MAX_TREE_ROUNDS && frontier.length > 0; round += 1) {
     const listed = await Promise.all(
-      frontier.map((directory) => readDirectory(spellings, segment, directory, budget)),
+      frontier.map((directory) =>
+        readDirectory(spellings, segment, directory, budget, implied),
+      ),
     );
 
     const next: string[][] = [];
@@ -1365,6 +1387,16 @@ export async function listRepositoryPaths(
     // read, and they are named.
     complete = false;
     for (const directory of frontier) nameUnread(unreadDirectories, labelOf(directory));
+  }
+
+  for (const name of implied.names) {
+    // A directory that a listing named by implication and that the walk
+    // never read was never enumerated: the tree is a part of the tree, and
+    // the directory is named. A directory the walk did read is not a
+    // directory that was left out, and nothing is said of it.
+    if (visited.has(name)) continue;
+    complete = false;
+    nameUnread(unreadDirectories, name);
   }
 
   if (status === null) {
@@ -1447,6 +1479,10 @@ interface DirectoryOutcome {
    * ran out, an entry whose type could not be read and a path that names a
    * directory outside the one that was read are six different things, and all
    * six are named.
+   *
+   * A directory that the listing named **by implication** is not one of
+   * them: the listing does not know whether the walk read it, and the walk
+   * is the one that answers.
    */
   unread: string[];
   /** Whether every page of the directory was read. */
@@ -1489,6 +1525,7 @@ type TreeRead =
  * @param ref the commit the listing is made at
  * @param segments the segments of the directory, empty for the root
  * @param budget the calls the listing may still make
+ * @param implied the directories the listings name by implication
  * @returns what the directory holds, and the reason there is none
  */
 async function readDirectory(
@@ -1496,6 +1533,7 @@ async function readDirectory(
   ref: string,
   segments: readonly string[],
   budget: CallBudget,
+  implied: ImpliedDirectories,
 ): Promise<DirectoryOutcome> {
   const files: string[] = [];
   const directories: string[][] = [];
@@ -1597,49 +1635,51 @@ async function readDirectory(
         unread.push(name.includes('/') ? name : [...segments, name].join('/'));
         continue;
       }
+      // The platform spells the path of every entry of a listing from the
+      // root of the repository — in every listing, and not only in the
+      // listing of the root: a listing of `tests` answers `tests/test_project`.
+      // The answer of a listing holds the direct contents of the directory
+      // that was read, so an entry is a direct child of it when its path is
+      // exactly one level below the path of that directory.
+      //
+      // A **directory** is written into the path of a call, so its name has
+      // to go into a path and is checked. A **file** is only named: it is
+      // never asked for, so its name is taken as the platform spelled it —
+      // a file may be called `C#.md` or `release..notes.md`.
+      const parts: string[] | null =
+        type === 'commit_directory' ? pathParts(name) : name.split('/');
+      if (parts === null) {
+        // A directory whose name cannot go into a path is a directory this
+        // client does not read; the tree is not whole, and it is named.
+        complete = false;
+        unread.push(name);
+        continue;
+      }
+      // A path that carries no `/` is a name in the directory that was read;
+      // a path that carries one is spelled from the root of the repository.
+      const child = name.includes('/') ? parts : [...segments, ...parts];
+      if (!liesIn(child, segments)) {
+        // The path names a thing that is not in the directory that was read:
+        // it is not a child of it, it is not walked, and it is named.
+        complete = false;
+        unread.push(name);
+        continue;
+      }
+      if (child.length > segments.length + 1) {
+        // The platform named something deeper than a direct child: a
+        // directory in between was named by implication. The entry itself is
+        // kept and walked, and the walk answers at its end whether the
+        // directory in between was read — the walk may reach it under
+        // another path.
+        implied.names.push(child.slice(0, -1).join('/'));
+      }
       if (type === 'commit_directory') {
-        if (!name.includes('/')) {
-          // A name that cannot go into a path is a directory this client does
-          // not read; the tree is not whole, and the caller has to know that.
-          if (!isPathName(name)) {
-            complete = false;
-            unread.push([...segments, name].join('/'));
-            continue;
-          }
-          directories.push([...segments, name]);
-          continue;
-        }
-        // The platform named a path from the root where a name in this
-        // directory was expected. The walk goes on with the path, so that the
-        // subtree under it is not lost, and the listing stays a part of the
-        // tree: a shape this client does not know is not a shape it may call
-        // whole.
-        complete = false;
-        const parts = pathParts(name);
-        if (parts === null) {
-          // A path that cannot go into a path is a directory this client
-          // does not read; it is named.
-          unread.push(name);
-          continue;
-        }
-        if (!liesIn(parts, segments)) {
-          // The path names a directory outside the one that was read: it is
-          // not a child of it, it is not walked, and it is named.
-          unread.push(name);
-          continue;
-        }
-        directories.push(parts);
+        // The directory is pushed as its path from the root: the walk asks
+        // for it under that path.
+        directories.push(child);
         continue;
       }
-      if (name.includes('/')) {
-        // The platform named a path from the root where a name in this
-        // directory was expected. The path is taken as it is given, and the
-        // listing says that it is a part of the tree.
-        complete = false;
-        files.push(name);
-        continue;
-      }
-      files.push([...segments, name].join('/'));
+      files.push(child.join('/'));
     }
 
     const page = readPage(envelope, entries.length);
