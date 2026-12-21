@@ -81,6 +81,24 @@ panel reaches the check run of the first row, and the log cannot tell that
 press apart from the trigger's, so the durations of the handler are the ones
 of the first row and are not counted twice.
 
+On 2026-12-21 the production logs of both apps were read again with
+`forge logs -e production --since 24h` (and, as a wider check, `--since 7d`).
+The pull request app logged only check runs and their tree/description
+warnings; the site app logged one warning — `the cache of the attribution of
+KAN-4 could not be read` at 2026-12-20T15:18:36.462Z, emitted by
+`modules/trace/onBugCreated`. No line came from `sweepStale`, `rovo/agent`,
+`onMergedFanout`, `bugResolver` or the MCP tools, so no duration for any of
+them was observed and none of their cells was filled.
+
+One call of a tool **was** made on 2026-12-21, and it does not fill the row:
+`compile-pr-brief` on `KAN-1` against the site app's MCP endpoint answered
+**HTTP 200 in 2.286 s** — measured on this machine, from the request to the
+answer, so it carries the network and the platform's round trip — and its
+answer was `unknown`, with the reason *"Couldn't compile the brief — the
+access to the ticket could not be checked."* That is **the time to fail at the
+access check**, not the time to compile a brief, and a row that published it
+as the duration of the MCP tools would claim more than was measured.
+
 Every run below is the same handler on the same pull request, and the version
 each run belongs to is beside it: it is the deployment that preceded the run,
 read from `forge deploy list`.
@@ -180,6 +198,11 @@ somebody ran it and recorded what happened.
 | R7 | the check with the model out of reach | — | — | — |
 | 2.16.0 | the pull request app in production, on pull request #6 of `pranata-demo/pranata-demo` | two runs of the check handler without a brief — 3480 ms and 3187 ms — and neither of them reached the model | 2026-12-21 | the maintainer of this repository |
 | 2.17.0 | the pull request app in production, on pull request #6 of `pranata-demo/pranata-demo` | the cold run and the warm run of § 3 — 18667 ms from the model, 7804 ms from the cache — both reaching `NEEDS_FIX`, neither carrying a degradation | 2026-12-21 | the maintainer of this repository |
+| B1 (site MCP) | `compile-pr-brief` on `KAN-1` (`detailLevel: "full"`) against the site app's MCP endpoint `https://mcp.atlassian.com/forge/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f`, with the OAuth grant that `claude mcp login` stored | **the tool answers, and it degrades**: HTTP **200** in **2.286 s** (measured on this machine, request to answer), and the body is `{"ok":true,"tool":"compile-pr-brief","data":{"outcome":"unknown","reason":"Couldn't compile the brief — the access to the ticket could not be checked.","issueKey":"KAN-1","digest":null,"envelope":null,"criteriaCount":0,"rulesCount":0,"outOfScopeCount":0,"degraded":[{"status":"unknown","reason":"Couldn't compile the brief — the access to the ticket could not be checked."}]}}` — no envelope, because the app stops at the access check of the ticket. A non-interactive `claude -p` session did not expose the `pranata-site` server (it lists `pranata-bitbucket` as needing authorization), so the call was made against the endpoint with the same stored grant. The `get-pr-clearance` scenario named B1 in `RUBRIC-EVIDENCE.md` was **not** run | 2026-12-21 | ZCode worker on the maintainer's machine |
+| log check | the production logs of both apps, last 24 h, read for the durations of the other handlers | the pull request app logged only check runs and their tree/description warnings; the site app logged one warning — `the cache of the attribution of KAN-4 could not be read` at 2026-12-20T15:18:36.462Z, from `modules/trace/onBugCreated`; no line from `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no duration for any of them was observed | 2026-12-21 | ZCode worker on the maintainer's machine |
+
+No screenshots for B3, B4, B5 or R5 were supplied with this run, so those rows
+stay unobserved.
 
 ## 5. The public recording
 
