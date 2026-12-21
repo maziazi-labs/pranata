@@ -5,11 +5,11 @@ the evidence behind every claim in it. **Paste from here; do not write a new
 claim from memory** — every statement below is checked against the code, and
 the file that holds it is named.
 
-Three slots are marked `—`. They are empty because **nothing has been
-measured yet** and **no public video has been published** — this repository
-does not publish a number that has not been measured, and it does not publish
-a link that does not resolve. Fill each slot from `docs/MEASUREMENT-LOG.md`
-once the thing it holds exists, and delete the line that says it is missing.
+One slot is still marked `—` — the link to the public video, named in the
+video section and in the form table. It is empty because **no public video has
+been published yet**; this repository does not publish a link that does not
+resolve. Fill it from `docs/MEASUREMENT-LOG.md` § 5 once the recording exists,
+and delete the lines that say it is missing.
 
 ---
 
