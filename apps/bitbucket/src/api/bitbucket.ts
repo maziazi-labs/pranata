@@ -221,6 +221,10 @@ export interface RepositoryListing {
    * path that names a directory outside the one that was read and a
    * directory that a listing named by implication and that the walk never
    * read are seven different things, and all seven are named here.
+   *
+   * An entry of a listing whose **path** could not be read is the eighth:
+   * it is named by what it carries, because it is the one thing of a listing
+   * that cannot be named by a path.
    */
   unreadDirectories: string[];
 }
@@ -1434,6 +1438,22 @@ function nameUnread(names: string[], name: string): void {
 }
 
 /**
+ * What an entry of a listing carries, named by the keys it carries.
+ *
+ * An entry the reader could not read is named by what it carries: the keys
+ * say the shape of the entry, and the shape is what a reader of the log needs
+ * to tell what the platform wrote.
+ *
+ * @param record the entry of the listing
+ * @returns the keys the entry carries, in the order the platform wrote them
+ */
+function keysOf(record: Record<string, unknown> | null): string {
+  if (record === null) return ' (it carries nothing)';
+  const keys = Object.keys(record);
+  return keys.length === 0 ? ' (it carries nothing)' : ` (it carries: ${keys.join(', ')})`;
+}
+
+/**
  * The segments of a path that the platform spelled from the root.
  *
  * A path is read only when every one of its parts can go into a path on its
@@ -1544,6 +1564,9 @@ async function readDirectory(
   // asked for without one, and every page after it carries the cursor the
   // answer of the last one named.
   let cursor: string | null = null;
+  // How many entries the listing has held so far, over all of its pages: an
+  // entry that is named by where it stands is pointed at.
+  let seen = 0;
 
   for (let round = 1; round <= MAX_PAGES; round += 1) {
     const read = async (candidate: Route): Promise<TreeRead> => {
@@ -1620,10 +1643,21 @@ async function readDirectory(
     const envelope = readRecord(outcome.result.value);
     const entries = readArray(envelope?.['values']) ?? [];
     for (const entry of entries) {
+      // Where the entry stands in the listing, so that an entry that is named
+      // by what it carries can be pointed at.
+      const position = seen + 1;
+      seen += 1;
       const record = readRecord(entry);
       const name = readString(record?.['path']);
       if (name === null) {
+        // The entry does not say where it is: it is left out, and it is
+        // named. An entry without a path is the one thing of a listing that
+        // cannot be named by a path, so it is named by where it stands and
+        // by what it carries.
         complete = false;
+        unread.push(
+          `the entry ${position} of the listing of ${labelOf(segments)} that carries no path${keysOf(record)}`,
+        );
         continue;
       }
       const type = readString(record?.['type']);
@@ -1652,7 +1686,11 @@ async function readDirectory(
         // A directory whose name cannot go into a path is a directory this
         // client does not read; the tree is not whole, and it is named.
         complete = false;
-        unread.push(name);
+        unread.push(
+          name.length === 0
+            ? `a directory of the listing of ${labelOf(segments)} whose name is empty`
+            : name,
+        );
         continue;
       }
       // A path that carries no `/` is a name in the directory that was read;
