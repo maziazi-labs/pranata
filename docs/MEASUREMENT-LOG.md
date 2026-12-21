@@ -9,8 +9,9 @@ this log is still empty, because the measurement behind it has not been made.
 
 - **Who measured it:** the maintainer of this repository, on the demo workspace
 - **On which site:** the demo site `maziazi.atlassian.net` and its workspace `pranata-demo`
+- **On which pull request:** pull request **#6** of the repository **`e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5`** — the line of the log carries that uuid and that number, and the workspace and the slug of the repository are the ones the run was written for: the demo workspace `pranata-demo`, the repository `pranata-demo`
 - **On which date:** 2026-12-21 (03:22Z)
-- **Against which deployment:** the production deployment of the pull request app, **version 2.17.0** (in production on 2026-12-21)
+- **Against which deployment:** the production deployment of the pull request app, **version 2.17.0** (in production on 2026-12-21) — the deployment itself is the source: `forge deploy list` shows the production deployment of **2026-12-21T03:15:38.455Z** that the runs of 03:22Z ran on, and `forge eligibility -e production` prints *"The version of your app [2.17.0] that's deployed to [production] is eligible for the Runs on Atlassian program."*
 - **Which app:** **Pranata Bitbucket** (the pull request app) — the site app has its own model calls, and takes no part in this measurement
 
 ---
@@ -53,13 +54,18 @@ a number here would be a guess. The durations of the runs are measured
 
 ## 2. The handler timings
 
-The duration the platform reports for a handler in the Forge logs, with
-`forge tunnel` running. Each measurement is repeated a few times and the
-**worst** case is kept, not the best.
+The duration of a handler, read from the Forge logs. **The check of a pull
+request measures its own duration** and writes it into the line it leaves —
+`in 18667 ms` — so the durations below are the ones the run measured itself,
+read from the log of the production app. The line does not name the caller
+that reached the handler, and the note under the table says what that means
+for these runs. The other handlers are read from the duration the platform
+reports for the invocation, with `forge tunnel` running. Each measurement is
+repeated a few times and the **worst** case is kept, not the best.
 
 | Handler | What it is | Best | Worst | The deadline it has to meet |
 |---|---|---|---|---|
-| the check trigger | `modules/check/onPullRequest` | 1941 ms | 18667 ms | the platform's default |
+| the check run — `runCheck`, called by the trigger and by the panel | `modules/check/pipeline` | 1941 ms | 18667 ms | the platform's default |
 | the merge gate | `modules/check/mergeCheck` | — | — | the platform's fixed merge check timeout — **read it from `apps/bitbucket/src/modules/check/mergeCheck.ts`, not from memory** |
 | the check resolver (the panel) | `modules/check/resolver` | — | — | the platform's default |
 | the Decide resolver (the modal) | `modules/decide/modalResolver` | — | — | the platform's default |
@@ -68,19 +74,22 @@ The duration the platform reports for a handler in the Forge logs, with
 | the Rovo agent | `rovo/agent` | — | — | the platform's default |
 | the MCP tools | `rovo/mcpTools` | — | — | the platform's default |
 
-**Only the check trigger has been timed.** No run of the merge gate, of the
-two resolvers, of the merge fan-out, of the hourly sweep, of the Rovo agent or
-of the MCP tools was timed, so their cells are empty.
+**No run of the merge gate, of the merge fan-out, of the hourly sweep, of the
+Rovo agent or of the MCP tools was timed, so their cells are empty.** The two
+resolver rows are empty for another reason: the press of *Run check* in the
+panel reaches the check run of the first row, and the log cannot tell that
+press apart from the trigger's, so the durations of the handler are the ones
+of the first row and are not counted twice.
 
-The check trigger measures its own duration and writes it into the line it
-leaves — `in 18667 ms` — so its durations are read from the log of the
-production app. Every run below is the same handler on the same pull request,
-and the version each run belongs to is beside it.
+Every run below is the same handler on the same pull request, and the version
+each run belongs to is beside it: it is the deployment that preceded the run,
+read from `forge deploy list`.
 
 | When (UTC) | Version | What the run was | Duration |
 |---|---|---|---|
 | 2026-12-20 16:51:19Z | 2.12.0 | a run without a brief | 1941 ms |
 | 2026-12-20 16:51:27Z | 2.12.0 | a run without a brief | 2650 ms |
+| 2026-12-20 16:52:54Z | 2.12.0 | a run without a brief | 3236 ms |
 | 2026-12-20 17:20:32Z | 2.13.0 | a run without a brief | 2081 ms |
 | 2026-12-20 17:20:36Z | 2.13.0 | a run without a brief | 3746 ms |
 | 2026-12-21 01:55:36Z | 2.14.0 | a run without a brief | 3634 ms |
@@ -91,8 +100,35 @@ and the version each run belongs to is beside it.
 | 2026-12-21 03:22:13Z | 2.17.0 | **the cold run — from the model** | **18667 ms** |
 | 2026-12-21 03:22:31Z | 2.17.0 | **the warm run — from the cache** | **7804 ms** |
 
-The worst of the runs of the check trigger is the cold run, which reaches the
-model; the worst of the runs that never reach it is 5227 ms.
+**The line does not name the caller.** The line is written by `runCheck`
+(`modules/check/pipeline`), which the Bitbucket trigger
+(`modules/check/onPullRequest`) and the press of *Run check* in the panel
+(`modules/check/panel`) both reach, and its format carries no caller
+(`modules/check/trace.ts`). Every duration above therefore belongs to the
+handler — the check run — and none of them is attributed to the trigger or to
+the panel; the log cannot tell the two apart.
+
+The lines themselves, as the platform wrote them (`forge logs -e production`):
+
+```
+INFO    2026-12-20T16:51:19.183Z 91181324-7692-4d84-8f6b-b485c17775c5 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: no verdict; degraded: test-evidence: Could not tell whether `src/billing/invoice.ts` has a test: this repository's test files could not be listed. | context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 1941 ms
+INFO    2026-12-20T16:51:27.046Z 0b887c83-0878-42f6-a53a-7ef55f21db90 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: no verdict; degraded: test-evidence: Could not tell whether `src/billing/invoice.ts` has a test: this repository's test files could not be listed. | context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 2650 ms
+INFO    2026-12-20T16:52:54.831Z 5c5330a2-e604-481d-a4a1-7695c8a2b044 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: no verdict; degraded: test-evidence: Could not tell whether `src/billing/invoice.ts` has a test: this repository's test files could not be listed. | context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 3236 ms
+INFO    2026-12-20T17:20:32.737Z fe873ad4-150d-453e-9fb3-13ddde531153 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: no verdict; degraded: test-evidence: Could not tell whether `src/billing/invoice.ts` has a test: this repository's test files could not be listed. | context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 2081 ms
+INFO    2026-12-20T17:20:36.361Z bef949b5-c0f6-456c-90de-0f36d84f1f0e pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: no verdict; degraded: test-evidence: Could not tell whether `src/billing/invoice.ts` has a test: this repository's test files could not be listed. | context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 3746 ms
+INFO    2026-12-21T01:55:36.762Z c7cca2d0-dffc-4757-b26d-ed69d8343d55 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 3634 ms
+INFO    2026-12-21T01:55:43.402Z fc055d7c-fe97-4329-ba70-5b77efc98300 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 5227 ms
+INFO    2026-12-21T02:38:46.104Z 15e67a6b-20de-4be7-9a1d-48586c0067a4 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: no verdict; degraded: test-evidence: Could not tell whether `src/billing/invoice.ts` has a test: this repository's test files could not be listed. | context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 3236 ms
+INFO    2026-12-21T03:05:07.070Z 381307ab-0f45-4f00-b627-56d45e59e728 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 3480 ms
+INFO    2026-12-21T03:06:33.416Z aec873e7-6173-432c-9e32-0bb4e350f6eb pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: context-audit: Couldn't check this one — the description carries no Pranata Brief, so paste the brief from Jira (or add an Acceptance Criteria section) to run the criteria audit.; audit: no answer; in 3187 ms
+INFO    2026-12-21T03:22:13.566Z f800b822-a3fe-4eb9-b80f-7096f0d6f1ff pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: none; audit: from the model; in 18667 ms
+INFO    2026-12-21T03:22:31.812Z d9a2518d-244d-4066-914b-32fc60341fb3 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: none; audit: from the cache; in 7804 ms
+```
+
+The longest run that did not reach the model is **7804 ms** — the warm run,
+which was answered from the cache. The worst of the ten runs without a brief
+is **5227 ms**, and the worst of all of them is the cold run, which reaches
+the model — **18667 ms**.
 
 ## 3. The warm and the cold run
 
@@ -107,11 +143,14 @@ handler, once with the cache warm and once with it cold.
 
 The pair was measured on 2026-12-21 at 03:22Z, in production — the pull
 request app, version 2.17.0 — on pull request #6 of `pranata-demo/pranata-demo`.
-The two lines of the log are the evidence:
+The two lines of the log are the evidence. The identifier after the timestamp
+is the invocation the platform gave the run; the one in the message is the uuid
+of the repository the run checked, and `#6` is the pull request it checked — the
+workspace and the slug of the repository are the ones the run was written for:
 
 ```
-INFO  2026-12-21T03:22:13.566Z pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: none; audit: from the model; in 18667 ms
-INFO  2026-12-21T03:22:31.812Z pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: none; audit: from the cache; in 7804 ms
+INFO    2026-12-21T03:22:13.566Z f800b822-a3fe-4eb9-b80f-7096f0d6f1ff pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: none; audit: from the model; in 18667 ms
+INFO    2026-12-21T03:22:31.812Z d9a2518d-244d-4066-914b-32fc60341fb3 pranata: check of e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5#6: NEEDS_FIX; degraded: none; audit: from the cache; in 7804 ms
 ```
 
 Both runs reached the verdict `NEEDS_FIX`, and neither carried a degradation:

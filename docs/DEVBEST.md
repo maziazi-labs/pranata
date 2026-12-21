@@ -48,11 +48,13 @@ exists, and delete the line that says it is missing.
   no REST, no SQL, on the merge path, where the answer has to be the same
   every time (`apps/bitbucket/src/modules/check/mergeCheck.ts`).
 - **The cache is keyed by the hash of the filtered diff, never by the commit
-  SHA**, so a push that only reformats a lockfile is answered from the cache
-  and the model is not asked again — measured in production on 2026-12-21: the
-  warm run took **7804 ms** against **18667 ms** for the cold run
-  (`src/core/diffHash.ts`; keys `audit:{diffHash}:{contextDigest}` and
-  `guide:{diffHash}`; the log is `docs/MEASUREMENT-LOG.md` § 3).
+  SHA**, so a push that only reformats a lockfile produces the same key, is
+  answered from the cache, and does not ask the model again. Measured in
+  production on 2026-12-21: two runs of the same diff with the same criteria
+  took **18667 ms** when the answer came from the model and **7804 ms** when
+  it came from the cache (`src/core/diffHash.ts`; keys
+  `audit:{diffHash}:{contextDigest}` and `guide:{diffHash}`; the log is
+  `docs/MEASUREMENT-LOG.md` § 3).
 - Every independent read of one handler is in a **single `Promise.all`**; the
   prompt is measured **as it is sent**, and a message that still does not fit
   the 2,000-token budget is **not sent** — the check says the context did not
@@ -169,7 +171,10 @@ Handler Timings"), and the log they go into is `docs/MEASUREMENT-LOG.md`.
 **The measurement of this submission:** the warm-and-cold pair of the check
 handler — **18667 ms** from the model, **7804 ms** from the cache — in
 production 2.17.0, on 2026-12-21 03:22Z, on pull request #6 of
-`pranata-demo/pranata-demo` (`docs/MEASUREMENT-LOG.md` § 3).
+`pranata-demo/pranata-demo`. The version comes from the deployment itself, and
+the repository from the log line — `forge deploy list` shows the production
+deployment of 2026-12-21T03:15:38.455Z, and the line carries the uuid of the
+repository and the number of the pull request (`docs/MEASUREMENT-LOG.md` § 3).
 
 ## 5. Innovation (20%)
 

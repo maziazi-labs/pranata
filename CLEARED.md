@@ -225,11 +225,12 @@ trail. The manifests are the contract.
 
 **The cache is keyed by the hash of the filtered diff, never by the commit
 SHA** (`src/core/diffHash.ts`). A push that only reformats a lockfile
-produces an identical filtered diff, so it is answered for free; keying on
-the SHA would re-bill every push, which the free allowance of zero credits
-cannot absorb. The context digest is in the key of the verdict so that a
-changed acceptance criterion invalidates a verdict that was reached against
-the older criteria.
+produces an identical filtered diff, so it is answered from the cache and the
+model is not asked again; keying on the SHA would ask the model again on
+every push. What that costs in credits is not stated here, because the AI
+meter of the platform has not been read. The context digest is in the key of
+the verdict so that a changed acceptance criterion invalidates a verdict that
+was reached against the older criteria.
 
 ### The database (`src/data/sqlSchema.ts`)
 
@@ -256,7 +257,7 @@ the reason, not the absence.
 |---|---|
 | **A delivery dashboard** | The counts live in the database of the pull request app, and a Jira page would have to live in the site app, which may not read that database. A dashboard there would be a chart of one number and four empty ones — so there is none. The aggregates and the pagination are in the data layer, and the demo says this out loud. |
 | **A card on a Jira issue that names a pull request of the pull request app** | The site app may not read Bitbucket at all — the platform forbids a site scope and a pull request scope in one app. A panel that named a pull request it cannot see would claim something it does not know. The panel names **only** the pull request **this app traced the bug to**, out of its own database: that pull request was carried into the ticket as text by a person, and this app attributed the bug to it. Beside that, the panel answers the question it *can* answer: **who likely owns this bug**, measured from the Jira issues that mention the module the report names, with their workload read from the Teamwork Graph, and one click that assigns the bug to that owner. |
-| **A number that was not measured** | No latency figure and no time-saved figure appears in this repository, because none has been measured. The procedure that produces them is in `README.md` § "Measuring Credits and Handler Timings", and the log it fills in is `docs/MEASUREMENT-LOG.md`. |
+| **A number that was not measured** | The latency of the check handler is measured and written down: the cold run took **18667 ms** and the warm run **7804 ms**, and the cache answered **10863 ms** faster — 58 % of the duration of the cold run. No figure of a time saved appears anywhere in this repository, and no figure of the credits of a run appears either, because neither has been measured: the credits are the AI meter of the platform, the only source of truth for a credit, and it has not been read. The procedure that produces them is in `README.md` § "Measuring Credits and Handler Timings", and the log it fills in is `docs/MEASUREMENT-LOG.md`. |
 
 ## 8. The rules of the code
 
