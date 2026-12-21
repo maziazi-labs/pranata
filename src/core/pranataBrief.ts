@@ -97,6 +97,42 @@ const CHECKBOX = /^\[(?: |x|X)\]\s*/;
 const ITEM_ID = /^\[[A-Za-z]+-\d+\]\s*/;
 
 /**
+ * The punctuation of markdown that a backslash may escape.
+ *
+ * These are the characters between the space and the tilde that are not a
+ * letter and not a digit: a backslash before one of them is an escape, and
+ * markdown renders the character itself.
+ */
+const ESCAPED_PUNCTUATION = /\\([\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e])/g;
+
+/**
+ * The heading of a line, read the way markdown renders it.
+ *
+ * A person who copies a heading out of a rendered document carries the
+ * backslashes that escaped its punctuation: `## Acceptance Criteria
+ * \(KAN-1\)` is the heading `## Acceptance Criteria (KAN-1)`. A reader that
+ * does not undo the escape reads a section whose name carries a backslash —
+ * and that is not the name of the section.
+ *
+ * The line is unescaped **before** the heading is read, because the name of a
+ * section ends at the first parenthesis, and an escaped parenthesis is not
+ * one.
+ *
+ * @param line the line of the heading
+ * @returns the name of the section in lower case and the title that is
+ *   written in brackets after the name, or `null` when the line is not a
+ *   heading
+ */
+function readHeading(line: string): { name: string; title: string } | null {
+  const match = HEADING.exec(line.replace(ESCAPED_PUNCTUATION, '$1'));
+  if (match === null) return null;
+  return {
+    name: (match.groups?.['name'] ?? '').trim().toLowerCase(),
+    title: (match.groups?.['title'] ?? '').trim(),
+  };
+}
+
+/**
  * One entry of the historical bug risk of a file.
  *
  * The entry says how many bugs a file was blamed in, and when the last of
@@ -360,10 +396,10 @@ export function readHandWrittenSections(description: string): HandWrittenSection
   let title = '';
 
   for (const line of description.split(/\r?\n/)) {
-    const heading = HEADING.exec(line);
+    const heading = readHeading(line);
     if (heading !== null) {
-      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
-      title = (heading.groups?.['title'] ?? '').trim();
+      const name = heading.name;
+      title = heading.title;
       if (name === 'architecture rules') {
         reading = 'rules';
       } else if (name === 'out of scope') {
@@ -464,9 +500,9 @@ function readFallbackBrief(description: string): PrBrief | null {
   let issueKey: string | null = null;
 
   for (const line of lines) {
-    const heading = HEADING.exec(line);
+    const heading = readHeading(line);
     if (heading !== null) {
-      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
+      const name = heading.name;
       reading = name === 'acceptance criteria' ? 'criteria' : null;
       if (name === BUG_RISK_HEADING.toLowerCase()) {
         reading = 'bug-risk';
@@ -474,7 +510,7 @@ function readFallbackBrief(description: string): PrBrief | null {
       if (reading === 'criteria') {
         // The heading of the section may name the ticket it belongs to:
         // `## Acceptance Criteria (KAN-1)`.
-        const title = (heading.groups?.['title'] ?? '').trim();
+        const title = heading.title;
         if (title.length > 0 && looksLikeIssueKey(title)) {
           issueKey = title;
         }
@@ -535,10 +571,10 @@ function readSections(body: string): BriefSections {
   let title = '';
 
   for (const line of body.split(/\r?\n/)) {
-    const heading = HEADING.exec(line);
+    const heading = readHeading(line);
     if (heading !== null) {
-      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
-      title = (heading.groups?.['title'] ?? '').trim();
+      const name = heading.name;
+      title = heading.title;
       if (name === 'acceptance criteria') {
         section = 'criteria';
       } else if (name === 'architecture rules') {
