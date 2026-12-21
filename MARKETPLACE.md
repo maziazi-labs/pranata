@@ -42,7 +42,7 @@ a **Bitbucket Forge app uses an informational Marketplace listing** — there is
 no "Get app" button. The **developer-console installation link is the install
 path** for the pull request app, so the link must be shared with whoever is
 meant to install it, and it is the only way to install it. The link for each
-app is in `README.md` § Setup, step 7 ("The installation links of the two
+app is in `README.md` § Setup, step 8 ("The installation links of the two
 apps"); both links are share tokens and both can be revoked and reissued from
 the developer console at any time.
 
@@ -707,7 +707,7 @@ console are not the worker's.
 4. **Check the listing for a version it names** — in the developer console,
    open the app's listing — so the listing and the console agree on what is
    deployed.
-5. **Check the two installation links again** (`README.md` § setup, step 7):
+5. **Check the two installation links again** (`README.md` § setup, step 8):
    they are scoped to one organization, and they are share tokens that the
    developer console can revoke and reissue at any time — so this is a check
    of the links, not of the deploy.
@@ -735,7 +735,7 @@ core of the product:
 https://developer.atlassian.com/console/install/11d23f12-7b9b-4676-8b64-932039de18c7?signature=…&product=bitbucket
 ```
 
-The full, unsigned-by-hand link is in `README.md` § Setup, step 7 — it is a
+The full, unsigned-by-hand link is in `README.md` § Setup, step 8 — it is a
 long signed token and must be copied whole.
 
 ### The testing-instructions field
