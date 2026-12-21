@@ -247,6 +247,65 @@ describe('reading a brief out of a description', () => {
     expect(brief?.acceptanceCriteria).toEqual(['The summary names the tenant.']);
   });
 
+  it('reads a criterion written with the marker of an asterisk', () => {
+    const description = [
+      '## Acceptance Criteria (KAN-1)',
+      '* Export `applyDiscount` in `src/billing/invoice.ts`.',
+      '* The export keeps the integer cents of the amount.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.source).toBe('fallback');
+    expect(brief?.issueKey).toBe('KAN-1');
+    expect(brief?.acceptanceCriteria).toEqual([
+      'Export `applyDiscount` in `src/billing/invoice.ts`.',
+      'The export keeps the integer cents of the amount.',
+    ]);
+  });
+
+  it('reads a criterion written with the marker of a plus', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '+ The summary names the tenant.',
+      '',
+      '## Architecture Rules (Payments Architecture)',
+      '+ Never place currency conversion in controllers.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.acceptanceCriteria).toEqual(['The summary names the tenant.']);
+    expect(brief?.rules).toEqual([
+      { title: 'Payments Architecture', text: 'Never place currency conversion in controllers.' },
+    ]);
+  });
+
+  it('reads no item out of a line that carries no marker', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '***',
+      'The summary names the tenant.',
+      '*Not a criterion.',
+    ].join('\n');
+
+    expect(parsePrBrief(description)).toBeNull();
+  });
+
+  it('reads no item out of a rule of markdown', () => {
+    const description = [
+      '## Acceptance Criteria',
+      '- The summary names the tenant.',
+      '- - -',
+      '* * *',
+      '- The export runs in the timezone of the request.',
+    ].join('\n');
+    const brief = parsePrBrief(description);
+
+    expect(brief?.acceptanceCriteria).toEqual([
+      'The summary names the tenant.',
+      'The export runs in the timezone of the request.',
+    ]);
+  });
+
   it('finds no brief in a description that carries no criteria', () => {
     expect(parsePrBrief('Fixes the invoice timezone.')).toBeNull();
     expect(parsePrBrief('')).toBeNull();
