@@ -15,9 +15,14 @@ written down in `README.md` § "Two apps, one product".
 Where a field has a limit, the count is printed next to it. Re-count after any
 edit.
 
-**No number appears below that was not measured.** There is no latency figure
-and no time-saved figure in this file, because none was measured. The
-procedure that produces them is in `README.md` § "Measuring Credits and
+**No number appears below that was not measured.** The latency of the check
+handler is measured — the cold run took **18667 ms** and the warm run
+**7804 ms**, and the cache answered **10863 ms** faster, 58 % of the duration
+of the cold run — and it is written down in `docs/MEASUREMENT-LOG.md` § 3. No
+figure of a time saved appears in this file, and no figure of the credits of a
+run either, because neither has been measured: the credits are the AI meter of
+the platform, the only source of truth for a credit, and it has not been read.
+The procedure that produces them is in `README.md` § "Measuring Credits and
 Handler Timings".
 
 ---
@@ -597,8 +602,14 @@ about — becomes a new issue of its own (issue #155).
 
 ### No numbers were measured
 
-Nothing in this section quotes a latency, a time saved or a throughput. None of
-those was measured, so none of them is claimed.
+Nothing in this section quotes a latency, a time saved or a throughput. The one
+latency figure the repository has is the duration of the check handler — the
+cold run took **18667 ms** and the warm run **7804 ms**, and the cache answered
+**10863 ms** faster, 58 % of the duration of the cold run — and it is written
+down in `docs/MEASUREMENT-LOG.md` § 3. No figure of a time saved and no figure
+of the credits of a run appears anywhere in this file, because neither has been
+measured: the credits are the AI meter of the platform, the only source of
+truth for a credit, and it has not been read.
 
 ---
 

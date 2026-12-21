@@ -217,9 +217,14 @@ export interface RepositoryListing {
    * it is also the one listing that has to say **which** of its directories
    * were left out. A directory the walk never reached, a directory whose
    * calls were spent, a directory whose name could not go into a path, a
-   * directory whose pages ran out, an entry whose type could not be read and
-   * a path that names a directory outside the one that was read are six
-   * different things, and all six are named here.
+   * directory whose pages ran out, an entry whose type could not be read, a
+   * path that names a directory outside the one that was read and a
+   * directory that a listing named by implication and that the walk never
+   * read are seven different things, and all seven are named here.
+   *
+   * An entry of a listing whose **path** could not be read is the eighth:
+   * it is named by what it carries, because it is the one thing of a listing
+   * that cannot be named by a path.
    */
   unreadDirectories: string[];
 }
@@ -228,6 +233,20 @@ export interface RepositoryListing {
 interface CallBudget {
   /** The calls that were made. */
   used: number;
+}
+
+/**
+ * The directories that the listings of the tree named by implication.
+ *
+ * The answer of a listing holds the direct contents of the directory that was
+ * read, so an entry that is deeper than a direct child names a directory in
+ * between that the listing did not enumerate. Whether that directory was
+ * read is a question the walk answers at its end, and not the listing: the
+ * walk may reach it under another path.
+ */
+interface ImpliedDirectories {
+  /** The names of the directories that were named by implication. */
+  names: string[];
 }
 
 /**
@@ -253,11 +272,16 @@ interface RepositorySpelling {
  * 404 under the other spellings, and a listing that asked again for every
  * directory would spend half of its calls on answers it already knows.
  */
+/** The shape of the path of a directory: with a slash at its end, or without one. */
+type DirectoryShape = 'slash' | 'plain';
+
 interface RepositorySpellings {
   /** The spellings, in the order they are tried. */
   readonly spellings: readonly RepositorySpelling[];
   /** The spelling that answered, once one has. */
   settled: RepositorySpelling | undefined;
+  /** The shape of the path of a directory that answered, once one has. */
+  shape: DirectoryShape | undefined;
 }
 
 /**
@@ -1291,6 +1315,7 @@ export async function listRepositoryPaths(
   const spellings: RepositorySpellings = {
     spellings: repositorySpellings(repository),
     settled: undefined,
+    shape: undefined,
   };
   const commit = readString(ref);
   const segment = commit === null ? null : safeSegment(commit);
@@ -1304,6 +1329,11 @@ export async function listRepositoryPaths(
   let complete = true;
   let status: number | null = null;
   const budget: CallBudget = { used: 0 };
+  // The directories that a listing named by implication: a listing holds
+  // the direct contents of the directory that was read, so an entry that is
+  // deeper than a direct child names a directory in between that the listing
+  // did not enumerate.
+  const implied: ImpliedDirectories = { names: [] };
   // The directories the walk has been to: a directory that is named twice —
   // once by its name and once by a path from the root — is read once, and
   // its files are listed once.
@@ -1311,7 +1341,9 @@ export async function listRepositoryPaths(
 
   for (let round = 0; round < MAX_TREE_ROUNDS && frontier.length > 0; round += 1) {
     const listed = await Promise.all(
-      frontier.map((directory) => readDirectory(spellings, segment, directory, budget)),
+      frontier.map((directory) =>
+        readDirectory(spellings, segment, directory, budget, implied),
+      ),
     );
 
     const next: string[][] = [];
@@ -1361,6 +1393,16 @@ export async function listRepositoryPaths(
     for (const directory of frontier) nameUnread(unreadDirectories, labelOf(directory));
   }
 
+  for (const name of implied.names) {
+    // A directory that a listing named by implication and that the walk
+    // never read was never enumerated: the tree is a part of the tree, and
+    // the directory is named. A directory the walk did read is not a
+    // directory that was left out, and nothing is said of it.
+    if (visited.has(name)) continue;
+    complete = false;
+    nameUnread(unreadDirectories, name);
+  }
+
   if (status === null) {
     // Nothing was ever read: there is no listing to answer with.
     return { ok: false, failure: { code: 'unreadable', status: null } };
@@ -1393,6 +1435,22 @@ function labelOf(segments: readonly string[]): string {
 function nameUnread(names: string[], name: string): void {
   if (names.includes(name)) return;
   names.push(name);
+}
+
+/**
+ * What an entry of a listing carries, named by the keys it carries.
+ *
+ * An entry the reader could not read is named by what it carries: the keys
+ * say the shape of the entry, and the shape is what a reader of the log needs
+ * to tell what the platform wrote.
+ *
+ * @param record the entry of the listing
+ * @returns the keys the entry carries, in the order the platform wrote them
+ */
+function keysOf(record: Record<string, unknown> | null): string {
+  if (record === null) return ' (it carries nothing)';
+  const keys = Object.keys(record);
+  return keys.length === 0 ? ' (it carries nothing)' : ` (it carries: ${keys.join(', ')})`;
 }
 
 /**
@@ -1441,6 +1499,10 @@ interface DirectoryOutcome {
    * ran out, an entry whose type could not be read and a path that names a
    * directory outside the one that was read are six different things, and all
    * six are named.
+   *
+   * A directory that the listing named **by implication** is not one of
+   * them: the listing does not know whether the walk read it, and the walk
+   * is the one that answers.
    */
   unread: string[];
   /** Whether every page of the directory was read. */
@@ -1483,6 +1545,7 @@ type TreeRead =
  * @param ref the commit the listing is made at
  * @param segments the segments of the directory, empty for the root
  * @param budget the calls the listing may still make
+ * @param implied the directories the listings name by implication
  * @returns what the directory holds, and the reason there is none
  */
 async function readDirectory(
@@ -1490,6 +1553,7 @@ async function readDirectory(
   ref: string,
   segments: readonly string[],
   budget: CallBudget,
+  implied: ImpliedDirectories,
 ): Promise<DirectoryOutcome> {
   const files: string[] = [];
   const directories: string[][] = [];
@@ -1500,30 +1564,51 @@ async function readDirectory(
   // asked for without one, and every page after it carries the cursor the
   // answer of the last one named.
   let cursor: string | null = null;
+  // How many entries the listing has held so far, over all of its pages: an
+  // entry that is named by where it stands is pointed at.
+  let seen = 0;
 
   for (let round = 1; round <= MAX_PAGES; round += 1) {
     const read = async (candidate: Route): Promise<TreeRead> => {
       if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
-      let path: Route;
+      let paths: { shape: DirectoryShape; path: Route }[];
       try {
-        path = routeOfSegments(route`${candidate}/src/${ref}`, segments);
+        paths = directoryPaths(route`${candidate}/src/${ref}`, segments, spellings.shape);
       } catch {
         // A name that cannot be written into a path is a directory this
         // client does not read: the tree is not whole.
         return { kind: 'refused' };
       }
 
-      // The call is counted before the answer is waited for, so that
-      // directories that are read at the same time cannot spend more than
-      // the listing may spend.
-      budget.used += 1;
+      let answer: TreeRead = { kind: 'spent' };
+      for (const candidatePath of paths) {
+        if (budget.used >= MAX_TREE_CALLS) return { kind: 'spent' };
 
-      const result = await readJson(
-        () => api.asApp().requestBitbucket(route`${path}?${cursorPageOf(cursor)}`),
-        isPagedList,
-      );
-      return { kind: 'answer', result };
+        // The call is counted before the answer is waited for, so that
+        // directories that are read at the same time cannot spend more than
+        // the listing may spend.
+        budget.used += 1;
+
+        const result = await readJson(
+          () => api.asApp().requestBitbucket(route`${candidatePath.path}?${cursorPageOf(cursor)}`),
+          isPagedList,
+        );
+        answer = { kind: 'answer', result };
+        if (result.ok) {
+          // The shape that answered is the shape the next calls are asked in:
+          // a listing that asked every directory in both of its shapes would
+          // spend half of its calls on answers it already knows.
+          spellings.shape = candidatePath.shape;
+          return answer;
+        }
+        // The path is not there in this shape. The other shape is asked
+        // before the directory is given up, because the platform answers a
+        // directory of a repository at a path that ends in a slash — and it
+        // answers `404` to the same path without one.
+        if (result.failure.code !== 'not_found') return answer;
+      }
+      return answer;
     };
 
     let outcome: TreeRead;
@@ -1558,10 +1643,21 @@ async function readDirectory(
     const envelope = readRecord(outcome.result.value);
     const entries = readArray(envelope?.['values']) ?? [];
     for (const entry of entries) {
+      // Where the entry stands in the listing, so that an entry that is named
+      // by what it carries can be pointed at.
+      const position = seen + 1;
+      seen += 1;
       const record = readRecord(entry);
       const name = readString(record?.['path']);
       if (name === null) {
+        // The entry does not say where it is: it is left out, and it is
+        // named. An entry without a path is the one thing of a listing that
+        // cannot be named by a path, so it is named by where it stands and
+        // by what it carries.
         complete = false;
+        unread.push(
+          `the entry ${position} of the listing of ${labelOf(segments)} that carries no path${keysOf(record)}`,
+        );
         continue;
       }
       const type = readString(record?.['type']);
@@ -1573,49 +1669,55 @@ async function readDirectory(
         unread.push(name.includes('/') ? name : [...segments, name].join('/'));
         continue;
       }
+      // The platform spells the path of every entry of a listing from the
+      // root of the repository — in every listing, and not only in the
+      // listing of the root: a listing of `tests` answers `tests/test_project`.
+      // The answer of a listing holds the direct contents of the directory
+      // that was read, so an entry is a direct child of it when its path is
+      // exactly one level below the path of that directory.
+      //
+      // A **directory** is written into the path of a call, so its name has
+      // to go into a path and is checked. A **file** is only named: it is
+      // never asked for, so its name is taken as the platform spelled it —
+      // a file may be called `C#.md` or `release..notes.md`.
+      const parts: string[] | null =
+        type === 'commit_directory' ? pathParts(name) : name.split('/');
+      if (parts === null) {
+        // A directory whose name cannot go into a path is a directory this
+        // client does not read; the tree is not whole, and it is named.
+        complete = false;
+        unread.push(
+          name.length === 0
+            ? `a directory of the listing of ${labelOf(segments)} whose name is empty`
+            : name,
+        );
+        continue;
+      }
+      // A path that carries no `/` is a name in the directory that was read;
+      // a path that carries one is spelled from the root of the repository.
+      const child = name.includes('/') ? parts : [...segments, ...parts];
+      if (!liesIn(child, segments)) {
+        // The path names a thing that is not in the directory that was read:
+        // it is not a child of it, it is not walked, and it is named.
+        complete = false;
+        unread.push(name);
+        continue;
+      }
+      if (child.length > segments.length + 1) {
+        // The platform named something deeper than a direct child: a
+        // directory in between was named by implication. The entry itself is
+        // kept and walked, and the walk answers at its end whether the
+        // directory in between was read — the walk may reach it under
+        // another path.
+        implied.names.push(child.slice(0, -1).join('/'));
+      }
       if (type === 'commit_directory') {
-        if (!name.includes('/')) {
-          // A name that cannot go into a path is a directory this client does
-          // not read; the tree is not whole, and the caller has to know that.
-          if (!isPathName(name)) {
-            complete = false;
-            unread.push([...segments, name].join('/'));
-            continue;
-          }
-          directories.push([...segments, name]);
-          continue;
-        }
-        // The platform named a path from the root where a name in this
-        // directory was expected. The walk goes on with the path, so that the
-        // subtree under it is not lost, and the listing stays a part of the
-        // tree: a shape this client does not know is not a shape it may call
-        // whole.
-        complete = false;
-        const parts = pathParts(name);
-        if (parts === null) {
-          // A path that cannot go into a path is a directory this client
-          // does not read; it is named.
-          unread.push(name);
-          continue;
-        }
-        if (!liesIn(parts, segments)) {
-          // The path names a directory outside the one that was read: it is
-          // not a child of it, it is not walked, and it is named.
-          unread.push(name);
-          continue;
-        }
-        directories.push(parts);
+        // The directory is pushed as its path from the root: the walk asks
+        // for it under that path.
+        directories.push(child);
         continue;
       }
-      if (name.includes('/')) {
-        // The platform named a path from the root where a name in this
-        // directory was expected. The path is taken as it is given, and the
-        // listing says that it is a part of the tree.
-        complete = false;
-        files.push(name);
-        continue;
-      }
-      files.push([...segments, name].join('/'));
+      files.push(child.join('/'));
     }
 
     const page = readPage(envelope, entries.length);
@@ -2178,6 +2280,10 @@ async function firstAnswering<T>(
  * not an answer — the calls being spent, a path that could not be written —
  * stop the trying: another spelling would answer the same way.
  *
+ * A spelling that is not there is asked in both of its shapes before the
+ * next spelling is tried, so a spelling that answers spends one call more
+ * than one that does not.
+ *
  * @param spellings the spellings of the repository, in the order they are tried
  * @param read the read to make, with the path to use
  * @returns the spelling that was tried last, and what it answered
@@ -2225,15 +2331,54 @@ function pullRequestId(prId: number): number | null {
  *
  * @param prefix the path the segments are put behind
  * @param segments the segments of the path
+ * @param trailingSlash whether the path of a directory ends in a slash
  * @returns the path
  */
-function routeOfSegments(prefix: Route, segments: readonly string[]): Route {
+function routeOfSegments(
+  prefix: Route,
+  segments: readonly string[],
+  trailingSlash = false,
+): Route {
   const fragments: string[] = [''];
   for (let index = 0; index < segments.length; index += 1) fragments.push('/');
-  fragments.push('');
+  fragments.push(trailingSlash ? '/' : '');
 
   // `route` reads the template as an array of fragments and a list of
   // parameters, so a template built here is the same thing a written one is.
   const template = fragments as unknown as TemplateStringsArray;
   return route(template, prefix, ...segments.map((segment) => encodeURIComponent(segment)));
+}
+
+/**
+ * The two shapes of the path of a directory.
+ *
+ * The platform answers a directory of a repository at a path that ends in a
+ * slash, and it answers `404` to the same path without one: the answer of
+ * the platform of 2026-12-09 asked for the root of the repository as
+ * `/src/main/?pagelen=100` and it answered `200` with the files of the
+ * repository, while the same path without the slash is not there.
+ *
+ * The shape that answered is asked first, and the other one is asked when the
+ * first is not there — a platform that spells the path the other way is read
+ * as well, and the shape that answered is the one the walk goes on with.
+ *
+ * @param prefix the path the segments are put behind
+ * @param segments the segments of the path
+ * @param shape the shape that answered, when one has
+ * @returns the two shapes of the path, the one that answered first
+ */
+function directoryPaths(
+  prefix: Route,
+  segments: readonly string[],
+  shape: DirectoryShape | undefined,
+): { shape: DirectoryShape; path: Route }[] {
+  const withSlash = {
+    shape: 'slash' as const,
+    path: routeOfSegments(prefix, segments, true),
+  };
+  const withoutSlash = {
+    shape: 'plain' as const,
+    path: routeOfSegments(prefix, segments, false),
+  };
+  return shape === 'plain' ? [withoutSlash, withSlash] : [withSlash, withoutSlash];
 }

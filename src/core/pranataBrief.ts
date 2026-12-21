@@ -73,14 +73,64 @@ const ATTRIBUTE = /(?<name>[a-z]+)=(?<value>[^\s]+)/g;
 /** A section heading of the envelope: `## Name` or `## Name (a title)`. */
 const HEADING = /^##\s+(?<name>[^(\n]+?)(?:\s*\((?<title>[^)\n]*)\))?\s*$/;
 
-/** An item of a section: a dash, then the item. */
-const ITEM = /^-\s+(?<item>.+)$/;
+/**
+ * An item of a section: one of the three markers markdown has, then the item.
+ *
+ * The markers are a dash, an asterisk and a plus. A person who writes a
+ * criterion by hand picks the one their editor offers, and a criterion that
+ * is written with the other two is still a criterion.
+ */
+const ITEM = /^[-*+]\s+(?<item>.+)$/;
+
+/**
+ * A rule of markdown: three markers of one kind, alone on their line.
+ *
+ * A rule separates two things in a document. It is not an item, and a
+ * section that carries one carries the items around it.
+ */
+const RULE = /^\s*([-+*])(?:\s*\1){2,}\s*$/;
 
 /** The checkbox of a checklist item, when it carries one. */
 const CHECKBOX = /^\[(?: |x|X)\]\s*/;
 
 /** The identifier of an item, when it carries one: `[AC-1]`, `[RULE-2]`. */
 const ITEM_ID = /^\[[A-Za-z]+-\d+\]\s*/;
+
+/**
+ * The punctuation of markdown that a backslash may escape.
+ *
+ * These are the characters between the space and the tilde that are not a
+ * letter and not a digit: a backslash before one of them is an escape, and
+ * markdown renders the character itself.
+ */
+const ESCAPED_PUNCTUATION = /\\([\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e])/g;
+
+/**
+ * The heading of a line, read the way markdown renders it.
+ *
+ * A person who copies a heading out of a rendered document carries the
+ * backslashes that escaped its punctuation: `## Acceptance Criteria
+ * \(KAN-1\)` is the heading `## Acceptance Criteria (KAN-1)`. A reader that
+ * does not undo the escape reads a section whose name carries a backslash —
+ * and that is not the name of the section.
+ *
+ * The line is unescaped **before** the heading is read, because the name of a
+ * section ends at the first parenthesis, and an escaped parenthesis is not
+ * one.
+ *
+ * @param line the line of the heading
+ * @returns the name of the section in lower case and the title that is
+ *   written in brackets after the name, or `null` when the line is not a
+ *   heading
+ */
+function readHeading(line: string): { name: string; title: string } | null {
+  const match = HEADING.exec(line.replace(ESCAPED_PUNCTUATION, '$1'));
+  if (match === null) return null;
+  return {
+    name: (match.groups?.['name'] ?? '').trim().toLowerCase(),
+    title: (match.groups?.['title'] ?? '').trim(),
+  };
+}
 
 /**
  * One entry of the historical bug risk of a file.
@@ -346,10 +396,10 @@ export function readHandWrittenSections(description: string): HandWrittenSection
   let title = '';
 
   for (const line of description.split(/\r?\n/)) {
-    const heading = HEADING.exec(line);
+    const heading = readHeading(line);
     if (heading !== null) {
-      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
-      title = (heading.groups?.['title'] ?? '').trim();
+      const name = heading.name;
+      title = heading.title;
       if (name === 'architecture rules') {
         reading = 'rules';
       } else if (name === 'out of scope') {
@@ -450,9 +500,9 @@ function readFallbackBrief(description: string): PrBrief | null {
   let issueKey: string | null = null;
 
   for (const line of lines) {
-    const heading = HEADING.exec(line);
+    const heading = readHeading(line);
     if (heading !== null) {
-      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
+      const name = heading.name;
       reading = name === 'acceptance criteria' ? 'criteria' : null;
       if (name === BUG_RISK_HEADING.toLowerCase()) {
         reading = 'bug-risk';
@@ -460,7 +510,7 @@ function readFallbackBrief(description: string): PrBrief | null {
       if (reading === 'criteria') {
         // The heading of the section may name the ticket it belongs to:
         // `## Acceptance Criteria (KAN-1)`.
-        const title = (heading.groups?.['title'] ?? '').trim();
+        const title = heading.title;
         if (title.length > 0 && looksLikeIssueKey(title)) {
           issueKey = title;
         }
@@ -521,10 +571,10 @@ function readSections(body: string): BriefSections {
   let title = '';
 
   for (const line of body.split(/\r?\n/)) {
-    const heading = HEADING.exec(line);
+    const heading = readHeading(line);
     if (heading !== null) {
-      const name = (heading.groups?.['name'] ?? '').trim().toLowerCase();
-      title = (heading.groups?.['title'] ?? '').trim();
+      const name = heading.name;
+      title = heading.title;
       if (name === 'acceptance criteria') {
         section = 'criteria';
       } else if (name === 'architecture rules') {
@@ -567,7 +617,7 @@ function readSections(body: string): BriefSections {
 /**
  * Reads one entry of the historical bug risk.
  *
- * The entry is a dash and the shape the section writes: a path in
+ * The entry is a marker and the shape the section writes: a path in
  * backticks, the number of bugs, and the date of the last of them. An entry
  * that does not carry that shape is not one of them, and it is left out.
  *
@@ -601,16 +651,22 @@ function readBugRiskItem(line: string): BriefBugRisk | null {
 /**
  * Reads one item of a section.
  *
- * The item is a dash and the text. The text may carry a checkbox and an
+ * The item is a marker and the text. The text may carry a checkbox and an
  * identifier — `[ ] [AC-1] The timestamps must use the user's timezone` — and
  * both are read off: the checklist is for the human, and the identifier is
- * the number the model refers to.
+ * the number the model refers to. A line that is a rule of markdown is not an
+ * item: it separates two things.
  *
  * @param line the line of the item
  * @returns the text of the item, or `null` when the line carries none
  */
 function readItem(line: string): string | null {
-  const match = ITEM.exec(line.trim());
+  const trimmed = line.trim();
+  if (RULE.test(trimmed)) {
+    // A rule of markdown separates two things: it is not an item.
+    return null;
+  }
+  const match = ITEM.exec(trimmed);
   if (match === null) {
     return null;
   }

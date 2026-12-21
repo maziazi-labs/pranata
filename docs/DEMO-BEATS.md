@@ -51,8 +51,14 @@ follows, from *held* in beat 0:00 to *cleared* in the last beat. Do not merge
 
 ## The lines that must not be in the recording
 
-- **No figure of latency or time saved.** None has been measured. If you have
-  measured one, it goes into `docs/MEASUREMENT-LOG.md` first.
+- **No figure of a time saved, and no figure of the credits of a run.** Neither
+  has been measured: the credits are the AI meter of the platform, the only
+  source of truth for a credit, and it has not been read. The latency of the
+  check handler has been measured — the cold run took **18667 ms** and the warm
+  run **7804 ms**, and the cache answered **10863 ms** faster, 58 % of the
+  duration of the cold run — and it is written down in
+  `docs/MEASUREMENT-LOG.md` § 3. If you have measured anything else, it goes
+  into `docs/MEASUREMENT-LOG.md` first.
 - **No figure of a delivery count.** The counts are computed from the delivery
   events where the events are written; the recording shows what the app shows
   on the pull request.

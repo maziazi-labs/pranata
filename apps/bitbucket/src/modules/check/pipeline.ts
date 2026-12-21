@@ -187,7 +187,14 @@ interface CheckRun {
  * @returns where the pull request stands, and what the check could not tell
  */
 export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
+  // The clock of the run: the line carries how long the run took, and the
+  // number is the one the app measured itself. The clock of the verdict
+  // (`input.now`) is a different one — it is the moment the run judges from,
+  // and a caller may name it — so the duration is measured here, at the two
+  // ends of the run, and never derived from it.
+  const startedAt = Date.now();
   const run = await runCheckOnce(input);
+  const durationMs = Date.now() - startedAt;
   // One line per run: the pull request, the state the run reached — or the
   // fact that it reached none — the checks that could not tell and why, and
   // whether the audit answered from the cache or from the model.
@@ -196,7 +203,7 @@ export async function runCheck(input: CheckRunInput): Promise<CheckRunResult> {
   // pipeline, so that every caller leaves it: the trigger, the panel and the
   // agent. A run that decided nothing writes no state, and the state store
   // cannot tell it apart from a run that never happened.
-  console.log(traceLine(run.trace));
+  console.log(traceLine(run.trace, durationMs));
   return run.result;
 }
 
@@ -268,6 +275,17 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
   // and a person pasted into the pull request. It is read before the batch
   // below, because it decides what the batch has to read at all.
   const brief = parsePrBrief(pull.description);
+  if (brief === null) {
+    // The description the platform handed over carries no brief, and the run
+    // may say so — "the description carries no Pranata Brief" — without
+    // saying what that text looks like. A reader of the log has to be able to
+    // see what the app read: a description that carries no brief is either a
+    // description without one or a text this reader cannot see, and only the
+    // text tells the two apart.
+    console.warn(
+      `pranata: the description of ${pr.repoUuid}#${pr.prId} carries no brief: ${shapeOfDescription(pull.description)}`,
+    );
+  }
 
   // Every read that does not depend on another — the changes, the commits,
   // the tree, the ticket, its comments and its links — in **one** batch.
@@ -324,6 +342,21 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
       degraded: { status: 'unknown', reason: REASON_CHANGES_UNREADABLE },
     });
   } else {
+    // The tree of the repository is what tells whether a changed source file
+    // has a test beside it. A listing that could not be read is named here,
+    // with the code and the status of the failure: the degradation says that
+    // the check could not tell, and this says why it could not. The sentence
+    // of the degradation is the same for every cause, and a reader of the log
+    // needs to know which cause it was.
+    if (!tree.ok) {
+      console.warn(
+        `pranata: the tree of ${pr.repoUuid} could not be listed: ${tree.failure.code} (status ${tree.failure.status ?? 'none'})`,
+      );
+    } else if (!tree.value.complete) {
+      console.warn(
+        `pranata: the tree of ${pr.repoUuid} was read in part: ${tree.value.unreadDirectories.join(', ')}`,
+      );
+    }
     const repositoryTestFiles =
       tree.ok && tree.value.complete
         ? tree.value.paths.filter((path) => classifyChangedFile(path) === 'test')
@@ -526,6 +559,49 @@ async function runCheckOnce(input: CheckRunInput): Promise<CheckRun> {
     degradations: [...verdictDegradations(verdict), ...ownDegradations],
   };
   return { result, trace: traceOf(verdict, status, ownDegradations, audit.answer) };
+}
+
+/** How many characters of a description the line about it shows. */
+const SHOWN_CHARACTERS = 80;
+
+/**
+ * The shape of a description that carries no brief.
+ *
+ * The run says that the description carries no brief, and the person who
+ * wrote the description sees a text the app cannot read. The log says what
+ * that text looks like: how many characters it has, how many lines it has
+ * when it is split on a newline, how many of those lines are headings and
+ * items, whether it carries markup, and how it begins.
+ *
+ * The beginning is shown with **everything that is not printable ASCII
+ * escaped**: a zero-width space, a non-breaking space and a newline are
+ * invisible in a terminal — and in the box of the person who wrote the
+ * description — and the line has to show them, or it cannot answer the
+ * question it is asked. The escaping keeps the line one line as well.
+ *
+ * The bound is on the text that is **shown**, not on the characters of the
+ * source: an escaped character is six characters long, and a description of
+ * invisible characters would otherwise fill the log with a line of six times
+ * the bound. A character that does not fit is not shown, and an escape is
+ * never cut in half — a half escape would say something the text does not.
+ *
+ * @param description the description the run read
+ * @returns the shape of it, as one line
+ */
+function shapeOfDescription(description: string): string {
+  const lines = description.split('\n');
+  const headings = lines.filter((line) => /^##\s+/.test(line)).length;
+  const items = lines.filter((line) => /^-\s+/.test(line)).length;
+  const markup = /<[a-z][^>]*>/i.test(description) ? 'yes' : 'no';
+  let beginning = '';
+  for (const character of description.slice(0, SHOWN_CHARACTERS)) {
+    const piece = /[^\x20-\x7e]/.test(character)
+      ? '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')
+      : character;
+    if (beginning.length + piece.length > SHOWN_CHARACTERS) break;
+    beginning += piece;
+  }
+  return `${description.length} characters in ${lines.length} lines, headings: ${headings}, items: ${items}, markup: ${markup}; it begins: "${beginning}"`;
 }
 
 /**

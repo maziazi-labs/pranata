@@ -635,11 +635,51 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.complete).toBe(true);
     expect(answer.value.paths).toEqual(['README.md', 'src/index.ts', 'src/core/client.test.ts']);
-    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
-    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100');
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src/?pagelen=100');
     expect(fake.calls[2]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src/core?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/core/?pagelen=100',
     );
+  });
+
+  it('asks the path without the slash once, and goes on with the shape that answered', async () => {
+    // The platform answers `404` to the path of a directory that ends in a
+    // slash, and answers the path without one. The shape that answered is the
+    // shape the next calls are asked in: the shape is asked once, and not
+    // once per directory.
+    fake.handlers.set('bitbucket', (url: string) => {
+      if (url.endsWith('/src/abc123/?pagelen=100')) {
+        return { status: 404, body: '{"message":"no such thing"}' };
+      }
+      if (url.endsWith('/src/abc123?pagelen=100')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            values: [
+              { path: 'src', type: 'commit_directory' },
+              { path: 'tests', type: 'commit_directory' },
+            ],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ values: [{ path: 'a.ts', type: 'commit_file' }] }),
+      };
+    });
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    // Four reads: the root in the shape that is not there, the root in the
+    // shape that is, and the two directories below it in that shape.
+    expect(fake.calls).toHaveLength(4);
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[2]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/src?pagelen=100');
+    expect(fake.calls[3]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/tests?pagelen=100');
   });
 
   it('says the listing was a part of the tree when the tree is bigger than the bounds', async () => {
@@ -900,9 +940,9 @@ describe('the Bitbucket client', () => {
 
     const answer = await listRepositoryPaths(repository, 'abc123');
 
-    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100');
+    expect(fake.calls[0]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100');
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123?pagelen=100&page=67Fg',
+      '/2.0/repositories/repo-uuid-1/src/abc123/?pagelen=100&page=67Fg',
     );
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
@@ -1015,7 +1055,7 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['my folder/a.ts']);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/my%20folder/?pagelen=100',
     );
   });
 
@@ -1028,11 +1068,13 @@ describe('the Bitbucket client', () => {
       type: 'commit_directory',
     }));
     fake.handlers.set('bitbucket', (url: string) => {
-      if (url.includes('/src/abc123?')) {
+      if (url.includes('/src/abc123/?')) {
         return { status: 200, body: JSON.stringify({ values: directories }) };
       }
-      const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
-      const path = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      const match = /\/src\/abc123\/([^?]*)\?/.exec(url);
+      // The path of a directory ends in a slash, and the slash is not a
+      // segment of the path.
+      const path = (match === null ? '' : decodeURIComponent(match[1] ?? '')).replace(/\/$/, '');
       // The name of the directory is the last segment of the path: a
       // directory of a directory is named by its own name.
       const name = path.split('/').pop() ?? '';
@@ -1101,6 +1143,9 @@ describe('the Bitbucket client', () => {
   });
 
   it('resolves the spelling of the repository once for the whole listing', async () => {
+    // The first spelling is asked in both of its shapes, and neither of them
+    // is there; the second spelling answers.
+    queue('bitbucket', 404, '{"message":"no such repository"}');
     queue('bitbucket', 404, '{"message":"no such repository"}');
     queue(
       'bitbucket',
@@ -1116,12 +1161,12 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/a.ts']);
     // The spelling is resolved once: the directory below is asked for under
     // the spelling that answered, and not under the one that did not.
-    expect(fake.calls).toHaveLength(3);
-    expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123?pagelen=100',
-    );
+    expect(fake.calls).toHaveLength(4);
     expect(fake.calls[2]?.url).toBe(
-      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src?pagelen=100',
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/?pagelen=100',
+    );
+    expect(fake.calls[3]?.url).toBe(
+      '/2.0/repositories/%7Brepo-uuid-1%7D/src/abc123/src/?pagelen=100',
     );
   });
 
@@ -1131,6 +1176,223 @@ describe('the Bitbucket client', () => {
     const answer = await listRepositoryPaths(repository, 'abc123');
 
     expect(answer).toEqual({ ok: false, failure: { code: 'unreadable', status: 200 } });
+  });
+
+  it('reads a nested listing whose paths are spelled from the root', async () => {
+    // The platform spells the path of every entry of a listing from the root
+    // of the repository — in every listing, and not only in the listing of
+    // the root. A listing of `tests` answers `tests/test_project` and
+    // `tests/__init__.py`, and the walk reads them the way they were
+    // spelled: a path from the root is the way the platform names a thing,
+    // and not an anomaly.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'tests', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'tests/test_project', type: 'commit_directory' },
+          { path: 'tests/__init__.py', type: 'commit_file' },
+        ],
+      }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [{ path: 'tests/test_project/test_one.py', type: 'commit_file' }],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    // The tree was read whole: nothing of it was left out.
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual([
+      'tests/__init__.py',
+      'tests/test_project/test_one.py',
+    ]);
+    // The directory is asked at the path the platform spelled it.
+    expect(fake.calls[1]?.url).toBe('/2.0/repositories/repo-uuid-1/src/abc123/tests/?pagelen=100');
+    expect(fake.calls[2]?.url).toBe(
+      '/2.0/repositories/repo-uuid-1/src/abc123/tests/test_project/?pagelen=100',
+    );
+  });
+
+  it('takes the path of a file of a nested listing as the platform spells it', async () => {
+    // The path of a file is the path from the root of the repository, and it
+    // is taken as it is given: the file of `src/billing` is
+    // `src/billing/invoice.ts`, and the listing holds it as it was spelled.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/billing', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/billing/invoice.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual(['src/billing/invoice.ts']);
+  });
+
+  it('names the directory it never read when the platform named something deeper', async () => {
+    // The answer of a listing holds the direct contents of the directory
+    // that was read. A path that is deeper than a direct child means that a
+    // directory in between was never read: the tree is a part of the tree,
+    // and that directory is named — a run that read the tree in part said
+    // nothing at all when it named no directory.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src/index.ts', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    // The directory the walk never reached is named.
+    expect(answer.value.unreadDirectories).toEqual(['src']);
+    expect(answer.value.paths).toEqual(['src/index.ts']);
+  });
+
+  it('names the entry of a listing that carries no path by what it carries', async () => {
+    // An entry the reader cannot name is the one thing of a listing that
+    // cannot be named by a path: it is named by what it carries. A run that
+    // read the tree in part and named nothing at all said nothing about the
+    // tree it did not read.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'README.md', type: 'commit_file' },
+          { type: 'commit_file', commit: { hash: 'abc123' } },
+        ],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toHaveLength(1);
+    expect(answer.value.unreadDirectories[0]).toContain('carries no path');
+    expect(answer.value.unreadDirectories[0]).toContain('type, commit');
+    // The entries that could be read are still read.
+    expect(answer.value.paths).toEqual(['README.md']);
+  });
+
+  it('names every entry of a listing that carries no path by where it stands', async () => {
+    // Two entries the reader cannot name are two entries: each one is named
+    // by where it stands in the listing, and the two names are two names.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { type: 'commit_file', commit: { hash: 'abc123' } },
+          { path: 'README.md', type: 'commit_file' },
+          { type: 'commit_file', commit: { hash: 'def456' } },
+        ],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toHaveLength(2);
+    expect(answer.value.unreadDirectories[0]).toContain('the entry 1 of the listing');
+    expect(answer.value.unreadDirectories[1]).toContain('the entry 3 of the listing');
+    expect(answer.value.paths).toEqual(['README.md']);
+  });
+
+  it('names the directory of a listing whose name is empty', async () => {
+    // A directory whose name is empty is a directory whose name cannot go
+    // into a path, and an empty name says nothing: the directory is named by
+    // what it is.
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: '', type: 'commit_directory' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toHaveLength(1);
+    expect(answer.value.unreadDirectories[0]).toContain('whose name is empty');
+  });
+
+  it('keeps a file whose name cannot go into a path', async () => {
+    // A file is only named: it is never written into the path of a call, so
+    // its name is not checked. A file may be called `C#.md` or
+    // `release..notes.md`, and a listing that drops it is a part of the tree
+    // for a name that is a name.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'C#.md', type: 'commit_file' },
+          { path: 'release..notes.md', type: 'commit_file' },
+          { path: 'README.md', type: 'commit_file' },
+        ],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual(['C#.md', 'release..notes.md', 'README.md']);
+  });
+
+  it('keeps a file of a nested listing whose name cannot go into a path', async () => {
+    // The file of `src` is named `src/C#.md`, and the listing holds it as
+    // the platform spelled it.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'src', type: 'commit_directory' }] }),
+    );
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({ values: [{ path: 'C#.md', type: 'commit_file' }] }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(true);
+    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.paths).toEqual(['src/C#.md']);
   });
 
   it('says the listing is a part of the tree when a name is a path from the root', async () => {
@@ -1170,7 +1432,7 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/api/client.ts']);
     expect(answer.value.complete).toBe(false);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/src/api?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/src/api/?pagelen=100',
     );
   });
 
@@ -1210,9 +1472,10 @@ describe('the Bitbucket client', () => {
     expect(answer.value.unreadDirectories).toEqual(['notes.md']);
   });
 
-  it('leaves out an entry whose path it cannot read', async () => {
-    // The entry has no name: it is left out and the listing says that it is
-    // a part of the tree. It cannot be named either — it has no name.
+  it('names an entry whose path it cannot read', async () => {
+    // The entry has no path: it is left out and the listing says that it is
+    // a part of the tree. It is named as well — by what it carries, because
+    // it has no path to be named by.
     queue('bitbucket', 200, JSON.stringify({ values: [{ type: 'commit_file' }] }));
 
     const answer = await listRepositoryPaths(repository, 'abc123');
@@ -1221,7 +1484,8 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual([]);
     expect(answer.value.complete).toBe(false);
-    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.unreadDirectories).toHaveLength(1);
+    expect(answer.value.unreadDirectories[0]).toContain('carries no path');
   });
 
   it('names a directory that was left out once', async () => {
@@ -1363,7 +1627,7 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual(['a/b/c/client.ts']);
     expect(fake.calls[1]?.url).toBe(
-      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c?pagelen=100',
+      '/2.0/repositories/repo-uuid-1/src/abc123/a/b/c/?pagelen=100',
     );
   });
 
@@ -1406,8 +1670,10 @@ describe('the Bitbucket client', () => {
     // The walk is bound to ten rounds, so the directory of the tenth level
     // is never read — and it is named.
     fake.handlers.set('bitbucket', (url: string) => {
-      const match = /\/src\/abc123\/([^?]+)\?/.exec(url);
-      const path = match === null ? '' : decodeURIComponent(match[1] ?? '');
+      const match = /\/src\/abc123\/([^?]*)\?/.exec(url);
+      // The path of a directory ends in a slash, and the slash is not a
+      // segment of the path.
+      const path = (match === null ? '' : decodeURIComponent(match[1] ?? '')).replace(/\/$/, '');
       const depth = path === '' ? 0 : path.split('/').length;
       return {
         status: 200,
