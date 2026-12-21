@@ -1277,6 +1277,49 @@ describe('the Bitbucket client', () => {
     expect(answer.value.paths).toEqual(['src/index.ts']);
   });
 
+  it('names the entry of a listing that carries no path by what it carries', async () => {
+    // An entry the reader cannot name is the one thing of a listing that
+    // cannot be named by a path: it is named by what it carries. A run that
+    // read the tree in part and named nothing at all said nothing about the
+    // tree it did not read.
+    queue(
+      'bitbucket',
+      200,
+      JSON.stringify({
+        values: [
+          { path: 'README.md', type: 'commit_file' },
+          { type: 'commit_file', commit: { hash: 'abc123' } },
+        ],
+      }),
+    );
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toHaveLength(1);
+    expect(answer.value.unreadDirectories[0]).toContain('carries no path');
+    expect(answer.value.unreadDirectories[0]).toContain('type, commit');
+    // The entries that could be read are still read.
+    expect(answer.value.paths).toEqual(['README.md']);
+  });
+
+  it('names the directory of a listing whose name is empty', async () => {
+    // A directory whose name is empty is a directory whose name cannot go
+    // into a path, and an empty name says nothing: the directory is named by
+    // what it is.
+    queue('bitbucket', 200, JSON.stringify({ values: [{ path: '', type: 'commit_directory' }] }));
+
+    const answer = await listRepositoryPaths(repository, 'abc123');
+
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.value.complete).toBe(false);
+    expect(answer.value.unreadDirectories).toHaveLength(1);
+    expect(answer.value.unreadDirectories[0]).toContain('whose name is empty');
+  });
+
   it('keeps a file whose name cannot go into a path', async () => {
     // A file is only named: it is never written into the path of a call, so
     // its name is not checked. A file may be called `C#.md` or
@@ -1403,9 +1446,10 @@ describe('the Bitbucket client', () => {
     expect(answer.value.unreadDirectories).toEqual(['notes.md']);
   });
 
-  it('leaves out an entry whose path it cannot read', async () => {
-    // The entry has no name: it is left out and the listing says that it is
-    // a part of the tree. It cannot be named either — it has no name.
+  it('names an entry whose path it cannot read', async () => {
+    // The entry has no path: it is left out and the listing says that it is
+    // a part of the tree. It is named as well — by what it carries, because
+    // it has no path to be named by.
     queue('bitbucket', 200, JSON.stringify({ values: [{ type: 'commit_file' }] }));
 
     const answer = await listRepositoryPaths(repository, 'abc123');
@@ -1414,7 +1458,8 @@ describe('the Bitbucket client', () => {
     if (!answer.ok) return;
     expect(answer.value.paths).toEqual([]);
     expect(answer.value.complete).toBe(false);
-    expect(answer.value.unreadDirectories).toEqual([]);
+    expect(answer.value.unreadDirectories).toHaveLength(1);
+    expect(answer.value.unreadDirectories[0]).toContain('carries no path');
   });
 
   it('names a directory that was left out once', async () => {
