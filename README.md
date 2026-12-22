@@ -156,7 +156,7 @@ flowchart LR
   subgraph SiteApp["apps/site — site scopes"]
     BR[Brief compiler<br/>+ context slice]
     TR[Trace attribution<br/>owner from module]
-    TWG[["Teamwork Graph<br/>atlassianUserAssignedJiraWorkItems"]]:::graph
+    TWG[["Teamwork Graph<br/>atlassianUserAssignedJiraWorkItems"]]:::twg
     JREST[["Jira REST<br/>fallback"]]:::fb
     SQLS[(Forge SQL<br/>file_bug_history)]
   end
@@ -189,7 +189,7 @@ flowchart LR
   MCP1 --> KVS
   BR --> MCP2
 
-  classDef graph fill:#1f6feb,stroke:#0b3d91,color:#fff
+  classDef twg fill:#1f6feb,stroke:#0b3d91,color:#fff
   classDef fb fill:#57606a,stroke:#30363d,color:#fff
 ```
 
