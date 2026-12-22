@@ -47,7 +47,7 @@ One pull request, four surfaces, one loop that is meant to close on itself.
                    the bug to a pull request that probably caused it, in its
                    own delivery log; bug history → the risk of a file → the
                    next pull request)
-                     ↑ the last arrow is not in production today — see below
+                     ↑ closes through the brief envelope — see below
 ```
 
 The drift arrow is drawn with the same honesty as the last one: **the pull
@@ -76,15 +76,19 @@ earlier trail stay in this app's own database, so a bug whose own report
 carries no trail may still be attributed to the pull request of that earlier
 trail, among the ten newest that touched the files the report names.
 
-**The other arrow is still open.** The ranking that weighs the history lives
-in the pull request app, which reads `file_bug_history` out of **its own**
-database (`apps/bitbucket/src/modules/check/pipeline.ts` → `readHistoryOf()`),
-where the site app's blame does not reach it, and nothing in that app ever
-writes the table. The two apps have two databases, because the platform does
-not let one app hold a pull request scope and a site scope at the same time
-(§ 2). The handler of the site app says it in one sentence: "**No ranking
-consumes it yet**." That arrow is drawn as closed only once it has been
-observed.
+**The other arrow closes through the brief envelope.** The two apps keep two
+separate databases because the platform does not let one app hold a pull
+request scope and a site scope at the same time (§ 2), so the pull request app
+cannot read the site app's `file_bug_history` table directly. Instead, when
+the site app compiles a `pranata:brief:v1` envelope for a ticket, it includes
+the historical bug counts of the relevant files; when a person stages that
+brief in a pull request description, the Check pipeline merges those entries
+with its own local history (`apps/bitbucket/src/modules/check/pipeline.ts` →
+`bugHistoryOfBrief(brief)` merged with `readHistoryOf()`), so files that
+carried bugs in the site app are ranked first in the next review. Without a
+staged brief, the pull request app sees only its own database. End-to-end live
+observation of this closed-loop ranking has not yet been logged in
+`docs/MEASUREMENT-LOG.md`.
 
 | The names the review vocabulary uses | The names this product uses | Where it lives |
 |---|---|---|
