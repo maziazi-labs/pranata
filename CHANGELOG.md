@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.18.1](https://github.com/maziazi-labs/pranata/compare/v1.18.0...v1.18.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **brief:** a criterion written with an asterisk bullet is not read ([#264](https://github.com/maziazi-labs/pranata/issues/264)) ([658dd04](https://github.com/maziazi-labs/pranata/commit/658dd040ec8a6490a12fd222fd8da80aea2688cc))
+* **brief:** a heading whose punctuation is escaped is not the section it names ([#269](https://github.com/maziazi-labs/pranata/issues/269)) ([0228275](https://github.com/maziazi-labs/pranata/commit/02282750a53111b04f26c024e5c54d4c35fea4b6))
+* **check:** a listing that holds an entry the reader cannot read names nothing ([#267](https://github.com/maziazi-labs/pranata/issues/267)) ([fe99513](https://github.com/maziazi-labs/pranata/commit/fe995132a79c4a527b4c1e4e096716b02d4968b2))
+* **check:** a run that could not read says why, and says how long it took ([#256](https://github.com/maziazi-labs/pranata/issues/256)) ([3f8c181](https://github.com/maziazi-labs/pranata/commit/3f8c1816475ad5e6f6d87c55b5df96ae4ec769d4))
+* **check:** the path of an entry of a listing is read from the root of the repository ([#260](https://github.com/maziazi-labs/pranata/issues/260)) ([4a5355d](https://github.com/maziazi-labs/pranata/commit/4a5355daf396e5fbefbe437cf6ffcbebbcbbc927))
+* **check:** the tree of the repository is asked at a path the platform answers ([#258](https://github.com/maziazi-labs/pranata/issues/258)) ([e3cb32d](https://github.com/maziazi-labs/pranata/commit/e3cb32d367bf377adfee8ef925cda7bb6345aa19))
+* **check:** two comments name the callers of the check that exist ([#275](https://github.com/maziazi-labs/pranata/issues/275)) ([c7eee98](https://github.com/maziazi-labs/pranata/commit/c7eee9810d49af87f3deff53cb0f6d341fabce99))
+* **trace:** the panel shows the bugs the files carried before, not the live count ([#253](https://github.com/maziazi-labs/pranata/issues/253)) ([b33ca68](https://github.com/maziazi-labs/pranata/commit/b33ca68cdd95aa63d5e126c343284ed65babd58c)), refs [#247](https://github.com/maziazi-labs/pranata/issues/247)
+
 ## [1.18.0](https://github.com/maziazi-labs/pranata/compare/v1.17.0...v1.18.0) (2026-12-15)
 
 
