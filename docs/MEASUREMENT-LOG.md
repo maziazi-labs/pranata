@@ -213,11 +213,11 @@ has been watched end to end.
 
 | What | Value |
 |---|---|
-| The public link of the recording | `—` |
-| Where it is published | `—` |
-| The length of the recording | `—` |
-| Watched end to end on | `—` |
-| The date it was published | `—` |
+| The public link of the recording | `https://youtu.be/5Mtq5b7FUCo` |
+| Where it is published | YouTube (`Public`) |
+| The length of the recording | `4:23` (`7,908` frames @ 30 fps, 1080p) |
+| Watched end to end on | `2026-12-22` |
+| The date it was published | `2026-12-22` |
 
 ## 6. The public installation links
 

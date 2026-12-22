@@ -50,8 +50,12 @@
 
 <div align="center">
 
-<!-- Replace with public YouTube link once published and logged in docs/MEASUREMENT-LOG.md § 5 -->
-<sub><i>Demo recording slot: public link pending upload — tracked in <a href="./docs/MEASUREMENT-LOG.md#5-the-public-recording">docs/MEASUREMENT-LOG.md § 5</a> and <a href="./docs/DEMO-BEATS.md">docs/DEMO-BEATS.md</a>.</i></sub>
+<a href="https://youtu.be/5Mtq5b7FUCo">
+  <img src="https://img.youtube.com/vi/5Mtq5b7FUCo/maxresdefault.jpg" alt="Pranata — Codegeist 2026 Demo Video (4:23)" width="85%" />
+</a>
+
+<br />
+<sub><b>Watch on YouTube (4:23 · 1080p):</b> <a href="https://youtu.be/5Mtq5b7FUCo">https://youtu.be/5Mtq5b7FUCo</a> — logged in <a href="./docs/MEASUREMENT-LOG.md#5-the-public-recording">docs/MEASUREMENT-LOG.md § 5</a>.</sub>
 
 </div>
 
