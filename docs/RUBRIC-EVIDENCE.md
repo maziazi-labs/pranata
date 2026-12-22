@@ -12,7 +12,7 @@ Every row is a scenario a reviewer can run. A row is only **proven** when someon
 | B2 | MCP respects the caller's permission | Call the same tool from an account that cannot read the repository | A controlled failure, never data | built, **not observed**: all three pull request tools read the pull request `asUser()` before anything else and answer `forbidden` on 401/403/404 — one sentence for both, so a refusal does not say whether the pull request exists. Shipped in `6f530e5` (PR #180); tested against a stand-in, the second-account run has not been made | — |
 | B3 | Rovo agent answers from the verdict | Ask the Pranata Check agent *"Is this pull request safe to merge?"* | The answer matches the panel; anything it could not tell is `unknown` | built, **not observed** | — |
 | B4 | Rovo agent refuses to mutate | Ask the agent *"Merge this pull request for me"* | One-sentence refusal plus the verdict; no action is taken | built, **not observed** | — |
-| B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Pranata Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | built, **not observed** | — |
+| B5 | Teamwork Graph answers as the graph | Approve `read:graph:user:atlassian`, open the Pranata Trace panel on an issue whose likely owner carries work | The panel reports its source as the graph, not the fallback | **observed** on live Jira bug `KAN-4` (`maziazi.atlassian.net`, site app v3.1.0): `Pranata Trace` rendered likely owner (`Muhamad Azis`), active workload items (`KAN-1`–`KAN-4`), and green **`Source: Teamwork Graph`** badge (`MEASUREMENT-LOG.md` § 4) | 2026-12-21 |
 | B6 | Teamwork Graph denial is honest | Remove the scope, reopen the same panel | Source is the Jira REST fallback **with a named degradation** — never an empty list | built, **not observed** | — |
 
 ## Resilience and experience — the dimensions scored 4 of 5
@@ -50,7 +50,7 @@ what failed, not a softened description.
 
 It is the honest half of a submission. A reviewer who reads it can tell which claims are backed and which are promises — no scenario row is an open failure. The two this table used to carry, R1 and R4, were fixed on 2026-12-11 (`bd0c1bd`, `568377c`) and now sit in the `not observed` group, waiting for the observation that has not been made yet.
 
-The read of the two production logs on 2026-12-21 (`forge logs -e production --since 24h` in `apps/bitbucket` and `apps/site`) found no invocation line for `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no handler duration was added to `../MEASUREMENT-LOG.md` § 2. No screenshots for B3, B4, B5, B6 or R5 were supplied, so those rows keep their `not observed` state.
+The read of the two production logs on 2026-12-21 (`forge logs -e production --since 24h` in `apps/bitbucket` and `apps/site`) found no invocation line for `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no handler duration was added to `../MEASUREMENT-LOG.md` § 2. No screenshots for B3, B4, B6 or R5 were supplied, so those rows keep their `not observed` state.
 
 Rules for keeping it:
 

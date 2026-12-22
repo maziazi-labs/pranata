@@ -11,7 +11,7 @@ this log is still empty, because the measurement behind it has not been made.
 - **On which site:** the demo site `maziazi.atlassian.net` and its workspace `pranata-demo`
 - **On which pull request:** pull request **#6** of the repository **`e2022e8b-35c7-4ef5-a99a-b5fa15bf5ec5`** — the line of the log carries that uuid and that number, and the workspace and the slug of the repository are the ones the run was written for: the demo workspace `pranata-demo`, the repository `pranata-demo`
 - **On which date:** 2026-12-21 (03:22Z)
-- **Against which deployment:** the production deployment of the pull request app, **version 2.17.0** (in production on 2026-12-21) — the deployment itself is the source: `forge deploy list` shows the production deployment of **2026-12-21T03:15:38.455Z** that the runs of 03:22Z ran on, and `forge eligibility -e production` prints *"The version of your app [2.17.0] that's deployed to [production] is eligible for the Runs on Atlassian program."*
+- **Against which deployment:** the production deployment of the pull request app, **version 2.17.0** (in production on 2026-12-21) — the deployment itself is the source: `forge deploy list` shows the production deployment of **2026-12-21T03:15:38.455Z** that the runs of 03:22Z ran on, and `forge eligibility -e production` prints *"The version of your app [2.17.0] that's deployed to [production] is eligible for the Runs on Atlassian program."* On **2026-12-22**, `apps/site` **version 3.1.0** was also verified with `forge eligibility -e production`: *"The version of your app [3.1.0] that's deployed to [production] is eligible for the Runs on Atlassian program."* On **2026-12-22**, local CI verification passed (`npm run typecheck`, `npm run lint`, and `npm test`: **97 passed | 1 skipped** across 98 files, **2,262 passed | 1 skipped** tests).
 - **Which app:** **Pranata Bitbucket** (the pull request app) — the site app has its own model calls, and takes no part in this measurement
 
 ---
@@ -188,7 +188,7 @@ somebody ran it and recorded what happened.
 | B2 | the MCP client is refused a pull request the caller may not read | — | — | — |
 | B3 | the Rovo agent answers *"Is this pull request safe to merge?"* | — | — | — |
 | B4 | the Rovo agent is asked to merge a pull request | — | — | — |
-| B5 | the Pranata Trace panel reports the graph as its source | — | — | — |
+| B5 | the Pranata Trace panel reports the graph as its source | **observed** on Jira bug `KAN-4` (`maziazi.atlassian.net`, production site app v3.1.0): `Pranata Trace` displayed the likely owner (`Muhamad Azis`), active workload (`KAN-1`–`KAN-4`), and green **`Source: Teamwork Graph`** badge (captured in live UI recording `clip_07_trace.mp4`) | 2026-12-21 | the maintainer of this repository |
 | B6 | the Pranata Trace panel falls back to the Jira REST and names the degradation | — | — | — |
 | R1 | three pushes of one pull request, one comment only | — | — | — |
 | R2 | a clean site: every panel answers, nothing crashes | — | — | — |
@@ -201,7 +201,7 @@ somebody ran it and recorded what happened.
 | B1 (site MCP) | `compile-pr-brief` on `KAN-1` (`detailLevel: "full"`) against the site app's MCP endpoint `https://mcp.atlassian.com/forge/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f`, with the OAuth grant that `claude mcp login` stored | **the tool answers, and it degrades**: HTTP **200** in **2.286 s** (measured on this machine, request to answer), and the body is `{"ok":true,"tool":"compile-pr-brief","data":{"outcome":"unknown","reason":"Couldn't compile the brief — the access to the ticket could not be checked.","issueKey":"KAN-1","digest":null,"envelope":null,"criteriaCount":0,"rulesCount":0,"outOfScopeCount":0,"degraded":[{"status":"unknown","reason":"Couldn't compile the brief — the access to the ticket could not be checked."}]}}` — no envelope, because the app stops at the access check of the ticket. A non-interactive `claude -p` session did not expose the `pranata-site` server (it lists `pranata-bitbucket` as needing authorization), so the call was made against the endpoint with the same stored grant. The `get-pr-clearance` scenario named B1 in `RUBRIC-EVIDENCE.md` was **not** run | 2026-12-21 | ZCode worker on the maintainer's machine |
 | log check | the production logs of both apps, last 24 h, read for the durations of the other handlers | the pull request app logged only check runs and their tree/description warnings; the site app logged one warning — `the cache of the attribution of KAN-4 could not be read` at 2026-12-20T15:18:36.462Z, from `modules/trace/onBugCreated`; no line from `sweepStale`, `rovo/agent`, `onMergedFanout`, `bugResolver` or the MCP tools, so no duration for any of them was observed | 2026-12-21 | ZCode worker on the maintainer's machine |
 
-No screenshots for B3, B4, B5, B6 or R5 were supplied with this run, so those
+No screenshots for B3, B4, B6 or R5 were supplied with this run, so those
 rows stay unobserved. B6 is the other half of the Teamwork Graph pair: it needs
 the same panel with the scope removed, and it has not been opened.
 
