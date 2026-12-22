@@ -728,15 +728,18 @@ Agents*, *Atlassian MCP*, *Teamwork Graph* and *Marketplace*.
 ### The installation-link field
 
 The submission form has **one** field for an installation link. It takes the
-link of the app the judges install first, which is the pull request app — the
-core of the product:
+**public Sharing evaluation link** of the app the judges install first, which
+is the pull request app — the core of the product (verified outside the
+authoring organisation on `2026-12-19`, see `docs/MEASUREMENT-LOG.md` § 6):
 
 ```
-https://developer.atlassian.com/console/install/11d23f12-7b9b-4676-8b64-932039de18c7?signature=…&product=bitbucket
+https://developer.atlassian.com/console/install/4aa12408-e355-438e-9b8a-8f67ddb321cd?signature=…&product=bitbucket
 ```
 
-The full, unsigned-by-hand link is in `README.md` § Setup, step 8 — it is a
-long signed token and must be copied whole.
+The full, copy-ready signed link is in `README.md` § Judge Evaluation and
+`docs/MEASUREMENT-LOG.md` § 6 — it is a long signed token and must be copied
+whole. (Apps under Marketplace review cannot use public Sharing links, so the
+submission carries the verified unlicensed evaluation copies.)
 
 ### The testing-instructions field
 
@@ -746,8 +749,8 @@ full text to paste:
 ```
 Pranata is one product in two apps, because the Atlassian platform does not let one Forge app hold a pull request scope and a site scope at the same time. Both apps are needed.
 
-Install the second app (Jira and Confluence) from this link:
-https://developer.atlassian.com/console/install/2ba3d06c-1620-457d-b5ba-c3ccebfa2b9f?signature=…&product=confluence&product=jira&product=ecosystem
+Install the second app (Jira and Confluence — verified public Sharing evaluation copy; copy the full signed URL from README.md § Judge Evaluation or docs/MEASUREMENT-LOG.md § 6) from this link:
+https://developer.atlassian.com/console/install/ee18bfa7-00a1-4748-b4e2-48d2477ecf54?signature=…&product=jira&product=confluence
 
 Then:
 1. Install the pull request app into your Bitbucket workspace from the installation link above, and the site app into your Jira site from the link in this field.
@@ -829,14 +832,14 @@ The links
 
 The pull request app installs into a Bitbucket workspace. The site app installs into a Jira site. Both links are in the submission's installation and testing-instruction fields.
 
-The repository is private; the privacy policy, the terms of service and the support page are public.
+The repository is public (https://github.com/maziazi-labs/pranata); the privacy policy, the terms of service and the support page are public as well.
 ```
 
 ### Links
 
 | Field | Value |
 |---|---|
-| Repository | private — `maziazi-labs/pranata` |
+| Repository | public — `https://github.com/maziazi-labs/pranata` |
 | Privacy policy | `https://github.com/maziazi-labs/pranata-policies/blob/main/PRIVACY.md` |
 | Terms of service | `https://github.com/maziazi-labs/pranata-policies/blob/main/TERMS.md` |
 | Support page | `https://github.com/maziazi-labs/pranata-policies/blob/main/SUPPORT.md` |
